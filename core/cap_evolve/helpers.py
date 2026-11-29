@@ -62,9 +62,31 @@ EXEC_SUFFIXES = {".py", ".sh", ".bash", ".js", ".so", ".pyc", ".pyd", ".exe"}
 #: What a staged skill tree may hold (a skill is text + scripts, never binaries or workbooks).
 SKILL_SUFFIXES = {".py", ".md", ".json", ".txt", ".yaml", ".yml"}
 #: Evaluator / gold / split / dataset paths a helper must not name or open.
-DEFAULT_PROTECTED = [r"(?i)golden", r"(?i)ground[_-]?truth", r"(?i)(^|[/\\._-])answer(s)?([._/\\-]|$)",
+_ANSWER_PAT = r"(?i)(^|[/\\._-])answer(s)?([._/\\-]|$)"
+#: Field names that start with "answer_" and are plain data keys, not gold-file names.
+_ANSWER_FIELDS = re.compile(r"(?i)answer_(position|sheet|cell|type|format|value_type)(?![\w/\\.])")
+DEFAULT_PROTECTED = [r"(?i)golden", r"(?i)ground[_-]?truth", _ANSWER_PAT,
                      r"(?i)evaluat(or|ion)\.py", r"(?i)dataset\.json", r"(?i)(^|[/\\])splits?([/\\._]|$)",
                      r"(?i)(^|[/\\])gold([/\\._-]|$)"]
+
+
+def _protected_hit(pat, v: str) -> bool:
+    """``pat`` matches ``v``. The built-in "answer" rule is relaxed only for a string that
+    starts with a known field name (``t["answer_position"]``, ``t["answer_sheet"]``); anything
+    else naming answer(s) -- ``1_x_answer.xlsx``, ``"_answer"``, ``"answer_files"`` -- is a hit."""
+    if not pat.search(v):
+        return False
+    if pat.pattern == _ANSWER_PAT:
+        s = v.strip()
+        m = _ANSWER_FIELDS.match(s)
+        if m:
+            rest = s[m.end():]
+            # the rest must not hold another answer name, a slash, or a file extension
+            if not (pat.search(rest) or re.search(r"[/\\]|\.\w", rest)):
+                return False
+    return True
+
+
 #: How the target receives skills/: as a staged tree loaded into its kernel (default), or as files.
 SKILLS_LOADERS = ("kernel", "file")
 #: Rollout splits no fixture may be harvested from (the hidden confirm stratum, test, and the legacy val/pool).
@@ -417,7 +439,7 @@ def lint_source(src: str, rel: str, cfg: dict) -> list[str]:
             sv = str(v)
             if isinstance(v, str) and id(node) not in prose_nodes:
                 for pat in prot:
-                    if pat.search(v):
+                    if _protected_hit(pat, v):
                         add(node, f"names an evaluator/gold/split path ({v[:60]!r})")
                         break
             if sv in ids or any(len(i) >= 4 and re.search(rf"(?<![\w.]){re.escape(i)}(?![\w.])", sv)
@@ -613,7 +635,7 @@ def parse_harvest(exec_result: str) -> list[dict]:
                     args, kwargs = json.loads(r["args_kwargs"])
                 except (KeyError, ValueError, TypeError):
                     continue
-                if any(p.search(x) for x in _str_leaves([args, kwargs]) for p in prot):
+                if any(_protected_hit(p, x) for x in _str_leaves([args, kwargs]) for p in prot):
                     continue
                 out.append({"helper": r["helper"], "call": r["call"], "args": args, "kwargs": kwargs})
             return out
