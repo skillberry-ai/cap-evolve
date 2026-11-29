@@ -47,6 +47,9 @@ def _run_suite(tmp_path: Path, **env_extra) -> tuple[subprocess.CompletedProcess
         "AW_EVAL": str(aw_eval), "AGENT_MODEL": "gpt-oss-120b-a100", "OPTIMIZER_MODEL": "claude-opus-4-8",
         "IBM_RITS_API_BASE": "http://lite-rits.invalid:4000", "IBM_RITS_API_KEY": "rits-secret-key",
         "IBM_ETE_INT_API_BASE": "http://ete.invalid", "IBM_ETE_INT_API_KEY": "ete-secret-key",
+        # claude-opus-4-8 is served only by ibm-ete since #980 (ibm-ete-int stopped listing it), so the
+        # optimizer resolves there, as in a real CI run, which has these secrets too.
+        "IBM_ETE_API_BASE": "http://ete-ext.invalid", "IBM_ETE_API_KEY": "ete-ext-secret-key",
         "ITERATIONS": "1", "NUM_TRIALS": "1",
         **env_extra,
     }
@@ -123,7 +126,7 @@ def test_missing_lint_cache_fails_loudly(tmp_path):
 
 def test_ci_setup_provisions_appworld_like_the_readme():
     src = (LIB / "ci_setup.sh").read_text()
-    block = src[src.index("  appworld)\n    # benchmarks/appworld/examples/react_agent/README.md"):src.index("  tau2)\n")]
+    block = src[src.index("  appworld)\n    # benchmarks/appworld/examples/react_agent/README.md"):src.index("  tau2|tau2_harness)\n")]
     for needle in ("42b5bcf", "git lfs pull", "appworld-extra-headers.patch", "fastapi==0.135.0",
                    "starlette>=0.48", "pydantic>=2.12,<2.13", "appworld\" install --repo", "src/appworld/apps/admin",
                    "download data --root", "make_roots.py", "make_reference.py", "check_injection.py"):
