@@ -724,5 +724,17 @@ class TestCandidateLayout(LintDataMixin, unittest.TestCase):
         self.assertEqual(natives[0].parent, run.resolve() / "native_sims" / "cand_0001" / "val")
 
 
+class TestAgentModel(unittest.TestCase):
+    """The proxy calls AW_MODEL_NAME's model, the agent model of both approaches."""
+
+    def test_launcher_exports_the_proxy_model_before_the_run(self):
+        # cap-evolve's preflight starts the proxy once without the adapter's settings: the launcher's
+        # export makes that start use AW_MODEL_NAME's model too, not a SPA_MODEL_NAME from the .env.
+        text = (EX / "scripts" / "launch.sh").read_text()
+        self.assertIn("t.spa_upstream_env()['SPA_MODEL_NAME']", text)
+        self.assertIn('export SPA_MODEL_NAME="$SPA_MODEL"', text)
+        self.assertLess(text.index('export SPA_MODEL_NAME="$SPA_MODEL"'), text.index('cap-evolve" run'))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -121,6 +121,13 @@ The proxy's upstream model comes from the same variables the direct approach use
 | `AW_KEY_HEADER` | must be `bearer`: the proxy sends a standard `Authorization: Bearer` key, so RITS's custom `RITS_API_KEY` header cannot be served |
 | `AW_KEY_ENV`, `AW_SECRETS_FILE` | the key's variable name, read from the secrets file (only that line); handed to the proxy, never to the episode worker |
 
+**The proxy's model is always `AW_MODEL_NAME`'s,** so both approaches run the same model. The client
+(AppWorld's agent) calls the proxy's placeholder model `ibm/skillberry-local`; the proxy calls the
+real one, its `SPA_MODEL_NAME`. The adapter passes it at every candidate's proxy start, and
+`scripts/launch.sh` exports it before cap-evolve starts, so the proxy's first start (cap-evolve's
+preflight) uses it too. A different `SPA_MODEL_NAME` in the shell or the repo `.env` (for example one
+set for another benchmark) is replaced, and the launch prints a note saying so.
+
 ## Lints
 
 `adapters/bb_lints.py` rejects a candidate before any episode runs:
