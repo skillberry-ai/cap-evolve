@@ -82,7 +82,7 @@
     "hill-climb": {
       "component": "algorithm",
       "path": "algorithms/hill-climb",
-      "summary": "Global hill-climb on the val gate with a selectable focus schedule (--focus all|cyclic|hardest-first) over the val tasks; parent is always the current best.",
+      "summary": "Global hill-climb on the val gate with a selectable focus schedule (--focus all|cyclic|hardest-first) over the proposer's feedback split (train by default, hc_feedback_split); parent is always the current best.",
       "entry": "scripts/run.py",
       "abstract": "scripts/abstract.py",
       "check": "scripts/check.py",
@@ -127,6 +127,28 @@
           "*"
         ],
         "optimizers": [
+          "*"
+        ]
+      }
+    },
+    "agent-harness": {
+      "component": "capability",
+      "path": "capabilities/agent-harness",
+      "summary": "Optimize the harness around the model \u2014 agent loop and stopping rules, context management, cross-run memory, tool-error handling, sampling, and sub-agents.",
+      "entry": "scripts/run.py",
+      "abstract": "scripts/abstract.py",
+      "check": "scripts/check.py",
+      "prompt": null,
+      "inputs": null,
+      "needs": [],
+      "provides": [
+        "candidate"
+      ],
+      "compatible_with": {
+        "optimizers": [
+          "*"
+        ],
+        "algorithms": [
           "*"
         ]
       }
