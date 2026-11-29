@@ -82,3 +82,20 @@ def test_every_host_briefing_section_reference_exists_in_the_doc_it_points_at():
         for r in refs:
             assert r in doc, f"briefing points at section {r!r} missing from the doc it names"
         assert host.optimizer_config.new_engine(spec) == (doc is new_doc)
+
+
+def test_stock_default_promote_uses_the_rule_skill_md_says(tmp_path, capsys, monkeypatch):
+    """#764: the stock spec (no ablation keys) promotes through reward_gated, and SKILL.md says exactly that
+    and does not claim the posterior rule or a blanket 'sequentially valid' guarantee."""
+    from cap_evolve import optimizer_config
+    from test_digest_and_act_verbs import _covered, _gate
+    r = optimizer_config.resolve({})
+    assert r["cost_gating"] is True and r["active_eval"] is False
+    rd, project, _, val = _run(tmp_path)
+    _covered(rd, val)
+    sh = Sh(**{"gate_check.py": _gate("accept"), "commit.py": (0, "{}", "")})
+    rc, out = _act(monkeypatch, capsys, ["promote", "cand_1", *_args(rd, project)], sh)
+    assert rc == 0 and out["result"]["gate_mode"] == "reward_gated"
+    doc = (REPO / "skills/algorithms/agent-optimize/SKILL.md").read_text(encoding="utf-8")
+    assert "The loop REQUIRES the new engine" not in doc
+    assert "`reward_gated`" in doc and "ONE fixed candidate/champion pair" in doc

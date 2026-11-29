@@ -23,7 +23,8 @@ Details only when needed: [`references/stats.md`](references/stats.md).
 
 ## Setup
 
-The loop REQUIRES the new engine. Put this in `capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`):
+The full engine (`dag_parallel` AND `active_eval`) is what this loop is designed around, but it is OFF
+by default for `active_eval`. Put this in `capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`) to turn it on:
 
 ```yaml
 optimizer:
@@ -31,8 +32,14 @@ optimizer:
              failure_clustering: true, pregate: true, context_digest: true}
 ```
 
-Stock default has `active_eval` OFF: `probe --auto` then silently runs FULL val. The digest prints
-`!! CONFIG: ...` at the top (after any INFRA line) when any switch is off; fix it before looping. Switches: [`references/ablation.md`](references/ablation.md).
+What the stock defaults really do: `active_eval` is OFF, so `probe --auto` silently runs FULL val (no
+posterior allocator). `cost_gating` is ON, so `promote` judges a candidate with the `reward_gated` test
+(`gate_check --mode reward_gated`, Bonferroni over its looks), NOT the posterior rule. The posterior rule
+(`posterior.py`) is used only when `cost_gating` is off. Its low false-accept rate (1.6-3.6% in simulation)
+holds for ONE fixed candidate/champion pair judged repeatedly as evidence grows. It does not cover many
+candidates, merges, adaptive proposals or generalization to test. Report the resolved switches with any
+result. The digest prints `!! CONFIG: ...` at the top (after any INFRA line) when any switch is off; fix it
+before looping if you want the full engine. Switches: [`references/ablation.md`](references/ablation.md).
 
 ```bash
 R="<run_dir from the handoff>"; P="<project dir>"
