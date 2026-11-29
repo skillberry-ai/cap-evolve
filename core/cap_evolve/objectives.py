@@ -5,7 +5,8 @@ cost ~1.7x passes), so a candidate that gives up early looks cheap and one that 
 looks cheaper than it is. ``decide_reward_gated`` asks two questions in order:
 
 1. **Reward feasibility** (cost can never buy its way past): paired reward delta ``dR`` with SE
-   floored at the measured replicate noise. Clearly worse than ``-m`` -> reject; cannot tell yet
+   floored at the within-task trial noise of the data in hand (no fixed constant; it shrinks with
+   more tasks and trials). Clearly worse than ``-m`` -> reject; cannot tell yet
    -> ``indecisive`` (grow trials, NEVER accept); feasible -> stage 2.
 2. **Epsilon-constraint ordering** on matched-success cost (tasks both arms solve): reward
    superior -> cost is a constraint (``<= +eps_c`` accept, else TRADE-OFF: archive only, never
@@ -16,8 +17,10 @@ Sequential validity: the verdict is re-run as trials grow (indecisive -> grow). 
 (reward superior; cost win) must clear ``z_accept = Z(1 - alpha_accept / (2 * looks))`` -- a
 Bonferroni split of ``alpha_accept`` (0.05) over ``looks`` (8) evaluations and the 2 branches, so
 the cumulative false-accept rate over up to ``looks`` re-evaluations is <= alpha_accept by the
-union bound (z = 2.73). Valid for <= ``looks`` re-runs of the same candidate; tested by applying
-the rule at every checkpoint (2..8 trials/task) on byte-identical null pairs. Cost-per-success and
+union bound (z = 2.73) -- IF the caller re-evaluates one candidate at most ``looks`` times. This
+module is pure and does NOT count looks: nothing here enforces the limit, so past ``looks``
+re-runs the bound no longer holds (the caller owns the count). Tested by applying the rule at
+every checkpoint (2..8 trials/task) on byte-identical null pairs. Cost-per-success and
 overall cost must also be confidently NOT worse (upper confidence bound), and a candidate whose
 cost was not recorded is INDECISIVE (missing cost is not free).
 
@@ -37,8 +40,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from statistics import NormalDist, stdev
 
-#: reward SE measured between byte-identical replicates on run_20261008_150326 (forensics 04).
-NOISE_FLOOR = 0.031
 _Z_WIN = 1.65
 _ROLES = ("gate", "pareto", "display")
 _BASES = ("all", "matched_success", "per_success")
@@ -81,7 +82,7 @@ class GateCfg:
     delta_c: float = 0.03      # min relative matched-cost drop for a cost-win accept
     min_coverage: float = 0.7
     theta: float | None = None  # success bar; None = 0.8 * max_reward (never data-dependent)
-    noise_floor: float = NOISE_FLOOR
+    noise_floor: float | None = None  # None = derive from the data (within-task trial noise)
 
 
 def cfg_from_spec(spec: dict | None) -> GateCfg:
@@ -167,17 +168,36 @@ def success_theta(cfg: GateCfg) -> float:
     return cfg.theta if cfg.theta is not None else 0.8 * cfg.max_reward
 
 
-def paired_reward(P, C, noise_floor: float = NOISE_FLOOR) -> dict:
-    """``dR = mean_i(R_i^c - R_i^p)`` over tasks in both arms; SE across tasks floored at the
-    replicate noise."""
+def _within_se(P, C, tasks) -> float:
+    """SE of dR implied by trial-to-trial noise inside each task (0 when every task has 1 trial)."""
     p, c = _by_task(P), _by_task(C)
+
+    def var_over_k(trs):
+        xs = [t.reward for t in trs]
+        return stdev(xs) ** 2 / len(xs) if len(xs) > 1 else 0.0
+    tot = sum(var_over_k(p[i]) + (var_over_k(c[i]) if i in c else 0.0) for i in tasks)
+    return math.sqrt(tot) / len(tasks) if tasks else 0.0
+
+
+def paired_reward(P, C, noise_floor: float | None = None) -> dict:
+    """``dR = mean_i(R_i^c - R_i^p)`` over tasks in the parent arm; SE across tasks, floored at the
+    within-task trial noise derived from this data (``noise_floor`` overrides; no fixed constant)."""
+    p, c = _by_task(P), _by_task(C)
+    tasks = sorted(p)
     # tasks the candidate has no trial for count as reward 0: shedding a task is a failure
     d = [(_mean([t.reward for t in c[i]]) if i in c else 0.0) - _mean([t.reward for t in p[i]])
-         for i in sorted(p)]
+         for i in tasks]
+    if noise_floor is None:
+        # data-derived floor: trial noise inside tasks, plus a resolution term that shrinks with n
+        # (when every task shows the same delta the across-task SE is 0 and says nothing)
+        scale = max([abs(t.reward) for t in list(P) + list(C)] + [1e-9])
+        floor = max(_within_se(P, C, tasks), scale / max(len(tasks), 1) ** 1.5 if tasks else 1e-9)
+    else:
+        floor = noise_floor
     if not d:
-        return {"d": 0.0, "se": noise_floor, "se_raw": float("nan"), "n": 0}
+        return {"d": 0.0, "se": floor, "se_raw": float("nan"), "n": 0}
     se = _se(d)
-    return {"d": _mean(d), "se_raw": se, "se": max(0.0 if se != se else se, noise_floor), "n": len(d)}
+    return {"d": _mean(d), "se_raw": se, "se": max(0.0 if se != se else se, floor), "n": len(d)}
 
 
 def matched_cost(P, C, theta: float, value=lambda t: t.cost_usd) -> dict:
@@ -201,7 +221,8 @@ def matched_cost(P, C, theta: float, value=lambda t: t.cost_usd) -> dict:
 def _paired_stat(x, y) -> dict:
     n = len(x)
     if not n:
-        return {"n": 0, "d": 0.0, "rel": 0.0, "se": float("nan"), "z": 0.0}
+        return {"n": 0, "d": 0.0, "rel": 0.0, "se": float("nan"),
+                "se_rel": float("nan"), "z": 0.0}
     d = [b - a for a, b in zip(x, y)]
     ma = _mean(x)
     se = _se(d)
