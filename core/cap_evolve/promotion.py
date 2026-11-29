@@ -1,7 +1,7 @@
 """Promotion rule P: the one accept rule both search algorithms can share (opt-in).
 
 Why a shared module: hill-climb's paired k_se gate and agent-optimize's reward_gated test have
-different effective bars (``objectives.NOISE_FLOOR``), so comparing the algorithms compares gate
+different effective bars (reward_gated's z_accept bar and data-derived SE floor), so comparing the algorithms compares gate
 strictness too. Rule P (frozen promotion rule):
 
   1. SCREEN   paired gate on the full UNMASKED per-task delta vector: mean > k_se * SE.

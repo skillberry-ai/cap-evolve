@@ -18,6 +18,9 @@ from cap_evolve.pareto_archive import ArchivePoint, ParetoArchive
 FIX = Path(__file__).parent / "fixtures" / "run_20261008_val_trials.json"
 
 
+COSTO = [{"name": "cost", "direction": "minimize"}]   # a declared cost objective
+
+
 def arm(spec, rng=None, extras=None):
     """spec: {task: [(reward, cost), ...]} -> [TrialRec]."""
     return [TrialRec(str(t), k, r, c, 10, 1.0, dict(extras or {}))
@@ -113,10 +116,10 @@ def _superior(cost_mult):
 
 def test_reward_superior_but_matched_cost_up_30pct_is_a_tradeoff_not_champion(tmp_path):
     P, C = _superior(1.30)
-    v = decide_reward_gated(P, C)
+    v = decide_reward_gated(P, C, COSTO)
     assert v.outcome == "tradeoff" and not v.accept
     assert v.evidence["tradeoff"] and v.evidence["cost_matched"]["rel"] == pytest.approx(0.30, abs=0.03)
-    d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C))
+    d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO)
     assert d.tradeoff and not d.accept and not d.indecisive
     # ... and it still gets an archive slot (archive + ownership only)
     arch = ParetoArchive([{"name": "reward", "direction": "maximize"}])
@@ -126,7 +129,7 @@ def test_reward_superior_but_matched_cost_up_30pct_is_a_tradeoff_not_champion(tm
 
 def test_reward_superior_with_cheap_matched_cost_is_accepted():
     P, C = _superior(1.02)
-    assert decide_reward_gated(P, C).outcome == "accept"
+    assert decide_reward_gated(P, C, COSTO).outcome == "accept"
 
 
 # ---- 5. non-inferior with a real matched cost win --------------------------------------------
@@ -139,7 +142,7 @@ def test_noninferior_and_matched_cost_down_12pct_is_accepted():
         r = 1.0 if t < 27 else 0.0                          # 90% coverage of parent successes after 1 loss
         P[t] = [(r, jitter(rng, c)) for _ in range(3)]
         C[t] = [(r, jitter(rng, c * 0.88)) for _ in range(3)]
-    v = decide_reward_gated(arm(P), arm(C))
+    v = decide_reward_gated(arm(P), arm(C), COSTO)
     assert v.outcome == "accept", v.reason
     m = v.evidence["cost_matched"]
     assert m["rel"] == pytest.approx(-0.12, abs=0.02) and m["z"] <= -3 and m["coverage"] >= 0.9
@@ -186,14 +189,14 @@ def _feasible_cost_win(extra_p, extra_c):
 
 def test_display_metric_never_flips_a_verdict_and_gate_metric_breach_rejects():
     P, C = _feasible_cost_win(0.0, 0.5)                     # tool errors up by 0.5
-    base = decide_reward_gated(P, C)
+    base = decide_reward_gated(P, C, COSTO)
     assert base.outcome == "accept"
     spec = {"name": "tool_errors", "source": "metric:tool_errors", "direction": "min"}
-    disp = decide_reward_gated(P, C, [{**spec, "role": "display"}])
+    disp = decide_reward_gated(P, C, COSTO + [{**spec, "role": "display"}])
     assert disp.outcome == base.outcome and disp.evidence["displays"]["tool_errors"]["worse"] > 0
-    breach = decide_reward_gated(P, C, [{**spec, "role": "gate", "margin": 0.02}])
+    breach = decide_reward_gated(P, C, COSTO + [{**spec, "role": "gate", "margin": 0.02}])
     assert breach.outcome == "reject" and "tool_errors" in breach.reason
-    ok = decide_reward_gated(P, C, [{**spec, "role": "gate", "margin": 1.0}])
+    ok = decide_reward_gated(P, C, COSTO + [{**spec, "role": "gate", "margin": 1.0}])
     assert ok.outcome == "accept"
 
 
@@ -342,7 +345,7 @@ def _bootstrap_looks(adv=None, n=300, kmax=8, seed=1):
                     C.append(TrialRec(t, k, 0.0, b[3] * adv[2], b[4], 1.0))
                 else:
                     C.append(TrialRec(t, k, b[2], b[3] * (adv[1] if adv and b[2] >= 0.8 else 1.0), b[4], 1.0))
-            if k >= 2 and not hit and decide_reward_gated(P, C).accept:
+            if k >= 2 and not hit and decide_reward_gated(P, C, COSTO).accept:
                 hit = True
         ever += hit
     return ever / n
@@ -361,7 +364,7 @@ def test_missing_cost_is_indecisive_not_free():
     rng = random.Random(7)
     P = arm({t: [(1.0, rng.uniform(8, 12)) for _ in range(3)] for t in range(30)})
     C = [TrialRec(t.task, t.k, t.reward, None) for t in P]
-    v = decide_reward_gated(P, C)
+    v = decide_reward_gated(P, C, COSTO)
     assert v.outcome == "indecisive" and "cost unmeasured" in v.reason and not v.accept
 
 
