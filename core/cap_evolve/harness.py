@@ -4590,12 +4590,22 @@ def _capability_brief(capabilities) -> str:
     return "\n".join(lines)
 
 
-def _algorithm_brief(current_val: SplitResult, algorithm: str, split: str = "val") -> str:
+def _algorithm_brief(current_val: SplitResult, algorithm: str, split: str = "val",
+                     split_mode: str = "") -> str:
     """How acceptance works, so the optimizer aims for a real, significant gain.
 
     ``split="train"`` (``hc_feedback_split: train``): the failures shown are train tasks and the judge is
-    val, whose per-task results the proposer is not shown; ``current_val`` is still the VAL result."""
-    if split == "train":
+    val, whose per-task results the proposer is not shown; ``current_val`` is still the VAL result.
+    ``split_mode="pooled"``: there is no separate val split to describe; the judge is a held-out
+    stratum the proposer never sees, so say that instead (it takes precedence over ``split``)."""
+    if split_mode == "pooled":
+        scored = (
+            "Your edited candidate is judged on held-out tasks you have NOT seen (no scores "
+            "or feedback from them are shown to you), so fitting the visible feedback tasks "
+            f"will not pass. The current best scores {current_val.reward:.3f} on the tasks "
+            "you can see. "
+        )
+    elif split == "train":
         return (
             "## How your edit is judged\n"
             f"Algorithm: {algorithm}. The failures above are from the TRAIN split. Your edited "
@@ -4606,10 +4616,14 @@ def _algorithm_brief(current_val: SplitResult, algorithm: str, split: str = "val
             "tiny or lucky change is rejected. Aim for a real, generalizing gain across a CLASS of "
             "failures — a patch that only fits the train tasks you can see will not move val."
         )
+    else:
+        scored = (
+            "Your edited candidate is re-scored on the SAME held-out "
+            f"val tasks and compared to the current best (val reward {current_val.reward:.3f}). "
+        )
     return (
         "## How your edit is judged\n"
-        f"Algorithm: {algorithm}. Your edited candidate is re-scored on the SAME held-out "
-        f"val tasks and compared to the current best (val reward {current_val.reward:.3f}). "
+        f"Algorithm: {algorithm}. " + scored +
         "It is ACCEPTED only if the per-task improvement clears a significance bar (a noise "
         "margin), so a tiny or lucky change is rejected. Aim for a real, generalizing gain "
         "across a CLASS of failures — not a one-off patch to a single task (that overfits "
@@ -5265,8 +5279,10 @@ def _focus_instructions(current_val: SplitResult, focus_ids, label: str,
                                budget=feedback_budget)
     passing = _passing_block(protect) if history_enabled() else ""
     cap = _capability_brief(capabilities)
-    algo = (_algorithm_brief(gate_val if gate_val is not None else current_val, algorithm, split="train")
-            if on == "train" else _algorithm_brief(current_val, algorithm))
+    split_mode = gatecfg.GateConfig.for_run(run_dir).split_mode if run_dir is not None else ""
+    algo = _algorithm_brief(
+        gate_val if (on == "train" and gate_val is not None) else current_val, algorithm,
+        split="train" if on == "train" else "val", split_mode=split_mode)
     bench = (f"- The benchmark / runner source is at `{bench_repo}` — read-only context "
              "you may consult to understand tools, scoring, or task structure."
              if bench_repo else "")
