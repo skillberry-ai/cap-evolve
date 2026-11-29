@@ -788,6 +788,75 @@ def resolve_instructions_file(spec: dict, project) -> tuple[Path, bool, str]:
     return path, False, warning
 
 
+def split_counts(spec: dict, project, all_ids=None) -> dict | None:
+    """Task count per split: ``{"train": n, "val": n, "test": n}``, or ``None`` if unknown.
+
+    Reads the pinned ``split_ids_file`` when there is one; otherwise applies the spec's
+    seed/ratios to ``all_ids()`` (a callable returning every task id) with the same
+    ``make_splits`` the run uses. Best-effort: never raises.
+    """
+    import json as _json
+    try:
+        ids_file = spec.get("split_ids_file")
+        if ids_file:
+            p = Path(str(ids_file))
+            if not p.exists():
+                p = resolve_project_path(project, str(ids_file))
+            if p.exists():
+                d = _json.loads(p.read_text(encoding="utf-8"))
+                return {k: len(d.get(k) or []) for k in ("train", "val", "test")}
+        if all_ids is None:
+            return None
+        from .splits import make_splits
+        ratios = (float(spec.get("split_train", 0.5)), float(spec.get("split_val", 0.25)),
+                  float(spec.get("split_test", 0.25)))
+        sp = make_splits(list(all_ids()), seed=int(spec.get("split_seed", 0)), ratios=ratios)
+        return {"train": len(sp.train), "val": len(sp.val), "test": len(sp.test)}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def format_split_counts(counts: dict) -> str:
+    return "tasks per split: " + ", ".join(f"{k} {counts[k]}" for k in ("train", "val", "test"))
+
+
+_SINGLE_TASK_RE = re.compile(
+    r"\bsame\s+single\s+task\b"
+    r"|\b(?:train|val|test|splits?)\b[^.\n]{0,60}?\b(?:are|is)\s+(?:all\s+)?(?:the\s+)?"
+    r"(?:same\s+)?(?:one|single)(?:\s+single)?\s+task\b", re.I)
+_N_TASKS_RE = re.compile(
+    r"\b(\d+)\s+(?:distinct\s+)?tasks?\s+in\s+(?:every|each|all)\s+(?:of\s+the\s+)?splits?\b", re.I)
+
+
+def instructions_task_count_warning(spec: dict, project, counts: dict | None) -> str:
+    """Warn when the optimizer instructions CLAIM a task count the splits contradict.
+
+    Deliberately narrow (#868): only "same single task", "<split> ... are/is (the) one/single task",
+    and "N tasks in every split". Everything else
+    in the prose is ignored. Returns ``""`` when there is nothing to say.
+    """
+    if not counts:
+        return ""
+    path, exists, _ = resolve_instructions_file(spec, project)
+    if not exists:
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        return ""
+    biggest = max(counts.values())
+    m = _SINGLE_TASK_RE.search(text)
+    if m and biggest > 1:
+        return (f"optimizer instructions file {path} says {m.group(0)!r}, but the splits have "
+                f"{format_split_counts(counts)} — the optimizer will be misinformed about "
+                "cross-task generalization; fix the file")
+    m = _N_TASKS_RE.search(text)
+    if m and any(int(m.group(1)) != n for n in counts.values()):
+        return (f"optimizer instructions file {path} says {m.group(0)!r}, but the splits have "
+                f"{format_split_counts(counts)} — fix the file")
+    return ""
+
+
 def resolve_spec_path(run_dir, project: Path | None = None) -> Path | None:
     """The spec file THIS run was actually started with, or ``None``.
 

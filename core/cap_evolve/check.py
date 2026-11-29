@@ -73,6 +73,25 @@ def _check_intervention(rep, project_dir: Path) -> None:
                          "readiness is checked at run time, not here)")
 
 
+def _check_split_counts(rep, adapter, project_dir: Path) -> None:
+    """Note the task count per split, and warn (non-blocking) when the optimizer
+    instructions claim a different task count (#868). Best-effort, never raises."""
+    try:
+        from .specfile import (format_split_counts, instructions_task_count_warning,
+                               read_yaml, split_counts)
+        cfg = project_dir / "capevolve.yaml"
+        spec = (read_yaml(cfg.read_text(encoding="utf-8")) or {}) if cfg.exists() else {}
+        counts = split_counts(spec, project_dir, lambda: [t.id for t in adapter.tasks("all")])
+        if not counts:
+            return
+        rep.notes.append(format_split_counts(counts))
+        warn = instructions_task_count_warning(spec, project_dir, counts)
+        if warn:
+            rep.notes.append("WARNING: " + warn)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _check_spec_syntax(rep, project_dir: Path) -> None:
     """A spec with a YAML syntax error is a hard problem (file + line in the message).
 
@@ -187,6 +206,7 @@ def run_check(project_dir: Path, *, tolerance: float = 1e-6) -> CheckReport:
     if [t.id for t in t1] != [t.id for t in t2]:
         rep.problems.append("tasks('val') is not stable across calls (must be deterministic)")
     rep.notes.append(f"tasks('val') -> {len(t1)} task(s)")
+    _check_split_counts(rep, adapter, Path(project_dir))
 
     # 3. deterministic scorer (probe with a fixed synthetic rollout)
     probe_task = t1[0]
