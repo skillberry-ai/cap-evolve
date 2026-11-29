@@ -334,3 +334,67 @@ def test_estimate_deterministic_mode_unchanged_by_agent_mode_branch(tmp_path):
     spec = {"num_trials": 3, "max_iterations": 10, "split_ids_file": ids_file}
     out = cli._estimate_core(spec, proj)
     assert out["calls"] == {"metric_calls": 5 * 3 * 10, "optimizer_calls": 10}
+
+
+def test_estimate_agentic_optimizer_is_unknown_not_tiny(tmp_path):
+    # #878: claude-code is ~1000x one LLM call; never show a confident small number.
+    spec = {"num_trials": 1, "max_iterations": 4, "optimizer_model": "claude-opus-4-8",
+            "optimizer_skill": "claude-code", "max_optimizer_usd": 50}
+    out = cli._estimate_core(spec, tmp_path)
+    assert out["optimizer_cost"]["status"] == "unknown"
+    assert out["optimizer_cost"]["bounded_by_max_optimizer_usd"] == 50.0
+    assert out["cost_usd"]["optimizer_usd"] is None
+    assert out["cost_usd"]["high"] == 50.0
+    assert out["cost_usd"]["expected"] is None
+    assert out["cost_usd"]["optimizer_status"] == "unknown, bounded by max_optimizer_usd"
+
+
+def test_estimate_agentic_optimizer_unbounded_says_so(tmp_path):
+    spec = {"max_iterations": 4, "optimizer_model": "claude-opus-4-8",
+            "optimizer_skill": "claude-code"}
+    out = cli._estimate_core(spec, tmp_path)
+    assert "UNBOUNDED" in out["optimizer_cost"]["note"]
+    assert out["cost_usd"]["high"] is None
+    assert out["cost_usd"]["optimizer_status"] == "unknown, UNBOUNDED (no cap set)"
+
+
+def test_estimate_agentic_optimizer_bounded_by_max_usd_alone(tmp_path):
+    spec = {"max_iterations": 4, "optimizer_model": "claude-opus-4-8",
+            "optimizer_skill": "claude-code", "max_usd": 40}
+    out = cli._estimate_core(spec, tmp_path)
+    assert out["optimizer_cost"]["bounded_by_max_optimizer_usd"] == 40.0
+    assert out["optimizer_cost"]["bounded_by"] == "max_usd"
+    assert "max_usd" in out["optimizer_cost"]["note"]
+    assert "UNBOUNDED" not in out["optimizer_cost"]["note"]
+    assert out["cost_usd"]["high"] is not None
+    assert out["cost_usd"]["optimizer_status"] == "unknown, bounded by max_usd"
+    both = cli._estimate_core({**spec, "max_optimizer_usd": 60}, tmp_path)
+    assert both["cost_usd"]["optimizer_status"] == "unknown, bounded by max_usd"
+
+
+def test_estimate_plain_optimizer_keeps_numbers(tmp_path):
+    spec = {"num_trials": 3, "max_iterations": 4, "optimizer_model": "claude-opus-4-8",
+            "optimizer_skill": "mock"}
+    out = cli._estimate_core(spec, tmp_path)
+    assert "optimizer_cost" not in out
+    assert out["cost_usd"]["optimizer_usd"] == round(4 * pricing.call_cost("claude-opus-4-8", "optimizer"), 4)
+
+
+def test_estimate_every_registry_optimizer_but_offline_is_unknown(tmp_path):
+    # #878: only offline optimizers (mock) get a numeric cost without calibration.
+    from cap_evolve.specfile import read_yaml
+    reg_path = Path(__file__).resolve().parents[2] / "skills" / "optimizers" / "registry.yaml"
+    reg = read_yaml(reg_path.read_text(encoding="utf-8"))
+    rows = {k: v for k, v in reg.items() if isinstance(v, dict)}
+    assert "cursor" in rows and "mock" in rows
+    for name, row in list(rows.items()) + [("not-in-registry", {})]:
+        spec = {"max_iterations": 4, "optimizer_model": "claude-opus-4-8",
+                "optimizer_skill": name, "max_optimizer_usd": 50}
+        for kw in ({}, {"price_in": 3.0, "price_out": 15.0}):
+            out = cli._estimate_core(spec, tmp_path, **kw)
+            offline = str(row.get("offline", "")).lower() == "true"
+            if offline:
+                assert out["cost_usd"]["optimizer_usd"] is not None, name
+            else:
+                assert out["cost_usd"]["optimizer_usd"] is None, name
+                assert out["optimizer_cost"]["status"] == "unknown", name

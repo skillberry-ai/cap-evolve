@@ -1397,6 +1397,12 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         if "usd_per_optimizer_call" in cal:
             opt_usd = opt_calls * cal["usd_per_optimizer_call"]
         out["calibration"] = {k: round(v, 6) for k, v in cal.items()}
+    # An agentic optimizer (claude-code etc.) is ~1000x a single LLM call (#878): never
+    # price it from the one-call assumed tokens. Without calibration it is "unknown".
+    opt_name = str(spec.get("optimizer_skill") or "")
+    sk = _find_skills_dir()
+    agentic = _pricing.is_agentic_optimizer(opt_name, _optimizer_row(opt_name, sk))
+    opt_unknown = agentic and opt_usd is None
     # 2) user-supplied $/MTok (flags), applied via assumed tokens/call.
     if runner_usd is None and price_in is not None and price_out is not None:
         source = "user-supplied $/MTok"
@@ -1404,20 +1410,38 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         per_run = (rt[0] * price_in + rt[1] * price_out) / 1e6
         per_opt = (ot[0] * price_in + ot[1] * price_out) / 1e6
         runner_usd = metric_calls * per_run if metric_calls is not None else None
-        opt_usd = opt_calls * per_opt
+        opt_usd = None if opt_unknown else opt_calls * per_opt
     # 3) bundled approximate table (per-model), last resort.
     if runner_usd is None:
         pr = _pricing.call_cost(run_model, "runner")
         if pr is not None and metric_calls is not None:
             runner_usd = metric_calls * pr
             source = source or "bundled price table (approximate)"
-    if opt_usd is None:
+    if opt_usd is None and not opt_unknown:
         po = _pricing.call_cost(opt_model, "optimizer")
         if po is not None:
             opt_usd = opt_calls * po
             source = source or "bundled price table (approximate)"
 
-    if runner_usd is None and opt_usd is None:
+    # max_usd also caps optimizer spend (rundir total_usd), so the bound is the smaller
+    # of the two caps that are set.
+    caps = {k: float(spec.get(k, 0) or 0) for k in ("max_optimizer_usd", "max_usd")}
+    caps = {k: v for k, v in caps.items() if v > 0}
+    cap_name = min(caps, key=caps.get) if caps else None
+    opt_bound = caps[cap_name] if cap_name else 0.0
+    if opt_unknown:
+        out["optimizer_cost"] = {
+            "status": "unknown",
+            "bounded_by_max_optimizer_usd": opt_bound or None,
+            "bounded_by": cap_name,
+            "note": (f"{opt_name} is an agentic optimizer (many turns/subagents per "
+                     "iteration); its cost cannot be priced from tokens up front. "
+                     + (f"It is bounded by {cap_name} = ${opt_bound:g}." if opt_bound
+                        else "Neither max_optimizer_usd nor max_usd is set, so it is UNBOUNDED — set a cap.")
+                     + " Run once so future estimates calibrate from real spend."),
+        }
+
+    if runner_usd is None and opt_usd is None and not opt_unknown:
         out["cost_usd"] = None
         out["note"] = ("no pricing available — showing call counts only. Pass --price-in/"
                        "--price-out (your model's $/MTok), or run once so future estimates "
@@ -1425,6 +1449,18 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         return out
 
     expected = (runner_usd or 0.0) + (opt_usd or 0.0)
+    if opt_unknown:
+        out["cost_usd"] = {
+            "source": source,
+            "runner_usd": round(runner_usd, 4) if runner_usd is not None else None,
+            "optimizer_usd": None,
+            "optimizer_status": (f"unknown, bounded by {cap_name}" if cap_name
+                                 else "unknown, UNBOUNDED (no cap set)"),
+            "expected": None,
+            "low": round((runner_usd or 0.0) * 0.5, 2),
+            "high": round((runner_usd or 0.0) * 2.0 + opt_bound, 2) if opt_bound else None,
+        }
+        return out
     out["cost_usd"] = {
         "source": source,
         "runner_usd": round(runner_usd, 4) if runner_usd is not None else None,
