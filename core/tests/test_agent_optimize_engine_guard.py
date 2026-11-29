@@ -99,3 +99,6 @@ def test_stock_default_promote_uses_the_rule_skill_md_says(tmp_path, capsys, mon
     doc = (REPO / "skills/algorithms/agent-optimize/SKILL.md").read_text(encoding="utf-8")
     assert "The loop REQUIRES the new engine" not in doc
     assert "`reward_gated`" in doc and "ONE fixed candidate/champion pair" in doc
+    # no reference page may still make the blanket claim the SKILL.md no longer makes
+    for ref in (REPO / "skills/algorithms/agent-optimize/references").glob("*.md"):
+        assert "sequentially valid" not in ref.read_text(encoding="utf-8"), ref.name

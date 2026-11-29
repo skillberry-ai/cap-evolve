@@ -1,8 +1,9 @@
 # Objectives, cost gating, budget
 
-`cost_gating` on (default): `promote` uses the `reward_gated` sequentially valid test vs the champion
-(reward must not drop; cost/latency can win ties). Peeking repeatedly stays valid. Off: the plain paired
-gate, NOT valid under repeated peeking:
+`cost_gating` on (default): `promote` uses the `reward_gated` test vs the champion (reward must not drop;
+cost/latency can win ties). It stays valid under repeated looks for ONE fixed candidate/champion pair. It does
+NOT cover many candidates, merges, adaptive proposals, or generalization. Off: the plain paired gate, NOT valid
+under repeated peeking:
 
 ```bash
 python "$A/gate_check.py" --run-dir "$R" --candidate TAG --k-se 1.0
