@@ -234,8 +234,8 @@ def test_init_selects_agent_mode_for_an_agent_driven_algorithm(tmp_path):
 
 def test_init_writes_every_spec_line_algorithms_shows(tmp_path):
     """`cap-evolve algorithms` promises init writes the shown lines -- all of them."""
-    import yaml
     from cap_evolve.cli import _doctor_checks
+    from cap_evolve.specfile import read_yaml  # core has no yaml dependency; CI has no PyYAML
     want = {
         "gepa": {"max_metric_calls": 200,
                  "algorithm_args": "--minibatch-size 4 --component-selector round_robin"},
@@ -251,7 +251,7 @@ def test_init_writes_every_spec_line_algorithms_shows(tmp_path):
         proj = tmp_path / name / "p"
         rc, _out, err = _run("init", "--project", str(proj), "--algorithm", name, "--yes")
         assert rc == 0, err
-        spec = yaml.safe_load((proj / "capevolve.yaml").read_text(encoding="utf-8"))
+        spec = read_yaml((proj / "capevolve.yaml").read_text(encoding="utf-8"))
         assert spec["algorithm_skill"] == name
         for k, v in keys.items():
             assert spec[k] == v, (name, k)
