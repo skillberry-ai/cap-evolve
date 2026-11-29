@@ -10,7 +10,8 @@
 #
 # The model the proxy calls comes from the direct approach's AW_* variables (README: Models):
 #   AW_MODEL_NAME, AW_MODEL_URL, AW_KEY_HEADER=bearer, and AW_KEY_ENV (its value is read from
-#   AW_SECRETS_FILE).
+#   AW_SECRETS_FILE). AW_MODEL_NAME becomes the proxy's SPA_MODEL_NAME, so both approaches run the
+#   same model.
 # AW_ISOLATION is sandbox (the default) or namespace, exactly as in the direct approach. Run
 #   ../scripts/check_optimizer_isolation.sh $AW_ISOLATION   first: it must PASS.
 set -euo pipefail
@@ -63,8 +64,19 @@ export AW_PHASE=eval
 
 say "2/4  The model, and the Skillberry store"
 # Fail fast, before any spend, when the AW_* model cannot be served through the proxy (bearer key).
-"$PY" -c "import appworld_tailoring as t; t.spa_upstream_env()" \
+SPA_MODEL="$("$PY" -c "import appworld_tailoring as t; print(t.spa_upstream_env()['SPA_MODEL_NAME'])")" \
   || die "the AW_* model settings cannot be served through the proxy (README: Models)"
+
+# The proxy calls the agent's model, AW_MODEL_NAME, exactly as direct does: the adapter passes it at
+# every candidate's proxy start, and exporting it here covers the proxy's FIRST start too (cap-evolve's
+# preflight), which would otherwise take SPA_MODEL_NAME from the repo .env. AW_MODEL_NAME wins over a
+# different SPA_MODEL_NAME, and says so.
+PREV_SPA_MODEL="${SPA_MODEL_NAME:-$({ grep -m1 -E '^[[:space:]]*(export[[:space:]]+)?SPA_MODEL_NAME=' "$REPO/.env" 2>/dev/null || true; } | sed -E 's/^[^=]*=//' | tr -d "\"'")}"
+if [ -n "$PREV_SPA_MODEL" ] && [ "$PREV_SPA_MODEL" != "$SPA_MODEL" ]; then
+  echo "  note: SPA_MODEL_NAME=$PREV_SPA_MODEL (shell or .env) is replaced by $SPA_MODEL, the proxy model for AW_MODEL_NAME"
+fi
+export SPA_MODEL_NAME="$SPA_MODEL"
+echo "  agent model: ${AW_MODEL_NAME:-the default} -> the proxy calls $SPA_MODEL"
 
 # The model key stays in AW_SECRETS_FILE: the adapter reads it only to hand it to the proxy.
 unset "${AW_KEY_ENV:-RITS_API_KEY}"
