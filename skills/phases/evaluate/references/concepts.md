@@ -26,12 +26,13 @@ SE = sqrt( sum(per_task_SE^2) ) / n_tasks
 ```
 
 This is `cap_evolve.stats.combined_stderr` (see its docstring in `stats.py`). It
-shrinks like 1/sqrt(trials), and it is 0 for a repeatable multi-trial run (every
-trial of every task gives the same reward). A task with only 1 valid trial has no
+shrinks like 1/sqrt(trials), and it never drops to 0 just because every
+task agreed with itself across a few trials (that can be chance, so the
+between-task SE is kept as a floor). A task with only 1 valid trial has no
 measured noise, so its noise is estimated from the pooled within-task variance of
 the tasks that have 2 or more trials. The between-task SE (sd of the task means /
-sqrt(n)) is used only when no trial noise was measured at all (for example one
-trial per task). It is the SE of the number `evaluate` *reports*.
+sqrt(n)) is used when no trial noise was measured (for example one
+trial per task, or every task agreed with itself). It is the SE of the number `evaluate` *reports*.
 The gate's `significant` mode compares candidate-vs-current with it
 (`gate.py:184-207`) — but that mode is the fallback: the loop's default is `paired`,
 which recomputes an SE from the per-task deltas (`gate.py:148-182`) and never reads

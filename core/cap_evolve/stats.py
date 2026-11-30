@@ -52,10 +52,12 @@ def combined_stderr(per_task_means: Sequence[float], per_task_stderrs: Sequence[
     from the pooled within-task variance of the tasks with 2+ trials
     (variance / 1). If that pooled variance is 0 (nothing measured the noise),
     or no task has 2+ trials, we fall back to the between-task SE of the means
-    (sd/sqrt(n)); with one trial that includes trial noise exactly once. Only
-    when every task has 2+ trials and every ``se_i`` is 0 are the results truly
-    repeatable and the trial-noise SE is 0. When the counts are unknown (None)
-    the old rule applies: the fallback is used only if every ``se_i`` is 0.
+    (sd/sqrt(n)); with one trial that includes trial noise exactly once. The
+    same fallback is used when every task has 2+ trials but every ``se_i`` is
+    0: a few matching trials can happen by chance (p near 0 or 1), so they do
+    not prove the agent is repeatable and the gate keeps a non-zero bar. When
+    the counts are unknown (None) the fallback is used only if every ``se_i``
+    is 0.
     """
     means = list(per_task_means)
     ses = list(per_task_stderrs)
@@ -77,6 +79,10 @@ def combined_stderr(per_task_means: Sequence[float], per_task_stderrs: Sequence[
             return math.sqrt(sum(s * s for s in ses)) / n
         return stderr(means)
     var = sum(ses[i] ** 2 for i in multi)
+    if var <= 0:
+        # Every task agreed with itself. With few trials that is often chance
+        # (p near 0 or 1), so it does not prove repeatability: keep a floor.
+        return stderr(means)
     singles = n - len(multi)
     if singles:
         # se_i^2 * k_i is the sample variance of task i's trials

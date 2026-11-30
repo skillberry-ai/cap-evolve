@@ -42,10 +42,12 @@ def test_between_task_spread_is_not_added_on_top():
     assert stats.combined_stderr([0.0, 1.0, 0.0, 1.0], [0.01] * 4) == math.sqrt(4 * 0.01**2) / 4
 
 
-def test_repeatable_multi_trial_run_has_zero_se_and_no_fallback():
+def test_all_tasks_agreeing_with_themselves_keeps_a_floor():
     means = [1.0] * 10 + [0.0] * 10
-    assert stats.combined_stderr(means, [0.0] * 20, 3) == 0.0
-    assert stats.combined_stderr(means, [0.0] * 20, [3] * 20) == 0.0
+    floor = stats.stderr(means)
+    assert stats.combined_stderr(means, [0.0] * 20, 2) == floor > 0.1
+    assert stats.combined_stderr(means, [0.0] * 20, 3) == floor
+    assert stats.combined_stderr(means, [0.0] * 20, [3] * 20) == floor
     # unknown count / one trial keeps the between-task fallback
     assert stats.combined_stderr(means, [0.0] * 20) > 0.1
     assert stats.combined_stderr(means, [0.0] * 20, 1) > 0.1

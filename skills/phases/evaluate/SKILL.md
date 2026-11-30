@@ -24,10 +24,10 @@ A `SplitResult` (`core/cap_evolve/loop.py:59-115`):
 - **`n_tasks` / `n_scored`** (and `coverage = n_scored/n_tasks`, `loop.py:79-84`) —
   the honest denominator. Read these on every result, never `reward` alone.
 - **`stderr`** — the trial-noise SE of that reported mean over the fixed task set,
-  `sqrt(sum(se_i^2))/n` (`stats.combined_stderr`). It is 0 for a repeatable
-  multi-trial run; 1-trial tasks are estimated from the pooled within-task
-  variance; the between-task SE is used only when no trial noise was measured
-  (e.g. one trial per task). This is what the report
+  `sqrt(sum(se_i^2))/n` (`stats.combined_stderr`). It shrinks with more
+  trials; 1-trial tasks are estimated from the pooled within-task variance; the
+  between-task SE is the floor when no trial noise was measured (one trial per
+  task, or every task agreed with itself, which a few trials can do by chance). This is what the report
   prints and what the gate's `significant` mode consumes — **not** what the default
   gate reads; see "What the gate actually consumes".
 - **`pass_k`** — when trials > 1, the estimated probability that **all** k i.i.d.
