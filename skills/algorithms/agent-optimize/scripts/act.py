@@ -425,9 +425,9 @@ GATE_KEYS = ("accept", "indecisive", "delta", "se", "z", "reason")
 
 def judge(ctx, tag, ref, cand_min_trial: int = 0) -> dict:
     """The accept test for ``tag`` vs ``ref``. Default (stock spec: cost_gating on, active_eval off) is
-    reward_gated. Each rule holds up under repeated looks for ONE fixed candidate/champion pair; neither
-    covers many candidates, merges, adaptive proposals or generalization. cost_gating on: gate_check --mode reward_gated (Bonferroni over its
-    looks). cost_gating off: the posterior rule (posterior.py: accept needs P(D>dmin)>=0.95 and canary
+    reward_gated. Each rule is designed for repeated looks at ONE fixed candidate/champion pair; neither
+    covers many candidates, merges, adaptive proposals or generalization. cost_gating on: gate_check --mode
+    reward_gated (accept threshold Bonferroni-split for 8 looks; nothing counts re-runs, so the limit is not enforced). cost_gating off: the posterior rule (posterior.py: accept needs P(D>dmin)>=0.95 and canary
     cover, validated under repeated looks) -- never the plain paired gate, whose cumulative false-accept
     rate over 8 looks was measured at 39%."""
     P = digest.pair(ctx.run_dir, tag, ref, ctx.val_ids())

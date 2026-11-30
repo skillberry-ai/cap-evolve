@@ -102,3 +102,11 @@ def test_stock_default_promote_uses_the_rule_skill_md_says(tmp_path, capsys, mon
     # no reference page may still make the blanket claim the SKILL.md no longer makes
     for ref in (REPO / "skills/algorithms/agent-optimize/references").glob("*.md"):
         assert "sequentially valid" not in ref.read_text(encoding="utf-8"), ref.name
+    # cost_gating off is the posterior rule, never described as the plain paired gate; rule P is not folded in
+    flat = " ".join(doc.split())
+    assert "or when `promotion_rule: P` is set" not in flat
+    assert "`promotion_rule: P`, `promote` uses the screen-and-confirm rule" in flat
+    cost = " ".join((REPO / "skills/algorithms/agent-optimize/references/objectives-cost.md")
+                    .read_text(encoding="utf-8").split())
+    assert "Off: the plain paired gate" not in cost and "Off: the posterior rule" in cost
+    assert "Bonferroni over its looks" not in doc
