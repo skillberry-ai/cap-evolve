@@ -117,7 +117,27 @@ class TestTailoring(unittest.TestCase):
                 "AW_KEY_HEADER": "bearer", "AW_KEY_ENV": "GW_KEY", "AW_SECRETS_FILE": str(secrets),
                 "AW_MODEL_NAME": "litellm_proxy/aws/gpt-oss-120b", "AW_MODEL_URL": "{{MODEL_SERVER_URL}}/v1"})
         self.assertEqual(env, {"SPA_MODEL_NAME": "openai/aws/gpt-oss-120b", "OPENAI_API_BASE": "http://gw.example/v1",
-                               "OPENAI_BASE_URL": "http://gw.example/v1", "OPENAI_API_KEY": "sk-test"})
+                               "OPENAI_BASE_URL": "http://gw.example/v1", "OPENAI_API_KEY": "sk-test",
+                               "SPA_REASONING_EFFORT": "medium", "SPA_RETURN_REASONING_CONTENT": "true"})
+
+    def test_proxy_reasons_like_the_direct_approach(self):
+        # The direct approach sends reasoning_effort from its model config; the proxy sends the same.
+        import aw_agent
+
+        self.assertEqual(tailoring.DIRECT_REASONING_EFFORT, aw_agent.MODEL_CONFIG["reasoning_effort"])
+        self.assertEqual(tailoring.spa_reasoning_env({}),
+                         {"SPA_REASONING_EFFORT": "medium", "SPA_RETURN_REASONING_CONTENT": "true"})
+
+    def test_reasoning_overrides(self):
+        env = tailoring.spa_reasoning_env({"AW_REASONING_EFFORT": " high ", "AW_RETURN_REASONING_CONTENT": "False"})
+        self.assertEqual(env, {"SPA_REASONING_EFFORT": "high", "SPA_RETURN_REASONING_CONTENT": "false"})
+        # empty effort: the proxy sends none and the model's default applies
+        self.assertEqual(tailoring.spa_reasoning_env({"AW_REASONING_EFFORT": ""})["SPA_REASONING_EFFORT"], "")
+
+    def test_launcher_exports_the_reasoning_settings(self):
+        text = (EX / "scripts" / "launch.sh").read_text()
+        self.assertIn("t.spa_reasoning_env()", text)
+        self.assertIn("export {k}=", text)
 
     def test_deploy_is_once_per_candidate_content(self):
         calls = []
