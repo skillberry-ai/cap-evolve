@@ -804,8 +804,22 @@ def split_counts(spec: dict, project, all_ids=None) -> dict | None:
                 p = resolve_project_path(project, str(ids_file))
             if p.exists():
                 d = _json.loads(p.read_text(encoding="utf-8"))
-                return {k: len(d.get(k) or []) for k in ("train", "val", "test")}
+                if not isinstance(d, dict):
+                    return None
+                # A pooled file names feedback/confirm instead of train/val; they play
+                # the train/val roles (same mapping as harness._explicit_pool_splits).
+                if "feedback" in d or "confirm" in d:
+                    names = ("feedback", "confirm", "test")
+                elif "train" in d or "val" in d or "test" in d:
+                    names = ("train", "val", "test")
+                else:
+                    return None
+                return {k: len(d.get(n) or []) for k, n in zip(("train", "val", "test"), names)}
         if all_ids is None:
+            return None
+        if str(spec.get("split_mode") or "legacy") == "pooled":
+            # A pooled run partitions the pool with make_pooled_partition, not the
+            # ratios, so the ratio count would be a guess that can differ. Say nothing.
             return None
         from .splits import make_splits
         ratios = (float(spec.get("split_train", 0.5)), float(spec.get("split_val", 0.25)),
@@ -822,8 +836,20 @@ def format_split_counts(counts: dict) -> str:
 
 _SINGLE_TASK_RE = re.compile(
     r"\bsame\s+single\s+task\b"
-    r"|\b(?:train|val|test|splits?)\b[^.\n]{0,60}?\b(?:are|is)\s+(?:all\s+)?(?:the\s+)?"
+    r"|\b(?:splits|train,?\s+val(?:,?\s+and|\s+and)?\s+test)\b[^.\n]{0,60}?\bare\s+(?:all\s+)?(?:the\s+)?"
     r"(?:same\s+)?(?:one|single)(?:\s+single)?\s+task\b", re.I)
+_NEGATION_RE = re.compile(r"\b(?:not|never|no|dont)\b|n't", re.I)
+
+
+def _find_single_task_claim(text: str):
+    """First "same single task" claim that is not negated earlier in its sentence."""
+    for m in _SINGLE_TASK_RE.finditer(text):
+        start = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start())) + 1
+        if not _NEGATION_RE.search(text[start:m.start()]):
+            return m
+    return None
+
+
 _N_TASKS_RE = re.compile(
     r"\b(\d+)\s+(?:distinct\s+)?tasks?\s+in\s+(?:every|each|all)\s+(?:of\s+the\s+)?splits?\b", re.I)
 
@@ -831,7 +857,7 @@ _N_TASKS_RE = re.compile(
 def instructions_task_count_warning(spec: dict, project, counts: dict | None) -> str:
     """Warn when the optimizer instructions CLAIM a task count the splits contradict.
 
-    Deliberately narrow (#868): only "same single task", "<split> ... are/is (the) one/single task",
+    Deliberately narrow (#868): only "same single task", "<splits> are (the) one/single task",
     and "N tasks in every split". Everything else
     in the prose is ignored. Returns ``""`` when there is nothing to say.
     """
@@ -845,7 +871,7 @@ def instructions_task_count_warning(spec: dict, project, counts: dict | None) ->
     except Exception:  # noqa: BLE001
         return ""
     biggest = max(counts.values())
-    m = _SINGLE_TASK_RE.search(text)
+    m = _find_single_task_claim(text)
     if m and biggest > 1:
         return (f"optimizer instructions file {path} says {m.group(0)!r}, but the splits have "
                 f"{format_split_counts(counts)} — the optimizer will be misinformed about "

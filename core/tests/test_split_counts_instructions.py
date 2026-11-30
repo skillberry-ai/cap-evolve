@@ -50,3 +50,109 @@ def test_ordinary_advice_is_not_flagged():
               "this is not a single-task project", "never edit only one task at a time"]:
         assert not r.search(s), s
     assert r.search(SINGLE)
+
+
+def test_ordinary_advice_more_false_positives():
+    from cap_evolve.specfile import _find_single_task_claim as f
+    for s in ["Each val item is one task, so score per item.",
+              "Do NOT assume the splits are the same single task.",
+              "Never say train and test are the same single task.",
+              "The test split is one task per spreadsheet",
+              "Don't treat the splits as the same single task."]:
+        assert f(s) is None, s
+    assert f("The train, val and test splits are one task.") is not None
+
+
+def _write_proj(tmp_path, spec_extra, instructions, ids_json=None):
+    proj = tmp_path / "p"
+    (proj / "optimizer").mkdir(parents=True)
+    (proj / "capevolve.yaml").write_text(
+        "capabilities: [system-prompt]\noptimizer_instructions_file: optimizer/I.md\n"
+        + spec_extra, encoding="utf-8")
+    (proj / "optimizer" / "I.md").write_text(instructions, encoding="utf-8")
+    if ids_json is not None:
+        (proj / "ids.json").write_text(json.dumps(ids_json), encoding="utf-8")
+    return proj
+
+
+def test_split_counts_ratios_and_all_ids(tmp_path):
+    from cap_evolve.specfile import split_counts
+    c = split_counts({"split_seed": 1}, tmp_path, lambda: [f"t{i}" for i in range(20)])
+    assert c == {"train": 10, "val": 5, "test": 5}
+    assert split_counts({}, tmp_path, None) is None
+
+
+def test_split_counts_pooled_file(tmp_path):
+    from cap_evolve.specfile import format_split_counts, split_counts
+    proj = _write_proj(tmp_path, "split_mode: pooled\nsplit_ids_file: ids.json\n", "x",
+                       {"feedback": ["a", "b", "c"], "confirm": ["d", "e"], "test": ["f"]})
+    c = split_counts({"split_ids_file": "ids.json", "split_mode": "pooled"}, proj)
+    assert c == {"train": 3, "val": 2, "test": 1}
+    assert "train 3, val 2, test 1" == format_split_counts(c).split(": ")[1]
+
+
+def test_split_counts_unknown_file_shape_and_pooled_fallback(tmp_path):
+    from cap_evolve.specfile import split_counts
+    proj = _write_proj(tmp_path, "", "x", {"other": [1]})
+    assert split_counts({"split_ids_file": "ids.json"}, proj) is None
+    assert split_counts({"split_mode": "pooled"}, proj, lambda: ["a", "b"]) is None
+
+
+def test_n_tasks_claim_warns_and_matching_does_not(tmp_path):
+    from cap_evolve.specfile import instructions_task_count_warning as w
+    ids = {"train": ["a", "b"], "val": ["c"], "test": ["d"]}
+    proj = _write_proj(tmp_path, "split_ids_file: ids.json\n",
+                       "There are 10 tasks in every split.\n", ids)
+    spec = {"optimizer_instructions_file": "optimizer/I.md"}
+    counts = {"train": 2, "val": 1, "test": 1}
+    assert "10 tasks in every split" in w(spec, proj, counts)
+    assert w(spec, proj, {"train": 10, "val": 10, "test": 10}) == ""
+
+
+def test_pooled_file_gives_no_false_warning(tmp_path):
+    from cap_evolve.specfile import instructions_task_count_warning as w, split_counts
+    proj = _write_proj(tmp_path, "", "There are 2 tasks in every split.\n",
+                       {"feedback": ["a", "b"], "confirm": ["c", "d"], "test": ["e", "f"]})
+    spec = {"optimizer_instructions_file": "optimizer/I.md", "split_ids_file": "ids.json",
+            "split_mode": "pooled"}
+    assert w(spec, proj, split_counts(spec, proj)) == ""
+
+
+def _doctor_rows(proj):
+    from cap_evolve import cli
+    return {r["name"]: r for r in cli._doctor_checks(proj)}
+
+
+def test_doctor_rows_with_contradicting_file(tmp_path):
+    ids = {"train": ["a", "b"], "val": ["c", "d"], "test": ["e", "f"]}
+    proj = _write_proj(tmp_path, "split_ids_file: ids.json\n", SINGLE, ids)
+    rows = _doctor_rows(proj)
+    assert rows["task-counts"]["detail"] == "tasks per split: train 2, val 2, test 2"
+    assert rows["instructions-task-count"]["status"] == "warn"
+
+
+def test_doctor_rows_without_contradiction(tmp_path):
+    ids = {"train": ["a", "b"], "val": ["c", "d"], "test": ["e", "f"]}
+    proj = _write_proj(tmp_path, "split_ids_file: ids.json\n", "Be careful.\n", ids)
+    rows = _doctor_rows(proj)
+    assert "task-counts" in rows and "instructions-task-count" not in rows
+
+
+def test_report_split_counts_prints_and_warns(tmp_path, capsys):
+    from cap_evolve import cli
+    ids = {"train": ["a", "b"], "val": ["c", "d"], "test": ["e", "f"]}
+    proj = _write_proj(tmp_path, "", SINGLE, ids)
+    spec = {"optimizer_instructions_file": "optimizer/I.md", "split_ids_file": "ids.json"}
+    cli._report_split_counts(spec, proj)
+    err = capsys.readouterr().err
+    assert "tasks per split: train 2, val 2, test 2" in err
+    assert "warning:" in err and "same single task" in err
+
+
+def test_report_split_counts_does_not_load_adapter(tmp_path, capsys, monkeypatch):
+    from cap_evolve import cli, check
+    monkeypatch.setattr(check, "load_adapter",
+                        lambda p: (_ for _ in ()).throw(AssertionError("adapter loaded")))
+    proj = _write_proj(tmp_path, "", "x")
+    cli._report_split_counts({"optimizer_instructions_file": "optimizer/I.md"}, proj)
+    assert capsys.readouterr().err == ""

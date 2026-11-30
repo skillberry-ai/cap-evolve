@@ -88,7 +88,7 @@ def _check_split_counts(rep, adapter, project_dir: Path) -> None:
         warn = instructions_task_count_warning(spec, project_dir, counts)
         if warn:
             rep.notes.append("WARNING: " + warn)
-    except Exception:  # noqa: BLE001
+    except (Exception, SystemExit):  # noqa: BLE001
         pass
 
 

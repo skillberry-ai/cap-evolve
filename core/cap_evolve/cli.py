@@ -1269,16 +1269,18 @@ def _cmd_dashboard(argv):
 
 
 def _report_split_counts(spec: dict, project: Path) -> None:
-    """Print tasks per split, and warn when the instructions file contradicts them (#868)."""
+    """Print tasks per split, and warn when the instructions file contradicts them (#868).
+
+    Used by ``run``: reads only the pinned ``split_ids_file``. It never loads the adapter
+    (that can download data or start services, and the run does it again anyway);
+    ``check`` and ``doctor`` give the adapter-based count.
+    """
+    if not _stderr_is_usable():
+        return
     from .specfile import (format_split_counts, instructions_task_count_warning,
                            split_counts)
-
-    def _all_ids():
-        from .check import load_adapter
-        return [t.id for t in load_adapter(project).tasks("all")]
-
-    counts = split_counts(spec, project, _all_ids)
-    if not counts or not _stderr_is_usable():
+    counts = split_counts(spec, project, None)
+    if not counts:
         return
     print(format_split_counts(counts), file=sys.stderr, flush=True)
     warn = instructions_task_count_warning(spec, project, counts)
@@ -1287,13 +1289,17 @@ def _report_split_counts(spec: dict, project: Path) -> None:
 
 
 def _split_counts_best_effort(spec: dict, project: Path):
+    """Split counts for ``doctor``: the pinned file, else the adapter's tasks. Never raises."""
     from .specfile import split_counts
 
     def _all_ids():
         from .check import load_adapter
         return [t.id for t in load_adapter(project).tasks("all")]
 
-    return split_counts(spec, project, _all_ids)
+    try:
+        return split_counts(spec, project, _all_ids)
+    except SystemExit:  # an adapter import that calls sys.exit()
+        return None
 
 
 def _val_size(spec: dict, project: Path) -> int | None:
