@@ -78,8 +78,11 @@ The candidate is three files in this folder; nothing else is read by the agent u
   to the real task turn ("Using these APIs, now generate code to solve the actual task: … Task: …"),
   renders `SKILL.md` with the task's supervisor and sends it as the FIRST message, role `system`,
   followed by that real history. So `SKILL.md` replaces the stock prompt's worked demo and key
-  instructions; the seed is a byte copy of them, plus a short header saying the USER/ASSISTANT
-  turns are a worked few-shot example. Rules (the lint enforces them): keep the frontmatter
+  instructions. The seed is a byte copy of them, framed for a single system message: a header saying
+  the USER/ASSISTANT turns are a real, earlier session; the demo inside `<previous_session>` …
+  `</previous_session>`; the Key instructions after the closing tag, as the rules for the new session;
+  and a closing line. Keep that framing: rules placed inside the transcript are read as rules of the
+  past session and get dropped. Rules (the lint enforces them): keep the frontmatter
   (`name: my_skill`) first; the ONLY placeholders are `{{ main_user.first_name }}`,
   `{{ main_user.last_name }}`, `{{ main_user.email }}` and `{{ main_user.phone_number }}`, each kept
   at least once — never another `{{ … }}`, a `{% … %}` block, a filter, or `{{ instruction }}` (the
