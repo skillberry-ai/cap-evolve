@@ -92,3 +92,27 @@ def test_no_observable_noise_assumes_the_worst_case_single_trial_sd():
     R = paired_reward(_arm({t: [0.8] for t in range(n)}), _arm({t: [0.82] for t in range(n)}))
     assert R["se_sup"] == pytest.approx(1.0 / (2 * n ** 0.5))   # scale = reward range (max_reward 1.0)
     assert R["se"] < R["se_sup"]         # the "no worse than the parent" test keeps the small floor
+
+
+def _k1_near_constant(n):
+    P = {t: [0.80] for t in range(n)}
+    C = {t: [0.81 if t % 2 else 0.83] for t in range(n)}
+    return _arm(P), _arm(C)
+
+
+def test_near_constant_lift_at_one_trial_is_never_accepted():
+    for n in (10, 30, 100):
+        P, C = _k1_near_constant(n)
+        assert not decide_reward_gated(P, C).accept, n
+
+
+def test_large_lift_at_one_trial_is_still_accepted():
+    P = _arm({t: [0.2 + 0.01 * (t % 3)] for t in range(30)})
+    C = _arm({t: [0.7 + 0.01 * (t % 4)] for t in range(30)})
+    assert decide_reward_gated(P, C).accept
+
+
+def test_k1_identical_results_still_pass_no_worse_test():
+    P = _arm({t: [0.8] for t in range(30)})
+    r = ob.paired_reward(P, P)
+    assert r["d"] == 0.0 and r["se"] < r["se_sup"]
