@@ -1,6 +1,6 @@
 """Contract: evaluate aggregates split × trials HONESTLY — it scores exactly the
 tasks in the requested split, runs n_trials per task, reports a mean over the VALID
-trials of the SCORED tasks, and reports a trial-noise SE (0 when repeatable, > 0 when trials disagree).
+trials of the SCORED tasks, and reports a trial-noise SE (> 0 when trials disagree; when every task agrees with itself it keeps a floor from the between-task SE).
 
 The last two are the properties the skill exists for: an infra-errored trial must
 leave the mean (so a crash is missing data, not a capability failure of 0.0), and
@@ -43,7 +43,7 @@ class _Adapter:
 
 
 class _SplitAdapter(_Adapter):
-    """Tasks disagree (reward keyed off the task id) but each is perfectly repeatable."""
+    """Tasks disagree (reward keyed off the task id) but each is perfectly repeatable (SE keeps the between-task floor)."""
 
     def score(self, task, rollout):
         return Score(task_id=task.id, reward=1.0 if task.id in ("a", "c", "e", "g") else 0.0)
@@ -103,13 +103,16 @@ def main() -> int:
                 "errored rollout file not kept for forensics")
 
         # The SE is the trial-noise SE of a fixed task set. Tasks that disagree but
-        # are each repeatable over 2 trials have no trial noise: SE is exactly 0.
+        # are each repeatable over 2 trials have no measured trial noise, but the SE
+        # keeps a floor: the between-task SE (never 0 just because trials agreed).
         spread = harness.evaluate_candidate(_SplitAdapter(), cand, run_dir=rd, split="val",
                                             n_trials=2, base_seed=0, tag="spread")
-        c.check(spread.stderr == 0.0,
+        c.check(spread.stderr > 0.0,
                 f"stderr is {spread.stderr} on repeatable tasks "
-                f"({[pt['reward'] for pt in spread.per_task]}) — expected 0 (no trial noise)",
-                note="repeatable tasks that disagree give SE 0 (no trial noise)")
+                f"({[pt['reward'] for pt in spread.per_task]}) — expected > 0 "
+                "(the between-task SE floor)",
+                note=f"repeatable tasks that disagree keep the between-task SE floor "
+                     f"(stderr={spread.stderr:.4f})")
         # A noisy task (reward flips between trials) must give an SE > 0.
         noisy = harness.evaluate_candidate(_Adapter(), cand, run_dir=rd, split="val",
                                            n_trials=2, base_seed=0, tag="noisy")
