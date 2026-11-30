@@ -98,9 +98,17 @@ neither header gets the proxy's usual behaviour.
 The seed is committed in `seed_capability/`; the spec's `capability_path` is `seed_capability`, so a
 candidate is that folder: `my_skill/SKILL.md` and `tools/`.
 
-`SKILL.md` is AppWorld's stock prompt from its first line through the `**Key instructions**` turn,
-byte for byte, plus frontmatter (`name: my_skill`) and a short header saying the USER/ASSISTANT
-turns are a worked few-shot example. The final turn ("Using these APIs, now generate code to solve
+`SKILL.md` holds AppWorld's stock prompt from its first line through the `**Key instructions**` turn,
+byte for byte, plus frontmatter (`name: my_skill`). The proxy sends it as one system message, so it is
+framed for that:
+- a header says the USER/ASSISTANT turns are a real, earlier session of the model's own;
+- the demo turns sit inside `<previous_session>` … `</previous_session>`;
+- the Key instructions follow after the closing tag, as the rules for the new session;
+- a closing line restates the working loop.
+
+On plain AppWorld with gpt-oss-120b, this framing scores on par with the stock chat-turn prompt, while
+the earlier "worked few-shot example" header scored about half (50 runs on train task `0a9d82a_1`:
+v3 0.86, the stock prompt 0.90). The final turn ("Using these APIs, now generate code to solve
 the actual task: … Task: {{ instruction }}") is not in it: the client sends it, and the proxy keeps
 it. `{{ app_descriptions }}` stays a placeholder in the committed file, as in the direct seed,
 and is rendered into the project's copy at setup, exactly as AppWorld's agent renders it

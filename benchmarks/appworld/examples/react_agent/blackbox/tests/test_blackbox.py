@@ -157,9 +157,22 @@ class TestSeedSkill(unittest.TestCase):
         fm, body = bb_lints.split_frontmatter(text)
         self.assertEqual(fm["name"], "my_skill")
         self.assertTrue(body.startswith(make_seed_skill.HEADER))
+        self.assertTrue(body.endswith(make_seed_skill.CLOSING))
+        # Without the framing, the body is the stock prompt up to the real task turn, byte for byte
+        # (the Key instructions turn loses only its "USER:" marker).
+        inner = body[len(make_seed_skill.HEADER):-len(make_seed_skill.CLOSING)]
+        demo, rules = inner.split(make_seed_skill.RULES_INTRO)
         cut = STOCK.rfind(make_seed_skill.FINAL_TURN)
-        expected = STOCK[:cut].rstrip("\n").replace("{{ app_descriptions }}", APPS) + "\n"
-        self.assertEqual(body[len(make_seed_skill.HEADER):], expected)  # byte for byte
+        stock = STOCK[:cut].rstrip("\n").replace("{{ app_descriptions }}", APPS)
+        self.assertEqual(demo + "\n\nUSER:\n" + rules, stock)
+
+    def test_rules_follow_the_transcript(self):
+        body = bb_lints.split_frontmatter(make_seed_skill.build(STOCK, APPS))[1]
+        self.assertEqual(body.count("<previous_session>"), 1)
+        self.assertEqual(body.count("</previous_session>"), 1)
+        self.assertLess(body.index("<previous_session>"), body.index("ASSISTANT:"))
+        self.assertLess(body.index("</previous_session>"), body.index("**Key instructions**"))
+        self.assertNotIn("USER:\n**Key instructions**", body)
         self.assertNotIn("now generate code to solve the actual task", body)
         self.assertNotIn("{{ instruction }}", body)
         self.assertEqual(body.count("{{ main_user."), 6)
