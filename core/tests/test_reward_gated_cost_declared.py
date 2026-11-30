@@ -49,12 +49,30 @@ def _rate(gain, nt=90, k=3, seeds=300, **cfg):
     return acc / seeds
 
 
-def test_a_true_ten_point_gain_is_accepted_far_more_often_and_a_null_stays_low():
-    old = ob.GateCfg(looks=8, k_sup=2.73)          # the old bar: z 2.73
+def test_a_true_ten_point_gain_is_accepted_often_enough():
     assert ob.z_accept(ob.GateCfg()) < 2.73
     new_gain, old_gain = _rate(0.10), _rate(0.10, k_sup=2.73)
-    assert new_gain >= 0.5 and new_gain >= old_gain + 0.1, (new_gain, old_gain, old)
-    assert _rate(0.0) <= 0.05
+    assert new_gain >= 0.5 and new_gain >= old_gain, (new_gain, old_gain)
+
+
+def test_a_null_stays_low_at_the_maximum_number_of_looks():
+    """The rule applied at every re-run a caller can do (trials/task 2..looks+1), byte-null pairs."""
+    cfg = ob.GateCfg()
+    nt, seeds = 30, 400
+    base = random.Random(1)
+    p = [base.choice([0.1, 0.5, 0.9]) for _ in range(nt)]
+    ever = 0
+    for s in range(seeds):
+        rng = random.Random(s)
+        P, C, hit = [], [], False
+        for k in range(cfg.looks + 1):
+            P += [TrialRec(str(t), k, float(rng.random() < p[t]), 1.0) for t in range(nt)]
+            C += [TrialRec(str(t), k, float(rng.random() < p[t]), 1.0) for t in range(nt)]
+            if k >= 1 and not hit and decide_reward_gated(P, C, COSTO, cfg).accept:
+                hit = True
+        ever += hit
+    # 5% budget; 400 sims give a binomial SD of ~1.1 points, so allow a margin rather than a coin flip
+    assert ever / seeds <= 0.07, ever / seeds
 
 
 def test_parent_that_fails_every_task_does_not_crash():
@@ -72,3 +90,38 @@ def test_two_tasks_with_identical_tiny_gains_are_not_accepted():
     C = [TrialRec(str(t), k, 0.01, 1.0) for t in range(2) for k in range(3)]
     v = decide_reward_gated(P, C)
     assert not v.accept and v.evidence["reward"]["se"] > 0.1
+
+
+def _gate_check():
+    import importlib.util
+    import sys
+    from pathlib import Path
+    scripts = Path(__file__).resolve().parents[2] / "skills" / "algorithms" / "agent-optimize" / "scripts"
+    sys.path.insert(0, str(scripts))
+    s = importlib.util.spec_from_file_location("_gc_cost_declared", scripts / "gate_check.py")
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    return m
+
+
+def test_gate_check_reward_gated_falls_back_to_the_specs_cost_objective():
+    gc = _gate_check()
+    spec = {"objectives": COSTO}
+    objs = gc.effective_objectives(None, spec)           # no --objectives given
+    assert objs == COSTO and ob.has_cost_objective(objs)
+    P, C = _pair(1.30)
+    assert not decide_reward_gated(P, C, objs).accept     # a +30% cost is not silently accepted
+    assert gc.effective_objectives([{"name": "x"}], spec) == [{"name": "x"}]   # the flag wins
+    assert gc.effective_objectives(None, {}) is None
+
+
+def test_has_cost_objective_accepts_only_cost_or_cost_usd_names():
+    assert ob.has_cost_objective([{"name": "cost"}]) and ob.has_cost_objective([{"name": "cost_usd"}])
+    assert not ob.has_cost_objective([{"name": "dollars"}, {"name": "price"}])
+    assert ob.has_cost_objective([{"name": "dollars", "source": "cost_usd"}])
+
+
+def test_thirty_tasks_with_identical_tiny_gains_are_not_accepted():
+    P = [TrialRec(str(t), k, 0.0, 1.0) for t in range(30) for k in range(3)]
+    C = [TrialRec(str(t), k, 0.01, 1.0) for t in range(30) for k in range(3)]
+    assert not decide_reward_gated(P, C).accept

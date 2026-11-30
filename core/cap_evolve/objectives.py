@@ -8,22 +8,23 @@ looks cheaper than it is. ``decide_reward_gated`` asks two questions in order:
    floored at the within-task trial noise of the data in hand (no fixed constant; it shrinks with
    more tasks and trials). Clearly worse than ``-m`` -> reject; cannot tell yet
    -> ``indecisive`` (grow trials, NEVER accept); feasible -> stage 2.
-2. **Cost, only when the spec declares a cost objective** (``has_cost_objective``); with none, a
-   reward-superior candidate is accepted on reward alone. **Epsilon-constraint ordering** on matched-success cost (tasks both arms solve): reward
-   superior -> cost is a constraint (``<= +eps_c`` accept, else TRADE-OFF: archive only, never
-   champion); otherwise only a real cost win (``< -delta_c``, z <= -1.65, coverage >= 0.7, cost
-   per success not worse) is accepted.
+2. **Cost, only when the spec declares a cost objective** (``has_cost_objective``: a non-display
+   objective named ``cost`` or ``cost_usd``, or with ``source: cost_usd``; no other name counts); with
+   none, a reward-superior candidate is accepted on reward alone. **Epsilon-constraint ordering** on
+   matched-success cost (tasks both arms solve): reward superior -> cost is a constraint
+   (``<= +eps_c`` accept, else TRADE-OFF: archive only, never champion); otherwise only a real
+   cost win (``< -delta_c``, z <= -1.65, coverage >= 0.7, cost per success not worse) is accepted.
 
 Sequential validity: the verdict is re-run as trials grow (indecisive -> grow). Each ACCEPT branch
 (reward superior; cost win) must clear ``z_accept = Z(1 - alpha_accept / looks)`` -- a
-one-sided Bonferroni split of ``alpha_accept`` (0.05) over ``looks`` (4) evaluations, so
-the cumulative false-accept rate over up to ``looks`` re-evaluations is <= alpha_accept by the
-union bound (z = 2.24) -- IF the caller re-evaluates one candidate at most ``looks`` times. This
-module is pure and does NOT count looks: nothing here enforces the limit, so past ``looks``
-re-runs the bound no longer holds (the caller owns the count). Tested by applying the rule at
-every checkpoint (2..8 trials/task) on byte-identical null pairs. Cost-per-success and
-overall cost must also be confidently NOT worse (upper confidence bound), and a candidate whose
-cost was not recorded is INDECISIVE (missing cost is not free).
+one-sided Bonferroni split of ``alpha_accept`` (0.05) over ``looks`` (8) evaluations (z = 2.50),
+so the cumulative false-accept rate over up to ``looks`` re-evaluations is <= alpha_accept by the
+union bound -- IF the caller re-evaluates one candidate at most ``looks`` times. This module is
+pure and does NOT count looks: nothing here enforces the limit, so past ``looks`` re-runs the
+bound no longer holds (the caller owns the count). ``looks`` is kept at the real maximum: trials
+per task grow 1 -> 8, i.e. 7 checkpoints (2..8), tested on byte-identical null pairs. Cost-per-
+success and overall cost must also be confidently NOT worse (upper confidence bound), and a
+candidate whose cost was not recorded is INDECISIVE (missing cost is not free).
 
 Evidence source: the caller supplies the task records (``load_trials`` reads rollouts by tag);
 this module does not consult the ``eval_index`` ledger, so top-up trials recorded under another tag
@@ -76,7 +77,7 @@ class GateCfg:
     alpha: float = 0.2         # feasibility confidence 1-alpha (not superiority)
     k_sup: float | None = None  # reward-superior bar on dR/SE; None = z_accept (sequential)
     alpha_accept: float = 0.05  # cumulative false-accept budget over ``looks`` re-evaluations
-    looks: int = 4
+    looks: int = 8             # max re-evaluations of one candidate (trials/task 2..8 = 7 checkpoints, 1 spare)
     min_cost_coverage: float = 0.9
     max_reward: float = 1.0
     eps_c: float = 0.05        # max relative matched-cost rise for a reward-superior accept
@@ -201,19 +202,29 @@ def paired_reward(P, C, noise_floor: float | None = None, max_reward: float = 1.
     # tasks the candidate has no trial for count as reward 0: shedding a task is a failure
     d = [(_mean([t.reward for t in c[i]]) if i in c else 0.0) - _mean([t.reward for t in p[i]])
          for i in tasks]
+    se = _se(d) if d else float("nan")
     if noise_floor is None:
-        # data-derived floor: trial noise inside tasks, plus a resolution term that shrinks with n
-        # (when every task shows the same delta the across-task SE is 0 and says nothing)
-        # the scale is the reward range (not the observed values), so a handful of tasks that all
-        # moved by the same tiny amount cannot produce a near-zero SE and a huge z
+        # data-derived floor: trial noise inside tasks, plus a small resolution term that shrinks with n
+        # (the exponent 1.5 is a choice, not a measurement: it only keeps the SE above 0)
+        # the scale is the reward RANGE (not the observed values): a few tasks that all moved by the same
+        # tiny amount must not produce a tiny SE and a huge z
         scale = max(abs(max_reward), 1e-9)
-        floor = max(_within_se(P, C, tasks), scale / max(len(tasks), 1) ** 1.5 if tasks else 1e-9)
+        within = _within_se(P, C, tasks)
+        floor = max(within, scale / max(len(tasks), 1) ** 1.5 if tasks else 1e-9)
+        se_sup = floor
+        if tasks and within == 0.0 and (se != se or se == 0.0):
+            # NO noise is observable at all: one trial per task AND the same delta on every task. A constant
+            # lift then looks infinitely precise, so for the CLAIM "this candidate is better" assume the worst
+            # case: one trial of a reward in [0, scale] has SD at most scale / 2, so the mean over n tasks has
+            # SE at most scale / (2 sqrt(n)). The "no worse than the parent" test keeps the small floor, so
+            # identical results (dR = 0) still pass it.
+            se_sup = max(floor, scale / (2.0 * math.sqrt(len(tasks))))
     else:
-        floor = noise_floor
+        floor = se_sup = noise_floor
     if not d:
-        return {"d": 0.0, "se": floor, "se_raw": float("nan"), "n": 0}
-    se = _se(d)
-    return {"d": _mean(d), "se_raw": se, "se": max(0.0 if se != se else se, floor), "n": len(d)}
+        return {"d": 0.0, "se": floor, "se_sup": se_sup, "se_raw": float("nan"), "n": 0}
+    return {"d": _mean(d), "se_raw": se, "se": max(0.0 if se != se else se, floor),
+            "se_sup": max(0.0 if se != se else se, se_sup), "n": len(d)}
 
 
 def matched_cost(P, C, theta: float, value=lambda t: t.cost_usd) -> dict:
@@ -348,12 +359,12 @@ def decide_reward_gated(P, C, objectives=None, cfg: GateCfg | None = None) -> RG
     zacc = z_accept(cfg)
     k_sup = zacc if cfg.k_sup is None else cfg.k_sup
     R = paired_reward(P, C, cfg.noise_floor, cfg.max_reward)
-    d, se = R["d"], R["se"]
+    d, se, se_sup = R["d"], R["se"], R.get("se_sup", R["se"])
     # Both tests are on (dR + m)/SE. (The design text wrote (dR - m) for infeasible, which would
-    # reject a byte-identical candidate whose delta sits exactly at the margin.)
+    # reject a byte-identical candidate sitting at the noise floor.)
     cost_on = has_cost_objective(objectives)
     zf = (d + cfg.m) / se
-    ev: dict = {"reward": {**R, "z_feasible": zf, "z_superior": d / se}, "theta": theta,
+    ev: dict = {"reward": {**R, "z_feasible": zf, "z_superior": d / se_sup}, "theta": theta,
                 "displays": {}}
 
     def out(outcome, reason, stage="ordering"):
@@ -404,15 +415,15 @@ def decide_reward_gated(P, C, objectives=None, cfg: GateCfg | None = None) -> RG
     # a parent that solves nothing has no cost per success to compare against: not a cost rise
     parent_unsolved = math.isinf(E.get("E_p", 0.0)) and not math.isinf(E.get("E_c", float("inf")))
     e_ok_sup = (ub(E) <= cfg.eps_c or parent_unsolved) if cost_on else True
-    if d / se > k_sup:
+    if d / se_sup > k_sup:
         if cost_on and M["sensitivity_disagree"]:
             return out("indecisive", "matched vs strict (all-pass) cost disagree in sign: "
                                      "success-conditioning bias cannot be ruled out -> grow trials")
         if not over and e_ok_sup:
             if not cost_on:
-                return out("accept", f"reward superior (dR={d:+.4f}, z={d / se:.2f}); no cost objective "
+                return out("accept", f"reward superior (dR={d:+.4f}, z={d / se_sup:.2f}); no cost objective "
                                      "declared, so cost is not gated")
-            return out("accept", f"reward superior (dR={d:+.4f}, z={d / se:.2f}) and matched cost "
+            return out("accept", f"reward superior (dR={d:+.4f}, z={d / se_sup:.2f}) and matched cost "
                                  f"{M['rel']:+.1%} within +{cfg.eps_c:.0%}")
         ev["tradeoff"] = True
         return out("tradeoff", f"reward superior but {over or ['cost_per_success']} exceed their constraint "

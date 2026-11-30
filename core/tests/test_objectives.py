@@ -329,9 +329,12 @@ def _pool():
     return pool
 
 
-def _bootstrap_looks(adv=None, n=300, kmax=8, seed=1):
+def _bootstrap_looks(adv=None, n=300, kmax=8, seed=1, cfg=None):
     """Fraction of simulations that EVER accept when the rule is applied at every k=2..kmax.
     adv = (p_fail, pass_cost_mult, fail_cost_mult): an adversary failing solved trials expensively."""
+    looks = (cfg or ob.GateCfg()).looks
+    assert kmax - 1 <= looks, (f"{kmax - 1} checkpoints (k=2..{kmax}) exceed cfg.looks={looks}: the "
+                               "false-accept bound only holds for at most `looks` re-runs")
     pool, rng = _pool(), random.Random(seed)
     tasks = sorted(pool)
     ever = 0
@@ -345,7 +348,7 @@ def _bootstrap_looks(adv=None, n=300, kmax=8, seed=1):
                     C.append(TrialRec(t, k, 0.0, b[3] * adv[2], b[4], 1.0))
                 else:
                     C.append(TrialRec(t, k, b[2], b[3] * (adv[1] if adv and b[2] >= 0.8 else 1.0), b[4], 1.0))
-            if k >= 2 and not hit and decide_reward_gated(P, C, COSTO).accept:
+            if k >= 2 and not hit and decide_reward_gated(P, C, COSTO, cfg).accept:
                 hit = True
         ever += hit
     return ever / n
@@ -353,6 +356,13 @@ def _bootstrap_looks(adv=None, n=300, kmax=8, seed=1):
 
 def test_cumulative_false_accept_over_every_checkpoint_on_null_pairs_is_at_most_5pct():
     assert _bootstrap_looks() <= 0.05          # reviewer measured 19.8% before alpha-spending
+
+
+def test_a_caller_that_exceeds_looks_is_caught():
+    # the default looks must cover every checkpoint the test applies; fewer looks must trip the guard
+    assert ob.GateCfg().looks >= 7
+    with pytest.raises(AssertionError, match="exceed cfg.looks"):
+        _bootstrap_looks(n=1, cfg=ob.GateCfg(looks=4))
 
 
 def test_expensive_failure_gaming_is_not_accepted_across_checkpoints():

@@ -34,7 +34,7 @@ def _smallest_accepted(n_tasks, k):
 def test_minimum_accepted_effect_shrinks_with_more_tasks():
     small, big = _smallest_accepted(30, 3), _smallest_accepted(200, 3)
     assert big is not None and big < 0.085          # the old fixed bar
-    assert small is None or big < small
+    assert small is not None and big < small
 
 
 def test_null_effect_still_accepts_at_a_low_rate():
@@ -56,3 +56,39 @@ def test_identical_tiny_lift_on_few_tasks_is_not_accepted():
     P = _arm({t: [0.85] * 3 for t in range(4)})
     C = _arm({t: [0.87] * 3 for t in range(4)})
     assert not decide_reward_gated(P, C).accept
+
+
+import pytest
+
+
+@pytest.mark.parametrize("n", [4, 10, 30, 100, 300])
+def test_constant_small_lift_with_one_trial_is_never_accepted(n):
+    """Review round 1: with one trial per task and the same delta on every task, no noise is observable. The
+    gate must not read that as perfect precision (the old 0.031 floor blocked a +0.02 lift at every n)."""
+    P = _arm({t: [0.80] for t in range(n)})
+    C = _arm({t: [0.82] for t in range(n)})
+    assert not decide_reward_gated(P, C).accept
+
+
+def test_constant_large_lift_with_one_trial_is_still_accepted():
+    P = _arm({t: [0.2] for t in range(30)})
+    C = _arm({t: [0.7] for t in range(30)})
+    assert decide_reward_gated(P, C).accept
+
+
+def test_floor_uses_measured_trial_noise_when_there_is_some():
+    """Real within-task variation: the floor is that noise (not the no-evidence worst case)."""
+    from cap_evolve.objectives import paired_reward
+    P = _arm({t: [1.0, 0.0, 1.0] for t in range(20)})
+    C = _arm({t: [1.0, 1.0, 1.0] for t in range(20)})
+    R = paired_reward(P, C)
+    assert R["se"] == pytest.approx(ob._within_se(P, C, sorted({r.task for r in P})))
+    assert R["se"] > 0.0
+
+
+def test_no_observable_noise_assumes_the_worst_case_single_trial_sd():
+    from cap_evolve.objectives import paired_reward
+    n = 25
+    R = paired_reward(_arm({t: [0.8] for t in range(n)}), _arm({t: [0.82] for t in range(n)}))
+    assert R["se_sup"] == pytest.approx(1.0 / (2 * n ** 0.5))   # scale = reward range (max_reward 1.0)
+    assert R["se"] < R["se_sup"]         # the "no worse than the parent" test keeps the small floor
