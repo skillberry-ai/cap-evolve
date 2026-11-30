@@ -109,27 +109,58 @@ def _step(rd, adapter, base, optimizer, **kw):
                             gate_kwargs={"mode": "significant", "k_se": 1.0}, **kw)
 
 
-def test_eval_errors_retry_the_same_candidate_without_using_an_iteration(tmp_path):
-    """#876: raises cost neither an iteration nor a new optimizer call; the same
+@pytest.fixture(autouse=True)
+def _no_backoff(monkeypatch):
+    from cap_evolve import harness
+    monkeypatch.setattr(harness, "_EVAL_RETRY_BACKOFF_S", 0.0)
+
+
+def test_a_transient_eval_error_retries_the_same_candidate_without_using_an_iteration(tmp_path):
+    """#876: one raise costs neither an iteration nor a new optimizer call; the same
     candidate is re-evaluated and then judged normally."""
-    from cap_evolve.memory import RejectedMemory
-    adapter = RaisingLiveAdapter(_adapter(), fail_times=2, skip=2)
+    adapter = RaisingLiveAdapter(_adapter(), fail_times=1, skip=2)
     rd, base = _fresh_run(tmp_path, adapter, "single_error")
     iters_before = rd.spent.iterations
-    rejected = RejectedMemory(tmp_path / "single_error" / "rejected.jsonl")
     calls = []
 
     def opt(workdir, instructions):
         calls.append(1)
         _good_edit(workdir, instructions)
 
-    step = _step(rd, adapter, base, opt, rejected=rejected)
+    step = _step(rd, adapter, base, opt)
 
-    assert len(calls) == 1                       # no extra optimizer call for the errors
+    assert len(calls) == 1                       # no extra optimizer call for the error
     assert step["candidate_val"] is not None and step["accepted"] is True
     assert rd.spent.iterations == iters_before + 1  # only the real judgement counts
-    assert [e["consecutive"] for e in _events(rd, "evaluate_error")] == [1, 2]
+    assert [e["consecutive"] for e in _events(rd, "evaluate_error")] == [1]
     assert not _events(rd, "step_indecisive")
+    assert rd._consecutive_eval_errors == 0
+
+
+def test_a_candidate_that_keeps_failing_is_an_indecisive_step_and_the_run_continues(tmp_path):
+    """A deterministic per-candidate failure costs that candidate, not the run (#286)."""
+    from cap_evolve import harness
+    from cap_evolve.memory import RejectedMemory
+    attempts = 1 + harness._EVAL_RETRIES_PER_CANDIDATE
+    adapter = RaisingLiveAdapter(_adapter(), fail_times=attempts, skip=2)
+    rd, base = _fresh_run(tmp_path, adapter, "bad_cand")
+    rejected = RejectedMemory(tmp_path / "bad_cand" / "rejected.jsonl")
+    best_before, stall_before, iters = rd.best_id, rd.spent.stall, rd.spent.iterations
+
+    step = _step(rd, adapter, base, _good_edit, rejected=rejected)
+
+    assert step["candidate_val"] is None and step["accepted"] is False
+    assert step["decision"]["indecisive"] is True
+    assert "blew up" in step["eval_error"]
+    assert rd.best_id == best_before
+    assert rd.spent.stall == stall_before          # not evidence the optimizer ran out of ideas
+    assert rd.spent.iterations == iters            # no iteration charged
+    assert not rejected.path.exists() or rejected.path.read_text(encoding="utf-8").strip() == ""
+    assert len(_events(rd, "step_indecisive")) == 1
+    assert len(_events(rd, "evaluate_error")) == attempts
+
+    step2 = _step(rd, adapter, base, _good_edit)   # the next (new) candidate is fine
+    assert step2["candidate_val"] is not None and step2["accepted"] is True
     assert rd._consecutive_eval_errors == 0
 
 
@@ -146,23 +177,70 @@ def test_eval_error_step_does_not_count_an_iteration(tmp_path):
     assert rd.spent.iterations == before
 
 
-def test_n_consecutive_live_errors_abort_loudly_as_an_infra_failure(tmp_path):
+def test_budget_exhausted_is_an_indecisive_unfunded_step(tmp_path, monkeypatch):
+    from cap_evolve import harness
+    from cap_evolve.rundir import BudgetExhausted
+    rd, base = _fresh_run(tmp_path, _adapter(), "budget")
+    iters, stall = rd.spent.iterations, rd.spent.stall
+
+    def boom(*a, **k):
+        raise BudgetExhausted("does not fit")
+
+    monkeypatch.setattr(harness, "evaluate_candidate", boom)
+    step = _step(rd, _adapter(), base, _good_edit)
+    assert step["budget_unfunded"] is True and step["decision"]["indecisive"] is True
+    assert rd.spent.iterations == iters and rd.spent.stall == stall
+    assert len(_events(rd, "step_indecisive")) == 1
+
+
+def test_p2_evaluation_is_not_retried(tmp_path, monkeypatch):
+    """_p2_evaluate opens a new round on every call, so a retry could leave duplicate rollouts
+    and charge the budget twice: a raise there is an indecisive step straight away."""
+    from cap_evolve import harness
+    rd, base = _fresh_run(tmp_path, _adapter(), "p2_err")
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("p2 blew up")
+
+    monkeypatch.setattr(harness, "pop_p2", lambda gate_kwargs, run_dir: object())
+    monkeypatch.setattr(harness, "_p2_evaluate", boom)
+    iters = rd.spent.iterations
+    step = _step(rd, _adapter(), base, _good_edit)
+    assert len(calls) == 1
+    assert step["decision"]["indecisive"] is True and "p2 blew up" in step["eval_error"]
+    assert rd.spent.iterations == iters
+
+
+def test_n_candidates_in_a_row_that_fail_abort_loudly_as_an_infra_failure(tmp_path):
     """A truly broken adapter/environment must not look like N rejected candidates."""
     from cap_evolve import harness
     adapter = RaisingLiveAdapter(_adapter(), fail_times=99, skip=2)  # never recovers
     rd, base = _fresh_run(tmp_path, adapter, "always_broken")
     iters = rd.spent.iterations
+    n = harness._MAX_CONSECUTIVE_EVAL_ERRORS
 
+    for _ in range(n - 1):
+        assert _step(rd, adapter, base, _good_edit)["decision"]["indecisive"] is True
     with pytest.raises(RuntimeError, match="consecutive candidate evaluations raised"):
         _step(rd, adapter, base, _good_edit)
     assert rd.spent.iterations == iters
-    assert adapter.calls - 2 == harness._MAX_CONSECUTIVE_EVAL_ERRORS
+    assert adapter.calls - 2 == n * (1 + harness._EVAL_RETRIES_PER_CANDIDATE)
 
 
 def test_a_success_after_failures_resets_the_streak(tmp_path):
-    inner = _adapter()
-    adapter = RaisingLiveAdapter(inner, fail_times=1, skip=2)
+    attempts = 2
+    adapter = RaisingLiveAdapter(_adapter(), fail_times=attempts, skip=2)
     rd, base = _fresh_run(tmp_path, adapter, "resets")
+    opt_calls = []
 
-    _step(rd, adapter, base, _good_edit)  # fails once, retried, succeeds -> 0
+    def opt(workdir, instructions):
+        opt_calls.append(1)
+        _good_edit(workdir, instructions)
+
+    _step(rd, adapter, base, opt)  # gives up -> streak 1
+    assert rd._consecutive_eval_errors == 1
+    _step(rd, adapter, base, opt)  # succeeds -> 0
     assert rd._consecutive_eval_errors == 0
+    assert len(opt_calls) == 2     # one optimizer call per candidate, none for retries
