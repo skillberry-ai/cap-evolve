@@ -23,9 +23,11 @@ A `SplitResult` (`core/cap_evolve/loop.py:59-115`):
   over every task in the split — see the next section.
 - **`n_tasks` / `n_scored`** (and `coverage = n_scored/n_tasks`, `loop.py:79-84`) —
   the honest denominator. Read these on every result, never `reward` alone.
-- **`stderr`** — the *combined* SE of that reported mean: between-task variance
-  (do different tasks agree?) folded with within-task trial variance (is the agent
-  consistent on a fixed task?), `stats.combined_stderr`. This is what the report
+- **`stderr`** — the trial-noise SE of that reported mean over the fixed task set,
+  `sqrt(sum(se_i^2))/n` (`stats.combined_stderr`). It shrinks with more
+  trials; 1-trial tasks are estimated from the pooled within-task variance; the
+  between-task SE is the floor when no trial noise was measured (one trial per
+  task, or every task agreed with itself, which a few trials can do by chance). This is what the report
   prints and what the gate's `significant` mode consumes — **not** what the default
   gate reads; see "What the gate actually consumes".
 - **`pass_k`** — when trials > 1, the estimated probability that **all** k i.i.d.
@@ -134,8 +136,8 @@ Two axes, and the trials axis is the one people get wrong.
   rollouts — run it once per adapter, and treat the warning as "every variance number
   here is fiction". Trials cost budget linearly, so spend them where variance actually
   threatens a decision — the val split the gate reads — not on every exploratory probe.
-- **Tasks.** `stats.stderr` returns 0.0 below 2 tasks and `combined_stderr`'s
-  between-task term is 0 below 2 (`stats.py:28-30, 47-50`), so a 1-task val gives
+- **Tasks.** `stats.stderr` returns 0.0 below 2 tasks and `combined_stderr`
+  falls back to 0 when there is no trial noise and fewer than 2 tasks, so a 1-task val gives
   `stderr = 0`, a bar of 0, and the gate degenerates to strict ("any Δ>0 wins") with
   a logged warning (`gate.py:40-60`). Below roughly 5 val tasks the `k·SE` bar is
   dominated by sample size and is optimistic — issue #113. An empty val presents as

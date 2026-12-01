@@ -135,7 +135,8 @@ def aggregate_scores(split: str, scores: Sequence[Score], ks: Sequence[int] = (1
     means = [s.reward for s in scored]
     ses = [s.stderr for s in scored]
     overall = stats.aggregate(means)
-    overall_se = stats.combined_stderr(means, ses)
+    overall_se = stats.combined_stderr(
+        means, ses, [len(s.trial_rewards or [s.reward]) for s in scored])
 
     # pass^k / pass@k are only DEFINED when every task has at least k trials. With
     # fewer, stats.pass_k returns None (undefined) and stats.pass_at_k silently

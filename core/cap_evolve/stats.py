@@ -32,25 +32,66 @@ def stderr(xs: Sequence[float]) -> float:
     return math.sqrt(var / n)
 
 
-def combined_stderr(per_task_means: Sequence[float], per_task_stderrs: Sequence[float]) -> float:
-    """Total SE of the overall mean, mixing between-task and within-task error.
+def combined_stderr(per_task_means: Sequence[float], per_task_stderrs: Sequence[float],
+                    n_trials: int | Sequence[int] | None = None) -> float:
+    """SE of the overall mean over a FIXED task set (trial noise only).
 
-    between-task: variance of the per-task means / n_tasks.
-    within-task:  mean of per-task squared SEs / n_tasks (each task mean already
-                  carries its own trial error).
+    Estimand: the mean reward on *these* tasks, re-measured with fresh trials.
+    Each task mean has its own trial SE ``se_i``; the tasks are independent, so
+    SE = sqrt(sum(se_i^2)) / n. It shrinks like 1/sqrt(trials).
+
+    Why not add the between-task variance too: the spread of per-task means
+    already contains each task's trial noise, so adding both counted that noise
+    twice (SE inflated 1.5-3x, barely shrinking with more trials; issue #765).
+    The between-task term answers a different question (generalising to new
+    tasks) and is not what a gate on a fixed val set needs.
+
+    ``n_trials`` (one int, or one count per task) says how many valid trials
+    each task had. A task with only 1 trial has ``se_i`` = 0 because its noise
+    was never measured, not because it is certain. So its noise is estimated
+    from the pooled within-task variance of the tasks with 2+ trials
+    (variance / 1). If that pooled variance is 0 (nothing measured the noise),
+    or no task has 2+ trials, we fall back to the between-task SE of the means
+    (sd/sqrt(n)); with one trial that includes trial noise exactly once. The
+    same fallback is used when every task has 2+ trials but every ``se_i`` is
+    0: a few matching trials can happen by chance (p near 0 or 1), so they do
+    not prove the agent is repeatable and the gate keeps a non-zero bar. When
+    the counts are unknown (None) the fallback is used only if every ``se_i``
+    is 0.
     """
     means = list(per_task_means)
     ses = list(per_task_stderrs)
     n = len(means)
     if n == 0:
         return 0.0
-    between_var = 0.0
-    if n >= 2:
-        m = mean(means)
-        between_var = sum((x - m) ** 2 for x in means) / (n - 1)
-    between_se_sq = between_var / n
-    within_se_sq = sum(s * s for s in ses) / (n * n) if ses else 0.0
-    return math.sqrt(between_se_sq + within_se_sq)
+    counts = None
+    if n_trials is not None:
+        counts = [n_trials] * n if isinstance(n_trials, int) else list(n_trials)
+        if len(counts) != n:
+            counts = None
+    if counts is None:
+        if any(s > 0 for s in ses):
+            return math.sqrt(sum(s * s for s in ses)) / n
+        return stderr(means)
+    multi = [i for i in range(n) if counts[i] >= 2]
+    if not multi:
+        if any(s > 0 for s in ses):
+            return math.sqrt(sum(s * s for s in ses)) / n
+        return stderr(means)
+    var = sum(ses[i] ** 2 for i in multi)
+    if var <= 0:
+        # Every task agreed with itself. With few trials that is often chance
+        # (p near 0 or 1), so it does not prove repeatability: keep a floor.
+        return stderr(means)
+    singles = n - len(multi)
+    if singles:
+        # se_i^2 * k_i is the sample variance of task i's trials
+        pooled = (sum(ses[i] ** 2 * counts[i] * (counts[i] - 1) for i in multi)
+                  / sum(counts[i] - 1 for i in multi))
+        if pooled <= 0:
+            return stderr(means)
+        var += singles * pooled
+    return math.sqrt(var) / n
 
 
 def pass_k(trial_rewards: Sequence[float], k: int, threshold: float = 1.0) -> float | None:
