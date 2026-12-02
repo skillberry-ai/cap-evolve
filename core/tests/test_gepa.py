@@ -374,3 +374,18 @@ def test_gepa_state_error_is_a_normal_exception():
     assert isinstance(err, Exception) and isinstance(err, ValueError)
     assert isinstance(err, SystemExit) is False
     assert str(err) == "--resume: gepa_state.json is broken"
+
+
+def test_gepa_state_non_object_names_json_types(tmp_path):
+    # The message names JSON types, not Python ones (no "NoneType"/"int"/"float").
+    import pytest
+    from cap_evolve.gepa import GepaStateError, _read_gepa_state
+    for text, kind in (("null", "null"), ("42", "number"), ("1.5", "number"),
+                       ("[1]", "array"), ('"x"', "string"), ("true", "boolean")):
+        p = tmp_path / "gepa_state.json"
+        p.write_text(text, encoding="utf-8")
+        with pytest.raises(GepaStateError) as ei:
+            _read_gepa_state(p)
+        assert f"holds a JSON {kind}, not" in str(ei.value)
+        for py in ("NoneType", "int,", "float"):
+            assert py not in str(ei.value)

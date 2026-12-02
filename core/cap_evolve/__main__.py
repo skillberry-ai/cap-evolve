@@ -25,7 +25,9 @@ def _cmd_splits(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="cap_evolve splits")
     p.add_argument("--ids", required=True, help="comma-separated task ids OR @path to a file of ids (one per line)")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--ratios", default="0.5,0.25,0.25")
+    p.add_argument("--ratios", default="0.5,0.25,0.25",
+                   help="train,val,test weights (default 0.5,0.25,0.25); for a value "
+                        "starting with '-', write it as --ratios=-1,1,1")
     args = p.parse_args(argv)
 
     if args.ids.startswith("@"):

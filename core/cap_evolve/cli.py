@@ -20,7 +20,7 @@ Subcommands:
     cap-evolve diff    <cand> [--vs X|--best] [--stat|--files] [--unified N]
                        what a candidate actually changed, from its snapshot
     cap-evolve version
-    cap-evolve splits  --ids ... [--seed N] [--ratios a,b,c]
+    cap-evolve splits  --ids ... [--seed N] [--ratios a,b,c]  (use --ratios=-1,1,1 for a value starting with -)
     cap-evolve check   [project_dir | --project DIR]
     cap-evolve run     [--spec FILE]  (defaults to <project>/capevolve.yaml)
                        [--resume [--run-ts TS]]  resume an interrupted run in place
@@ -948,6 +948,8 @@ def _cmd_run(argv):
         resume_err = _missing_resume_error(proj_abs.parent, resume_ts)
         if resume_err:
             print(json.dumps({"step": "resume", "error": resume_err}))
+            if _stderr_is_usable():
+                print(resume_err, file=sys.stderr)
             return 1
     elif resume_ts:
         # A fresh run on a --run-ts that already exists would crash in baseline's
@@ -955,7 +957,7 @@ def _cmd_run(argv):
         # to the old run's events. Stop here with a plain message instead.
         exists_err = _existing_run_error(proj_abs.parent, resume_ts)
         if exists_err:
-            print(json.dumps({"step": "baseline", "error": exists_err}))
+            print(json.dumps({"step": "run_ts", "error": exists_err}))
             if _stderr_is_usable():
                 print(exists_err, file=sys.stderr)
             return 1

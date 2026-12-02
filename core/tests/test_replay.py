@@ -154,6 +154,29 @@ def test_replay_skips_a_bad_middle_line_and_a_cut_off_last_line():
     assert DEMO_BEST_ID in out
 
 
+def test_replay_skips_non_utf8_and_nul_lines():
+    """A non-UTF-8 line and an odd-length NUL run raise UnicodeDecodeError inside
+    json.loads; replay must skip them with a WARNING, not a traceback."""
+    from cap_evolve import tui
+    events = _demo_events()
+    mid = len(events) // 2
+    lines = [(json.dumps(e) + "\n").encode("utf-8") for e in events]
+    lines.insert(mid, b'caf\xe9 {"t":1}\n')
+    lines.insert(mid, b"\x00" * 7 + b"\n")
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d) / "run_x"
+        root.mkdir()
+        (root / "events.jsonl").write_bytes(b"".join(lines))
+        for name in ("baseline.json", "final.json"):
+            (root / name).write_bytes((tui.DEMO_DIR / name).read_bytes())
+        buf = _Plain()
+        tui.replay(root, stream=buf, color=False, speed=10_000.0, max_gap=0.0)
+    out = buf.getvalue()
+    assert "WARNING  2 unreadable record(s) skipped in events.jsonl" in out
+    assert "FINALIZE" in out
+    assert DEMO_BEST_ID in out
+
+
 # ---- the CLI surface --------------------------------------------------------
 
 def _cli(*argv):

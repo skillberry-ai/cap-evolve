@@ -251,12 +251,15 @@ def test_cli_resume_unknown_run_ts_fails_and_names_existing_runs(tmp_path, capsy
     rc = cli.main(["run", "--spec", str(spec), "--project", str(project), "--dashboard", "off",
                    "--run-ts", "nosuch", "--resume"])
     assert rc == 1
-    out = capsys.readouterr().out
+    cap = capsys.readouterr()
+    out = cap.out
     err = json.loads(out.strip().splitlines()[-1])
     assert err["step"] == "resume"
     assert "run_nosuch" in err["error"] and str(base) in err["error"]
     assert "run_real1" in err["error"]
     assert not (base / "run_nosuch").exists()
+    # Also printed plainly to stderr, like the other pre-run checks.
+    assert err["error"] in cap.err
 
 
 # ---- a --run-ts that already exists, without --resume ---------------------
@@ -297,6 +300,7 @@ def test_cli_existing_run_ts_without_resume_fails_plainly(tmp_path, capsys):
     cap = capsys.readouterr()
     assert "Traceback" not in cap.out + cap.err
     err = json.loads(cap.out.strip().splitlines()[-1])
+    assert err["step"] == "run_ts"
     assert "run_dup2 already exists" in err["error"] and str(base) in err["error"]
     assert "--resume" in err["error"]
 

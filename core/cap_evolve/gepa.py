@@ -478,7 +478,8 @@ def _read_gepa_state(state_path: Path) -> dict:
     except ValueError as e:
         raise _fail(f"is not valid JSON ({e})") from None
     if not isinstance(st, dict):
-        kind = {list: "array", str: "string", bool: "boolean"}.get(type(st), type(st).__name__)
+        kind = {list: "array", str: "string", bool: "boolean", type(None): "null",
+                int: "number", float: "number"}.get(type(st), type(st).__name__)
         raise _fail(f"holds a JSON {kind}, not the expected object")
     return st
 

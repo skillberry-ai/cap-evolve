@@ -50,3 +50,9 @@ def test_good_call_still_works(tmp_path):
     d = json.loads(r.stdout)
     assert sorted(d["train"] + d["val"] + d["test"]) == ["a", "b", "c", "d"]
     assert len(d["train"]) == 2
+
+
+def test_ratios_help_mentions_equals_form(tmp_path):
+    r = _run("--help", cwd=tmp_path)
+    assert r.returncode == 0
+    assert "--ratios=-1,1,1" in r.stdout
