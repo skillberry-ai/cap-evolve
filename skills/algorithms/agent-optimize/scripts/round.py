@@ -1042,7 +1042,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--candidates", required=True,
                    help="comma-separated tags that already exist under $R/work/")
     p.add_argument("--n-trials", type=int, required=True)
-    p.add_argument("--k-se", type=float, default=0.2)
+    p.add_argument("--k-se", type=float, default=None,
+                   help="gate noise multiplier (default: the spec's gate_k_se, else 0.2)")
     p.add_argument("--threshold", type=float, default=None,
                    help="minimum delta for --mode threshold (default: the spec's gate_threshold)")
     # choices= derived from gate_check.py's GATE_MODES verbatim: this value is forwarded to
@@ -1181,6 +1182,11 @@ def _main(argv=None) -> int:
         except Exception:  # noqa: BLE001
             args.threshold = 0.0
     _GATE_THRESHOLD = args.threshold
+    if args.k_se is None:
+        try:
+            args.k_se = float(spec_for_run(RunDir.open(Path(args.run_dir)), args.project).get("gate_k_se") or 0.2)
+        except Exception:  # noqa: BLE001
+            args.k_se = 0.2
 
     # A gate too coarse to resolve its own verdict is refused, not warned about. Measured on
     # run 32861747778: the driver gated at --concurrency 100 after SKILL.md had told it "do not

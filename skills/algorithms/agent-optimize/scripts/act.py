@@ -447,6 +447,21 @@ def guard_eval_surface(ctx, verb: str) -> None:
     first act call: log a ``tamper`` event naming the changed files and raise. ``best_id`` and the
     test seal are untouched."""
     path = _surface_path(ctx)
+    marker = path.parent / "eval_surface_tampered.json"
+    if marker.is_file():   # --reuse-baseline found the scorer changed since the earlier run's baseline
+        try:
+            m = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            m = {}
+        m = m if isinstance(m, dict) else {}
+        mod, add, rem = (list(m.get(k) or []) for k in ("modified", "added", "removed"))
+        changed = sorted({*mod, *add, *rem})
+        reason = m.get("reason") or "the eval surface changed since the reused baseline was scored"
+        ctx.run_dir.log_event("tamper", verb=verb, verdict="tamper", changed=changed, modified=mod,
+                              added=add, removed=rem, reason=reason)
+        raise Refused(f"{verb} refused: {reason}", verdict="tamper", changed=changed,
+                      next="restore the project's eval surface to what it was at the earlier run's baseline, "
+                           "or start a new run with a fresh baseline")
     if not path.exists():
         # Normally recorded at the baseline. Missing here means the run never sealed it, so this record
         # is made late (record_eval_surface logs late=True and warns): it cannot catch earlier edits.

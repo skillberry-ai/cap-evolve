@@ -189,6 +189,15 @@ def test_reuse_reports_an_edited_scorer_and_does_not_seal(tmp_path, capsys):
     assert "TAMPERED" in capsys.readouterr().err
     assert not _events(rd, "eval_surface_recorded")
     assert not (Path(rd.private_dir) / integrity.EVAL_SURFACE_MANIFEST).exists()
+    # promote / finalize refuse: the changed scorer is not just a warning
+    act = _act_module()
+    try:
+        act.guard_eval_surface(_ctx(rd, project), "promote")
+        raise AssertionError("guard did not refuse")
+    except act.Refused as e:
+        assert "scorer.py" in str(e) or "scorer.py" in str(getattr(e, "extra", ""))
+    tamper = _events(rd, "tamper")
+    assert tamper and tamper[-1]["verb"] == "promote" and tamper[-1]["changed"] == ["scorer.py"]
 
 
 def test_reuse_of_a_late_earlier_seal_records_no_baseline_seal(tmp_path, capsys):

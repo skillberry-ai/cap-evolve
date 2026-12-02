@@ -810,8 +810,7 @@ class RunDir:
             if path.exists():
                 return
             project = self.eval_surface_project()
-            if project is None or not (
-                    (project / "adapters").is_dir() or (project / "adapter.py").is_file()):
+            if project is None:
                 return
             integrity.record_eval_surface(path, project)
             self.log_event("eval_surface_recorded", project=str(project), late=False, at="baseline")

@@ -326,6 +326,17 @@ def test_looser_gate_k_se_than_spec_is_refused(tmp_path):
     assert r.best() == "seed"
 
 
+def test_significant_mode_against_a_paired_spec_is_refused(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, "gate_mode: paired\n")
+    w = r.mk("candA", 12)
+    p = r.run("gate_check.py", "--candidate", "candA", "--mode", "significant", "--k-se", "0.2")
+    assert json.loads(p.stdout)["verdict"] == "accept"
+    p = r.commit("candA", w)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert "looser" in p.stdout and r.best() == "seed"
+
+
 def test_looser_gate_with_accept_without_gate_records_the_reason(tmp_path):
     r = _Real(tmp_path)
     _write_spec(r, "gate_k_se: 1.0\n")

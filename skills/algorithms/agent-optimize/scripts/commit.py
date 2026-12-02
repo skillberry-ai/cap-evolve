@@ -136,12 +136,10 @@ def _spec_value(run_dir: RunDir, key: str):
     if not spec:
         fallback = run_dir.root.parent / "project" / "capevolve.yaml"
         try:
-            for line in fallback.read_text(encoding="utf-8").splitlines():
-                if line.startswith(key + ":"):
-                    return line.split(":", 1)[1].split("#", 1)[0].strip().strip("'\"")
-        except OSError:
-            pass
-        return None
+            from cap_evolve.specfile import read_yaml
+            return read_yaml(fallback.read_text(encoding="utf-8")).get(key)
+        except Exception:  # noqa: BLE001
+            return None
     return spec.get(key)
 
 
@@ -168,15 +166,21 @@ def _looser_gate_settings(run_dir: RunDir, rec: dict) -> list[str]:
     if not _spec_known(run_dir) or rec.get("kind") == "promote_gate" and rec.get("k_se") is None:
         return []
     out = []
-    if rec.get("k_se") is not None:
+    want_m = str(_spec_value(run_dir, "gate_mode") or "paired")
+    # The allow-list: for each spec mode, the recorded modes that count as at least as strict. Any
+    # other mode among the loose ones (significant / strict / threshold) is looser than the spec's.
+    # pareto / epsilon_constraint / reward_gated judge something else, so they are not compared.
+    allowed = {"paired": {"paired"}, "significant": {"significant", "paired"},
+               "strict": {"strict", "paired"}, "threshold": {"threshold", "paired"}}.get(want_m, {want_m})
+    if rec.get("mode") in ("significant", "strict", "threshold") and rec["mode"] not in allowed:
+        out.append(f"mode {rec['mode']} is looser than spec gate_mode {want_m}")
+    if rec.get("allow_regression") and want_m != "reward_gated":
+        out.append("allow_regression is on, which the spec's gate does not allow")
+    if rec.get("k_se") is not None and want_m != "reward_gated":
         want_k = _spec_number(run_dir, "gate_k_se")
         want_k = 0.2 if want_k is None else want_k
         if float(rec["k_se"]) < want_k:
             out.append(f"k_se {rec['k_se']} < spec gate_k_se {want_k}")
-    if rec.get("mode") in ("strict", "threshold"):
-        want_m = str(_spec_value(run_dir, "gate_mode") or "paired")
-        if rec["mode"] != want_m:
-            out.append(f"mode {rec['mode']} is looser than spec gate_mode {want_m}")
     if rec.get("threshold") is not None:
         want_t = _spec_number(run_dir, "gate_threshold")
         want_t = 0.0 if want_t is None else want_t

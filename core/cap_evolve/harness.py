@@ -1198,6 +1198,11 @@ def _carry_eval_surface(prior: Path, run_dir: RunDir) -> None:
     reason = ("TAMPERED: the project's eval surface (adapter/scorer/tasks) changed since the earlier run's "
               "baseline (" + "; ".join(bits) + ")")
     run_dir.log_event("eval_surface_carried", ok=False, project=str(project), reason=reason)
+    # act.py's promote / finalize guard reads this marker and refuses with a `tamper` event.
+    Path(run_dir.private_dir).mkdir(parents=True, exist_ok=True)
+    (Path(run_dir.private_dir) / "eval_surface_tampered.json").write_text(json.dumps({
+        "reason": reason, "modified": modified, "added": added, "removed": removed}, indent=2),
+        encoding="utf-8")
     print(f"WARNING: reused baseline: {reason}", file=sys.stderr)
 
 
