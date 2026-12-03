@@ -88,7 +88,7 @@ def test_split_counts_pooled_file(tmp_path):
                        {"feedback": ["a", "b", "c"], "confirm": ["d", "e"], "test": ["f"]})
     c = split_counts({"split_ids_file": "ids.json", "split_mode": "pooled"}, proj)
     assert c == {"train": 3, "val": 2, "test": 1}
-    assert "train 3, val 2, test 1" == format_split_counts(c).split(": ")[1]
+    assert format_split_counts(c).split(": ")[1].startswith("train 3, val 2, test 1")
 
 
 def test_split_counts_unknown_file_shape_and_pooled_fallback(tmp_path):
@@ -127,7 +127,7 @@ def test_doctor_rows_with_contradicting_file(tmp_path):
     ids = {"train": ["a", "b"], "val": ["c", "d"], "test": ["e", "f"]}
     proj = _write_proj(tmp_path, "split_ids_file: ids.json\n", SINGLE, ids)
     rows = _doctor_rows(proj)
-    assert rows["task-counts"]["detail"] == "tasks per split: train 2, val 2, test 2"
+    assert rows["task-counts"]["detail"] == "tasks per split: train 2, val 2, test 2, distinct ids: 6"
     assert rows["instructions-task-count"]["status"] == "warn"
 
 
@@ -145,7 +145,7 @@ def test_report_split_counts_prints_and_warns(tmp_path, capsys):
     spec = {"optimizer_instructions_file": "optimizer/I.md", "split_ids_file": "ids.json"}
     cli._report_split_counts(spec, proj)
     err = capsys.readouterr().err
-    assert "tasks per split: train 2, val 2, test 2" in err
+    assert "tasks per split: train 2, val 2, test 2, distinct ids: 6" in err
     assert "warning:" in err and "same single task" in err
 
 
@@ -156,3 +156,56 @@ def test_report_split_counts_does_not_load_adapter(tmp_path, capsys, monkeypatch
     proj = _write_proj(tmp_path, "", "x")
     cli._report_split_counts({"optimizer_instructions_file": "optimizer/I.md"}, proj)
     assert capsys.readouterr().err == ""
+
+
+def test_missing_split_ids_file_gives_no_counts(tmp_path):
+    from cap_evolve.specfile import split_counts
+    proj = _write_proj(tmp_path, "split_ids_file: nope.json\n", SINGLE)
+    spec = {"split_ids_file": "nope.json", "optimizer_instructions_file": "optimizer/I.md"}
+    assert split_counts(spec, proj, lambda: [f"t{i}" for i in range(20)]) is None
+    rows = _doctor_rows(proj)
+    assert "task-counts" not in rows and "instructions-task-count" not in rows
+
+
+def test_warning_wording(tmp_path):
+    from cap_evolve.specfile import instructions_task_count_warning as w
+    ids = {"train": ["a", "b"], "val": ["c", "d"], "test": ["e", "f"]}
+    proj = _write_proj(tmp_path, "", SINGLE, ids)
+    msg = w({"optimizer_instructions_file": "optimizer/I.md"}, proj,
+            {"train": 34, "val": 34, "test": 34})
+    assert "but the splits have train 34, val 34, test 34 " in msg
+    assert "tasks per split" not in msg
+
+
+def test_distinct_ids_shown_for_duplicates_and_overlap(tmp_path):
+    from cap_evolve.specfile import format_split_counts, split_counts
+    proj = _write_proj(tmp_path, "", "x",
+                       {"train": ["a", "a", "a"], "val": ["a", "b"], "test": ["b"]})
+    c = split_counts({"split_ids_file": "ids.json"}, proj)
+    assert c == {"train": 3, "val": 2, "test": 1}
+    assert format_split_counts(c) == "tasks per split: train 3, val 2, test 1, distinct ids: 2"
+    c = split_counts({}, tmp_path, lambda: [f"t{i}" for i in range(20)])
+    assert format_split_counts(c).endswith("distinct ids: 20")
+
+
+def test_more_single_task_claims():
+    from cap_evolve.specfile import _find_single_task_claim as f
+    for s in ["The splits are a single task.",
+              "Every split contains only one task.",
+              "Each split is a single task.",
+              "There is no holdout, so the splits are the same single task."]:
+        assert f(s) is not None, s
+    for s in ["The splits are not a single task.",
+              "Don't assume each split is a single task.",
+              "Never claim every split contains only one task."]:
+        assert f(s) is None, s
+
+
+def test_more_n_task_claims():
+    from cap_evolve.specfile import _find_n_tasks_claim as f
+    for s in ["Each split has 34 tasks.", "The splits have 34 tasks each.",
+              "Every split contains 34 tasks."]:
+        assert f(s).group(1) == "34", s
+    for s in ["Edit 3 tasks each iteration.", "It is not true that each split has 34 tasks.",
+              "Run 5 tasks each."]:
+        assert f(s) is None, s
