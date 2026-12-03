@@ -12,7 +12,8 @@
            active_eval; otherwise full val). --plan prints the missing cells and spends nothing.
   promote  TAG [--verbose]   needs full-val ledger coverage; a repeated-look-safe test vs the champion for
            one fixed pair (gate_check reward_gated when cost_gating is on; when it is off the
-           posterior rule, never the plain paired gate); accept -> commit.py --decision accept (best_id moves), otherwise the node is `alive`
+           posterior rule, never the plain paired gate); accept -> commit.py --decision accept
+           (best_id moves), otherwise the node is `alive`
            as a contender and best_id is untouched. Output is trimmed; --verbose adds the full gate.
   prune    TAG --reason R   commit.py --decision reject (driver_judgement), stage `pruned`.
   merge    A B [C..] [--tag T]   merge_n.plan (fold + interaction + probe price); builds
