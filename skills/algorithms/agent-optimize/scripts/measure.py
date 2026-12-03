@@ -61,7 +61,10 @@ def _override_count(run_dir, final: dict | None = None) -> int:
     if not n and isinstance(final, dict):
         ov = final.get("test_rescore_override")
         if isinstance(ov, dict) and ov.get("used"):
-            n = int(ov.get("count") or 1)
+            try:
+                n = int(ov.get("count") or 1)
+            except (TypeError, ValueError):
+                n = 1
     return n
 
 

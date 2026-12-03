@@ -164,8 +164,18 @@ class _SealedEvents:
     def __setattr__(self, name, value):
         setattr(self._ev.run_dir, name, value)
 
+    #: Score fields dropped from the copy of an event that goes to ``events.jsonl``.
+    _SCORE_FIELDS = {"eval_progress": ("running_mean",), "evaluate": ("reward", "stderr")}
+
     def log_event(self, kind: str, **fields) -> None:
+        # The full record always goes to the sealed log. The events.jsonl copy keeps liveness
+        # (``eval_start`` bracket, progress counts, runner seconds/cost) but no score.
         self._ev._private("event", event=kind, **fields)
+        if kind == "eval_start":
+            self._ev.run_dir.log_event(kind, **fields)
+        elif kind in self._SCORE_FIELDS:
+            drop = self._SCORE_FIELDS[kind]
+            self._ev.run_dir.log_event(kind, **{k: v for k, v in fields.items() if k not in drop})
 
 
 def _passes(draws: list) -> list:
