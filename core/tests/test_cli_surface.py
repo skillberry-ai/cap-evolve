@@ -323,6 +323,43 @@ def test_doctor_flags_an_agent_algorithm_in_deterministic_mode(tmp_path):
     assert "agent-driven" in rows["algorithm"]["detail"]
 
 
+def test_doctor_warns_that_reserved_metric_keys_have_no_effect(tmp_path):
+    """metric_primary / metrics_display / metric_directions are reserved: doctor
+    warns (never fails) when one is set, and is silent for the plain scaffold."""
+    from cap_evolve.cli import _doctor_checks
+    proj = tmp_path / ".capevolve" / "project"
+    rc, _out, err = _run("init", "--project", str(proj), "--algorithm", "gepa",
+                         "--optimizer", "mock", "--yes")
+    assert rc == 0, err
+    assert not [r for r in _doctor_checks(proj) if r["name"] == "metrics"]
+
+    spec = proj / "capevolve.yaml"
+    plain = spec.read_text(encoding="utf-8")
+    # null / ~ (bare or quoted as strings) count as blank: no warning row.
+    for blank in ("null", "~", '"null"', "'~'", '" null "'):
+        spec.write_text(plain.replace('metric_primary: ""', f"metric_primary: {blank}"),
+                        encoding="utf-8")
+        assert not [r for r in _doctor_checks(proj) if r["name"] == "metrics"], blank
+    spec.write_text(plain, encoding="utf-8")
+
+    spec.write_text(spec.read_text(encoding="utf-8").replace(
+        'metric_primary: ""', "metric_primary: accuracy"), encoding="utf-8")
+    rows = [r for r in _doctor_checks(proj) if r["name"] == "metrics"]
+    assert len(rows) == 1 and rows[0]["status"] == "warn"
+    assert "metric_primary" in rows[0]["detail"] and "no effect" in rows[0]["detail"]
+    assert "primary" in rows[0]["detail"]
+    assert "metric_primary has no effect" in rows[0]["detail"]
+    assert not [r for r in _doctor_checks(proj)
+                if r["status"] == "fail" and "metric" in r["detail"]]
+
+    # Two keys set: one row naming both, with plural grammar.
+    spec.write_text(spec.read_text(encoding="utf-8").replace(
+        "metrics_display: []", "metrics_display: [accuracy]"), encoding="utf-8")
+    rows = [r for r in _doctor_checks(proj) if r["name"] == "metrics"]
+    assert len(rows) == 1 and rows[0]["status"] == "warn"
+    assert "metric_primary, metrics_display have no effect" in rows[0]["detail"]
+
+
 # ---- init ------------------------------------------------------------------
 
 def test_init_writes_a_spec_with_the_chosen_algorithm(tmp_path):
@@ -347,6 +384,33 @@ def test_init_selects_agent_mode_for_an_agent_driven_algorithm(tmp_path):
     text = (proj / "capevolve.yaml").read_text(encoding="utf-8")
     assert "algorithm_skill: evograph" in text
     assert "orchestration_mode: agent" in text
+
+
+def test_init_writes_every_spec_line_algorithms_shows(tmp_path):
+    """`cap-evolve algorithms` promises init writes the shown lines -- all of them."""
+    from cap_evolve.cli import _doctor_checks
+    from cap_evolve.specfile import read_yaml  # core has no yaml dependency; CI has no PyYAML
+    want = {
+        "gepa": {"max_metric_calls": 200,
+                 "algorithm_args": "--minibatch-size 4 --component-selector round_robin"},
+        "skillopt": {"algorithm_args": "--epochs 6 --lr-schedule cosine"},
+        "agent-optimize": {"orchestration_mode": "agent", "stop_condition":
+                           "stop when val gains stall for 3 rounds or $20 is spent"},
+        "hill-climb": {"algorithm_focus": "all"},
+    }
+    base = tmp_path / "base"
+    assert _run("init", "--project", str(base / "p"), "--yes")[0] == 0
+    base_fails = {r["name"] for r in _doctor_checks(base / "p") if r["status"] == "fail"}
+    for name, keys in want.items():
+        proj = tmp_path / name / "p"
+        rc, _out, err = _run("init", "--project", str(proj), "--algorithm", name, "--yes")
+        assert rc == 0, err
+        spec = read_yaml((proj / "capevolve.yaml").read_text(encoding="utf-8"))
+        assert spec["algorithm_skill"] == name
+        for k, v in keys.items():
+            assert spec[k] == v, (name, k)
+        fails = {r["name"] for r in _doctor_checks(proj) if r["status"] == "fail"}
+        assert fails <= base_fails, (name, fails - base_fails)
 
 
 def test_init_refuses_to_clobber_an_existing_spec(tmp_path):
