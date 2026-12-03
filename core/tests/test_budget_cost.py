@@ -342,7 +342,7 @@ def test_estimate_agentic_optimizer_is_unknown_not_tiny(tmp_path):
             "optimizer_skill": "claude-code", "max_optimizer_usd": 50}
     out = cli._estimate_core(spec, tmp_path)
     assert out["optimizer_cost"]["status"] == "unknown"
-    assert out["optimizer_cost"]["bounded_by_max_optimizer_usd"] == 50.0
+    assert out["optimizer_cost"]["bound_usd"] == 50.0
     assert out["cost_usd"]["optimizer_usd"] is None
     assert out["cost_usd"]["high"] == 50.0
     assert out["cost_usd"]["expected"] is None
@@ -355,14 +355,14 @@ def test_estimate_agentic_optimizer_unbounded_says_so(tmp_path):
     out = cli._estimate_core(spec, tmp_path)
     assert "UNBOUNDED" in out["optimizer_cost"]["note"]
     assert out["cost_usd"]["high"] is None
-    assert out["cost_usd"]["optimizer_status"] == "unknown, UNBOUNDED (no cap set)"
+    assert out["cost_usd"]["optimizer_status"] == "unknown, UNBOUNDED (no enforced cap)"
 
 
 def test_estimate_agentic_optimizer_bounded_by_max_usd_alone(tmp_path):
     spec = {"max_iterations": 4, "optimizer_model": "claude-opus-4-8",
             "optimizer_skill": "claude-code", "max_usd": 40}
     out = cli._estimate_core(spec, tmp_path)
-    assert out["optimizer_cost"]["bounded_by_max_optimizer_usd"] == 40.0
+    assert out["optimizer_cost"]["bound_usd"] == 40.0
     assert out["optimizer_cost"]["bounded_by"] == "max_usd"
     assert "max_usd" in out["optimizer_cost"]["note"]
     assert "UNBOUNDED" not in out["optimizer_cost"]["note"]
@@ -370,6 +370,49 @@ def test_estimate_agentic_optimizer_bounded_by_max_usd_alone(tmp_path):
     assert out["cost_usd"]["optimizer_status"] == "unknown, bounded by max_usd"
     both = cli._estimate_core({**spec, "max_optimizer_usd": 60}, tmp_path)
     assert both["cost_usd"]["optimizer_status"] == "unknown, bounded by max_usd"
+
+
+def test_estimate_unmetered_optimizer_does_not_claim_a_bound(tmp_path):
+    # ibm-bob has an empty json_flag: its cost is never reported, so max_optimizer_usd
+    # and max_usd never trip. The estimate must not claim a bound.
+    spec = {"max_iterations": 4, "optimizer_model": "claude-opus-4-8",
+            "optimizer_skill": "ibm-bob", "max_optimizer_usd": 50, "max_usd": 80}
+    out = cli._estimate_core(spec, tmp_path)
+    oc = out["optimizer_cost"]
+    assert oc["bound_usd"] is None and oc["bounded_by"] is None
+    assert oc["cost_reported_by_cli"] is False
+    assert "NOT enforced" in oc["note"] and "does not report cost" in oc["note"]
+    assert out["cost_usd"]["high"] is None
+    assert out["cost_usd"]["optimizer_status"].startswith("unknown, UNBOUNDED")
+
+
+def test_estimate_usd_per_iter_bounds_claude_code(tmp_path):
+    spec = {"max_iterations": 4, "optimizer_model": "claude-opus-4-8",
+            "optimizer_skill": "claude-code", "optimizer_usd_per_iter": 2}
+    out = cli._estimate_core(spec, tmp_path)
+    assert out["optimizer_cost"]["bound_usd"] == 8.0
+    assert "UNBOUNDED" not in out["optimizer_cost"]["note"]
+    assert out["cost_usd"]["high"] == 8.0
+    # a smaller cumulative cap wins; a larger one does not
+    small = cli._estimate_core({**spec, "max_optimizer_usd": 5}, tmp_path)
+    assert small["optimizer_cost"]["bound_usd"] == 5.0
+    assert "stops after the iteration" in small["optimizer_cost"]["note"]
+    big = cli._estimate_core({**spec, "max_optimizer_usd": 50}, tmp_path)
+    assert big["optimizer_cost"]["bound_usd"] == 8.0
+
+
+def test_estimate_usd_per_iter_ignored_without_usd_budget_flag(tmp_path):
+    spec = {"max_iterations": 4, "optimizer_skill": "ibm-bob", "optimizer_usd_per_iter": 2}
+    out = cli._estimate_core(spec, tmp_path)
+    assert out["optimizer_cost"]["bound_usd"] is None
+
+
+def test_estimate_unknown_runner_cost_gives_null_low(tmp_path):
+    spec = {"max_iterations": 4, "optimizer_model": "claude-opus-4-8",
+            "optimizer_skill": "claude-code", "max_optimizer_usd": 50}
+    out = cli._estimate_core(spec, tmp_path)
+    assert out["cost_usd"]["runner_usd"] is None
+    assert out["cost_usd"]["low"] is None
 
 
 def test_estimate_plain_optimizer_keeps_numbers(tmp_path):
