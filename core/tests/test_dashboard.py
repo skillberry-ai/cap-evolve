@@ -10,6 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 CORE = REPO / "core"
 sys.path.insert(0, str(CORE))
@@ -580,6 +582,61 @@ def test_no_target_profile_event_leaves_summary_none():
 
 # ---- SPA + shipped bundles: offline/air-gapped (no CDN) -------------------
 
+def _shipped_bundle_dirs(root):
+    """Every ``dist/`` and ``ui/`` folder under ``root`` that cap-evolve ships."""
+    out = []
+    for pat in ("**/dist", "**/ui"):
+        for p in root.glob(pat):
+            if not p.is_dir() or "node_modules" in p.parts:
+                continue
+            rel = p.relative_to(root).parts
+            top = rel[0]
+            if top in ("site", "vendor"):   # site/ is issue #123; vendor/ = third-party clones
+                continue
+            # Local copies of the whole repo, not shipped bundles: .claude/worktrees/
+            # (review-cycles reviewer checkouts), .symcc/ (symcc task copies), .git/.
+            # Scanning them re-audits site/ and fails on noise. Any other dot folder
+            # (e.g. a bundle under .claude/skills/...) is still checked.
+            if top in (".symcc", ".git") or tuple(rel[:2]) == (".claude", "worktrees"):
+                continue
+            out.append(p)
+    return sorted(out)
+
+
+def test_bundle_discovery_skips_hidden_top_level_worktree_folders(tmp_path):
+    """A reviewer checkout under .claude/worktrees/ (or a symcc copy under .symcc/)
+    carries its own site/.../ui with external scripts; discovery must not see it."""
+    bad = '<script src="https://example.com/a.js"></script>'
+    for hidden in (".claude", ".symcc"):
+        f = tmp_path / hidden / "worktrees" / "x" / "site" / "foo" / "ui" / "a.html"
+        f.parent.mkdir(parents=True)
+        f.write_text(bad)
+        d = tmp_path / hidden / "worktrees" / "x" / "dashboard" / "dist"
+        d.mkdir(parents=True)
+        (d / "b.js").write_text(bad)
+    g = tmp_path / ".git" / "x" / "dist"
+    g.mkdir(parents=True)
+    kept = tmp_path / "benchmarks" / "b" / "ui"
+    kept.mkdir(parents=True)
+    # Only .claude/worktrees is skipped, not all of .claude/: other bundles there ship.
+    other = tmp_path / ".claude" / "skills" / "s" / "ui"
+    other.mkdir(parents=True)
+    assert _shipped_bundle_dirs(tmp_path) == sorted([kept, other])
+
+
+def test_bundle_discovery_still_skips_site_vendor_and_node_modules(tmp_path):
+    for rel in ("site/a/ui", "vendor/clone/dist", "pkg/node_modules/x/dist"):
+        (tmp_path / rel).mkdir(parents=True)
+    (tmp_path / "dashboard" / "frontend" / "dist").mkdir(parents=True)
+    (tmp_path / "notadir").mkdir()
+    (tmp_path / "notadir" / "ui").write_text("a file named ui, not a bundle dir")
+    assert _shipped_bundle_dirs(tmp_path) == [tmp_path / "dashboard" / "frontend" / "dist"]
+
+
+def test_bundle_discovery_on_empty_tree_finds_nothing(tmp_path):
+    assert _shipped_bundle_dirs(tmp_path) == []
+
+
 def test_shipped_spa_bundles_have_no_external_cdn_reference():
     """The self-contained dashboard.html is guarded above; the React SPA and the
     committed prebuilt bundles served at runtime need the same guarantee, or the
@@ -597,15 +654,15 @@ def test_shipped_spa_bundles_have_no_external_cdn_reference():
     assets cap-evolve ships. Auditing those made this guard fail on whatever a cloned
     dependency happens to have in its own ``ui/`` — a finding about someone else's
     frontend, which says nothing about our offline story.
+
+    Three dot folders are excluded too: ``.claude/worktrees/`` (reviewer checkouts),
+    ``.symcc/`` (symcc task copies) and ``.git/``. They hold local copies of the whole
+    repo, not shipped bundles. Any other dot folder (e.g. ``.claude/skills/...``) is
+    still checked.
     """
     exts = {".css", ".js", ".jsx", ".ts", ".tsx", ".html"}
     # Every shipped/served bundle dir, discovered — not enumerated.
-    bundles = sorted(
-        p for pat in ("**/dist", "**/ui") for p in REPO.glob(pat)
-        if p.is_dir() and "node_modules" not in p.parts
-        and p.relative_to(REPO).parts[0] != "site"      # site/ is issue #123
-        and p.relative_to(REPO).parts[0] != "vendor"    # third-party clones, see below
-    )
+    bundles = _shipped_bundle_dirs(REPO)
     # Glob alone can't notice a bundle that MOVED (it just stops finding it), so the
     # known served bundles are also named and asserted to exist. Glob = new coverage,
     # this list = no silent loss of coverage.
@@ -816,3 +873,81 @@ def test_config_section_survives_a_project_dir_with_no_spec(tmp_path):
     cfg = reduce_run(rd)["summary"]["config"]
     assert cfg["spec_missing"] is True
     assert [f["path"] for f in cfg["files"]] == ["adapters/adapter.py"]
+
+
+def test_broken_project_spec_does_not_crash_reduce_or_export(tmp_path, capsys):
+    """A YAML syntax error in the project's capevolve.yaml must not crash the reducer
+    or `dashboard --export` (which would leave the run with no dashboard and drop it
+    from the hub). The spec is shown empty and the error is recorded with file + line."""
+    from cap_evolve import cli, dashboard
+    proj = _mk_project(tmp_path)
+    spec = proj / "capevolve.yaml"
+    spec.write_text('max_usd: "5\nsplits: [a, b\n', encoding="utf-8")
+    rd = _mk_run(tmp_path, events=_BASE_EVENTS, baseline=_BASELINE)
+
+    r = dashboard.reduce_run(rd)
+    cfg = r["summary"]["config"]
+    assert cfg["project_dir"] == str(proj)
+    assert cfg["spec_missing"] is False
+    assert cfg["spec_error"] and str(spec) in cfg["spec_error"]
+    assert "line" in cfg["spec_error"]
+    # no spec values leaked in from a lenient re-read, and no default `intervention: direct`
+    # row that would look like the spec's own value
+    assert cfg["spec_groups"] == []
+    page = dashboard.render_html(r, rd)
+    _parse_html(page)
+    assert "CFG.spec_error" in page  # the static export shows the error too
+
+    rc = cli.main(["dashboard", "--export", str(rd.root)])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "Traceback" not in captured.err
+    out = json.loads(captured.out.strip().splitlines()[-1])
+    assert Path(out["dashboard_html"]).exists()
+
+
+@pytest.mark.parametrize("events", [
+    [{"kind": "intake", "note": "started"}],
+    [{"kind": "run_config", "algorithm": "agent-optimize"}, {"kind": "intake", "note": "started"}],
+], ids=["no-algorithm-label", "algorithm-label"])
+def test_non_utf8_project_spec_does_not_crash_reduce(tmp_path, events):
+    """A capevolve.yaml that is not UTF-8 must not crash the reducer (which would
+    hide the run from the web list and show a stack trace elsewhere). The spec is
+    treated as unreadable, just like a missing one."""
+    from cap_evolve import dashboard
+    proj = tmp_path / "project"
+    proj.mkdir()
+    (proj / "capevolve.yaml").write_bytes(b"\xff\xfe")
+    rd = _mk_run(tmp_path, events=events)
+    r = dashboard.reduce_run(rd)
+    assert r["summary"] is not None
+    assert dashboard._algorithm_from_spec(rd.root) is None
+    assert dashboard._orchestration_mode(rd.root) is None
+
+
+def test_good_project_spec_has_no_spec_error(tmp_path):
+    from cap_evolve import dashboard
+    _mk_project(tmp_path)
+    rd = _mk_run(tmp_path, events=_BASE_EVENTS, baseline=_BASELINE)
+    assert dashboard.reduce_run(rd)["summary"]["config"]["spec_error"] is None
+
+
+def test_reduce_run_never_writes_into_a_run_with_a_broken_spec(tmp_path, monkeypatch, capsys):
+    """reduce_run (every dashboard view, and --export) reads the run's spec through
+    split_result_from_rollouts -> resolve_errored_policy. As a viewer it must not write a
+    spec_unreadable event into the run, nor print the run's warning."""
+    from cap_evolve import cli, dashboard, harness
+    monkeypatch.delenv(harness.ERRORED_POLICY_ENV, raising=False)
+    proj = _mk_project(tmp_path)
+    spec = proj / "capevolve.yaml"
+    spec.write_text('split_mode: pooled\nrun_name: "oops\n', encoding="utf-8")
+    rd = _mk_run(tmp_path, events=_BASE_EVENTS + [{"kind": "spec_resolved", "spec": str(spec)}],
+                 baseline=_BASELINE)
+    before = rd.events_path.read_bytes()
+    dashboard.reduce_run(rd)
+    assert cli.main(["dashboard", "--export", str(rd.root)]) == 0
+    assert rd.events_path.read_bytes() == before
+    assert "cannot be read strictly" not in capsys.readouterr().err
+    # control: a run step (warn=True, the default) on the same run does warn and log
+    harness.split_result_from_rollouts(rd, "seed", "val")
+    assert b"spec_unreadable" in rd.events_path.read_bytes()
