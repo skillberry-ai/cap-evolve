@@ -1397,6 +1397,13 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         if "usd_per_optimizer_call" in cal:
             opt_usd = opt_calls * cal["usd_per_optimizer_call"]
         out["calibration"] = {k: round(v, 6) for k, v in cal.items()}
+    # An agentic optimizer (claude-code etc.) is ~1000x a single LLM call (#878): never
+    # price it from the one-call assumed tokens. Without calibration it is "unknown".
+    opt_name = str(spec.get("optimizer_skill") or "")
+    sk = _find_skills_dir()
+    opt_row = _optimizer_row(opt_name, sk)
+    agentic = _pricing.is_agentic_optimizer(opt_name, opt_row)
+    opt_unknown = agentic and opt_usd is None
     # 2) user-supplied $/MTok (flags), applied via assumed tokens/call.
     if runner_usd is None and price_in is not None and price_out is not None:
         source = "user-supplied $/MTok"
@@ -1404,20 +1411,63 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         per_run = (rt[0] * price_in + rt[1] * price_out) / 1e6
         per_opt = (ot[0] * price_in + ot[1] * price_out) / 1e6
         runner_usd = metric_calls * per_run if metric_calls is not None else None
-        opt_usd = opt_calls * per_opt
+        opt_usd = None if opt_unknown else opt_calls * per_opt
     # 3) bundled approximate table (per-model), last resort.
     if runner_usd is None:
         pr = _pricing.call_cost(run_model, "runner")
         if pr is not None and metric_calls is not None:
             runner_usd = metric_calls * pr
             source = source or "bundled price table (approximate)"
-    if opt_usd is None:
+    if opt_usd is None and not opt_unknown:
         po = _pricing.call_cost(opt_model, "optimizer")
         if po is not None:
             opt_usd = opt_calls * po
             source = source or "bundled price table (approximate)"
 
-    if runner_usd is None and opt_usd is None:
+    # Bounds on optimizer spend. Cumulative caps (max_optimizer_usd, max_usd) only trip
+    # when the CLI reports its cost (registry json_flag); they are also checked between
+    # iterations, so a run can end one iteration above them. optimizer_usd_per_iter is
+    # enforced by the CLI itself, only for rows with a usd_budget_flag.
+    metered = bool(opt_row.get("json_flag"))
+    max_usd_cap = float(spec.get("max_usd", 0) or 0)
+    bounds: dict[str, float] = {}
+    if metered:
+        for k in ("max_optimizer_usd", "max_usd"):
+            v = float(spec.get(k, 0) or 0)
+            if v > 0:
+                bounds[k] = v
+    if opt_row.get("usd_budget_flag"):
+        per_iter = float(spec.get("optimizer_usd_per_iter", 0) or 0)
+        if per_iter > 0:
+            bounds["max_iterations x optimizer_usd_per_iter"] = iters * per_iter
+    cap_name = min(bounds, key=bounds.get) if bounds else None
+    opt_bound = bounds[cap_name] if cap_name else 0.0
+    if opt_unknown:
+        if cap_name in ("max_optimizer_usd", "max_usd"):
+            bound_txt = (f"The run stops after the iteration that crosses {cap_name} = "
+                         f"${opt_bound:g}, so it can end slightly above it.")
+        elif cap_name:
+            bound_txt = (f"Each iteration is capped by the CLI, so the ceiling is "
+                         f"about {iters} x ${float(spec['optimizer_usd_per_iter']):g} = ${opt_bound:g}.")
+        elif not metered:
+            bound_txt = (f"max_optimizer_usd / max_usd are NOT enforced for {opt_name or 'this optimizer'}: "
+                         "this CLI does not report cost, so spend is UNBOUNDED — bound it with "
+                         "optimizer_max_turns instead.")
+        else:
+            bound_txt = ("Neither max_optimizer_usd, max_usd nor optimizer_usd_per_iter is set, "
+                         "so it is UNBOUNDED — set a cap.")
+        out["optimizer_cost"] = {
+            "status": "unknown",
+            "bound_usd": opt_bound or None,
+            "bounded_by": cap_name,
+            "cost_reported_by_cli": metered,
+            "note": (f"{opt_name} is an agentic optimizer (many turns/subagents per "
+                     "iteration); its cost cannot be priced from tokens up front. "
+                     + bound_txt
+                     + " Run once so future estimates calibrate from real spend."),
+        }
+
+    if runner_usd is None and opt_usd is None and not opt_unknown:
         out["cost_usd"] = None
         out["note"] = ("no pricing available — showing call counts only. Pass --price-in/"
                        "--price-out (your model's $/MTok), or run once so future estimates "
@@ -1425,6 +1475,24 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         return out
 
     expected = (runner_usd or 0.0) + (opt_usd or 0.0)
+    if opt_unknown:
+        _high = None
+        if opt_bound:
+            _high = (runner_usd or 0.0) * 2.0 + opt_bound
+            if max_usd_cap > 0 and metered:
+                _high = min(_high, max_usd_cap)
+            _high = round(_high, 2)
+        out["cost_usd"] = {
+            "source": source,
+            "runner_usd": round(runner_usd, 4) if runner_usd is not None else None,
+            "optimizer_usd": None,
+            "optimizer_status": (f"unknown, bounded by {cap_name}" if cap_name
+                                 else "unknown, UNBOUNDED (no enforced cap)"),
+            "expected": None,
+            "low": round(runner_usd * 0.5, 2) if runner_usd is not None else None,
+            "high": _high,
+        }
+        return out
     out["cost_usd"] = {
         "source": source,
         "runner_usd": round(runner_usd, 4) if runner_usd is not None else None,
