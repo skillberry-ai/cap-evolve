@@ -110,3 +110,16 @@ def test_stock_default_promote_uses_the_rule_skill_md_says(tmp_path, capsys, mon
                     .read_text(encoding="utf-8").split())
     assert "Off: the plain paired gate" not in cost and "Off: the posterior rule" in cost
     assert "Bonferroni over its looks" not in doc
+
+
+def test_docs_do_not_claim_cost_gating_off_is_the_plain_paired_gate_or_that_the_stock_run_uses_this_loop():
+    base = REPO / "skills/algorithms/agent-optimize"
+    for rel in ("scripts/act.py", "references/ablation.md"):
+        flat = " ".join((base / rel).read_text(encoding="utf-8").split())
+        assert "cost_gating off => paired gate" not in flat, rel
+        assert "paired gate instead of reward_gated" not in flat, rel
+        assert "posterior rule" in flat, rel
+    flat = " ".join((base / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "used only when `dag_parallel` AND `active_eval` are both on" in flat
+    assert "What the stock defaults really do" not in flat
+    assert "legacy loop instead" in flat

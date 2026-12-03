@@ -11,8 +11,8 @@
            ledger lacks (evaluate/run.py --topup-to N). --auto = posterior allocator (needs
            active_eval; otherwise full val). --plan prints the missing cells and spends nothing.
   promote  TAG [--verbose]   needs full-val ledger coverage; a repeated-look-safe test vs the champion for
-           one fixed pair (gate_check reward_gated is the stock default; when cost_gating is off the posterior rule, never the plain paired
-           gate); accept -> commit.py --decision accept (best_id moves), otherwise the node is `alive`
+           one fixed pair (gate_check reward_gated when cost_gating is on; when it is off the
+           posterior rule, never the plain paired gate); accept -> commit.py --decision accept (best_id moves), otherwise the node is `alive`
            as a contender and best_id is untouched. Output is trimmed; --verbose adds the full gate.
   prune    TAG --reason R   commit.py --decision reject (driver_judgement), stage `pruned`.
   merge    A B [C..] [--tag T]   merge_n.plan (fold + interaction + probe price); builds
@@ -30,7 +30,8 @@ Every verb: meters optimizer spend first (digest.meter, idempotent), logs a `dec
 records whether the verb followed the last digest's suggestions, and prints the digest.
 Ablations (optimizer_config.py): dag_parallel off => propose parents on best_id; active_eval off
 => probe --auto means full val; smart_merge off => merge refuses (use merge_search.py);
-cost_gating off => paired gate; failure_clustering off => no hypothesis rule; pregate off =>
+cost_gating off => the posterior rule (posterior.py) in `promote`
+(the legacy loop's gate_check falls back to its legacy mode); failure_clustering off => no hypothesis rule; pregate off =>
 skipped; context_digest off => no digest. Infra errors fail OPEN with a loud warning
 (`warnings` in the output); --strict turns them into refusals. Exit 0 ok, 1 not applied (gate
 says no / merge conflict), 2 refused.
@@ -427,8 +428,9 @@ def judge(ctx, tag, ref, cand_min_trial: int = 0) -> dict:
     """The accept test for ``tag`` vs ``ref``. Default (stock spec: cost_gating on, active_eval off) is
     reward_gated. Each rule is designed for repeated looks at ONE fixed candidate/champion pair; neither
     covers many candidates, merges, adaptive proposals or generalization. cost_gating on: gate_check --mode
-    reward_gated (accept threshold Bonferroni-split for 8 looks; nothing counts re-runs, so the limit is not enforced). cost_gating off: the posterior rule (posterior.py: accept needs P(D>dmin)>=0.95 and canary
-    cover, validated under repeated looks) -- never the plain paired gate, whose cumulative false-accept
+    reward_gated (accept threshold Bonferroni-split for 8 looks; nothing counts re-runs, so the limit
+    is not enforced). cost_gating off: the posterior rule (posterior.py: accept needs P(D>dmin)>=0.95 and
+    canary cover, validated under repeated looks) -- never the plain paired gate, whose cumulative false-accept
     rate over 8 looks was measured at 39%."""
     P = digest.pair(ctx.run_dir, tag, ref, ctx.val_ids())
     v = P.verdict(random.Random(0), int(sum(P.nc)))

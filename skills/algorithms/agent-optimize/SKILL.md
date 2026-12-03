@@ -23,8 +23,10 @@ Details only when needed: [`references/stats.md`](references/stats.md).
 
 ## Setup
 
-The full engine (`dag_parallel` AND `active_eval`) is what this loop is designed around, but it is OFF
-by default for `active_eval`. Put this in `capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`) to turn it on:
+This loop (`digest.py` / `act.py`) is used only when `dag_parallel` AND `active_eval` are both on. With the
+stock defaults (`active_eval` is OFF) the host briefs the legacy loop instead
+(`docs/archive/agent-optimize-legacy/legacy-SKILL.md`), not this file. To use this loop, put this in
+`capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`):
 
 ```yaml
 optimizer:
@@ -32,16 +34,16 @@ optimizer:
              failure_clustering: true, pregate: true, context_digest: true}
 ```
 
-What the stock defaults really do: `active_eval` is OFF, so `probe --auto` silently runs FULL val (no
-posterior allocator). `cost_gating` is ON, so `promote` judges a candidate with the `reward_gated` test
-(`gate_check --mode reward_gated`; its accept threshold is split for 8 looks, but nothing counts re-runs, so
-the 8-look limit is not enforced), NOT the posterior rule. The posterior rule
-(`posterior.py`) is used only when `cost_gating` is off. Its low false-accept rate (1.6-3.6% in simulation)
-holds for ONE fixed candidate/champion pair judged repeatedly as evidence grows. It does not cover many
-candidates, merges, adaptive proposals or generalization to test. Report the resolved switches with any
-result. The digest prints `!! CONFIG: ...` at the top (after any INFRA line) when any switch is off; fix it
-before looping if you want the full engine. With `promotion_rule: P`, `promote` uses the screen-and-confirm
-rule from `cap_evolve.promotion` instead of either test above. Switches: [`references/ablation.md`](references/ablation.md).
+What `act.py promote` does when this engine is on: `cost_gating` on judges a candidate with the
+`reward_gated` test (`gate_check --mode reward_gated`; its accept threshold is split for 8 looks, but nothing
+counts re-runs, so the 8-look limit is not enforced). With `cost_gating` off it uses the posterior rule
+(`posterior.py`) instead; the legacy loop's `gate_check` falls back to its legacy mode. The posterior rule's
+low false-accept rate (1.6-3.6% in simulation, see issue #764) holds for ONE fixed candidate/champion pair
+judged repeatedly as evidence grows. It does not cover many candidates, merges, adaptive proposals or
+generalization to test. Report the resolved switches with any result. The digest prints `!! CONFIG: ...` at
+the top (after any INFRA line) when any switch is off; fix it before looping if you want the full engine. With
+`promotion_rule: P`, `promote` uses the screen-and-confirm rule from `cap_evolve.promotion` instead of either
+test above. Switches: [`references/ablation.md`](references/ablation.md).
 
 ```bash
 R="<run_dir from the handoff>"; P="<project dir>"
