@@ -207,5 +207,6 @@ def test_more_n_task_claims():
               "Every split contains 34 tasks."]:
         assert f(s).group(1) == "34", s
     for s in ["Edit 3 tasks each iteration.", "It is not true that each split has 34 tasks.",
-              "Run 5 tasks each."]:
+              "Run 5 tasks each.", "Splits are shuffled; 5 tasks each iteration run",
+              "Compare splits with 3 tasks each round."]:
         assert f(s) is None, s

@@ -878,7 +878,7 @@ _N_TASKS_RES = (
     re.compile(r"\b(\d+)\s+(?:distinct\s+)?tasks?\s+in\s+(?:every|each|all)\s+(?:of\s+the\s+)?splits?\b", re.I),
     re.compile(r"\b(?:every|each)\s+split\s+(?:has|have|contains?|holds?|with)\s+(?:exactly\s+)?"
                r"(\d+)\s+(?:distinct\s+)?tasks?\b", re.I),
-    re.compile(r"\bsplits?\b[^.\n]{0,60}?\b(\d+)\s+(?:distinct\s+)?tasks?\s+each\b", re.I),
+    re.compile(r"\bsplits?\b[^.\n]{0,60}?\b(\d+)\s+(?:distinct\s+)?tasks?\s+each\s*(?:[.,;\n]|$)", re.I),
 )
 
 
