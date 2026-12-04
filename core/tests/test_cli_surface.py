@@ -264,6 +264,19 @@ def test_absolute_and_cwd_relative_spec_still_work(tmp_path, monkeypatch):
     assert err is None and path == want
 
 
+def test_cwd_relative_spec_in_another_project_says_outside_project(tmp_path, monkeypatch):
+    from cap_evolve import cli
+    mine = _project(tmp_path, "mine", "agent")
+    other = _project(tmp_path, "other", "agent")
+    monkeypatch.chdir(tmp_path)
+    rel_other = str((other / "capevolve.yaml").relative_to(tmp_path))
+    (mine / "capevolve.yaml").rename(mine / "kept.yaml")  # so <mine>/<rel_other> is missing
+    path, err = cli._resolve_spec(rel_other, str(mine))
+    assert path is None
+    assert "outside --project" in err["error"] and str(other / "capevolve.yaml") in err["error"]
+    assert f"--project {other}" in err["fix"]
+
+
 def test_estimate_fix_hints_name_estimate(tmp_path):
     a = _project(tmp_path, "a", "deterministic")
     b = _project(tmp_path, "b", "agent")
@@ -408,6 +421,21 @@ def test_init_refuses_to_clobber_an_existing_spec(tmp_path):
     assert "already exists" in err and "--force" in err
 
 
+def test_init_force_resets_only_the_spec(tmp_path):
+    proj = tmp_path / ".capevolve" / "project"
+    assert _run("init", "--project", str(proj), "--yes")[0] == 0
+    spec, adapter, pmd = (proj / "capevolve.yaml", proj / "adapters" / "adapter.py",
+                          proj / "PROJECT.md")
+    fresh_spec = spec.read_text(encoding="utf-8")
+    spec.write_text(fresh_spec + "\nmy_edit: 1\n", encoding="utf-8")
+    adapter.write_text("# my adapter\n", encoding="utf-8")
+    pmd.write_text("# my project\n", encoding="utf-8")
+    assert _run("init", "--project", str(proj), "--yes", "--force")[0] == 0
+    assert spec.read_text(encoding="utf-8") == fresh_spec      # reset to template
+    assert adapter.read_text(encoding="utf-8") == "# my adapter\n"   # kept
+    assert pmd.read_text(encoding="utf-8") == "# my project\n"       # kept
+
+
 def test_set_spec_key_preserves_comments_and_appends_missing_keys():
     from cap_evolve.cli import _set_spec_key
     src = "algorithm_skill: hill-climb   # pick one\nother: 1\n"
@@ -470,6 +498,41 @@ def test_diff_on_a_run_without_snapshots_explains_itself(tmp_path):
     assert rc == 2
     assert "no snapshot for" in err
     assert "cap-evolve watch" in err        # what to do instead
+
+
+def test_diff_best_on_a_missing_run_dir_says_no_such_run_dir(tmp_path):
+    missing = tmp_path / "nope"
+    rc, out, err = _run("diff", "--best", "--run-dir", str(missing))
+    assert rc != 0 and out == ""
+    assert f"no such run dir: {missing}" in err
+    assert "no best candidate" not in err
+
+
+def test_diff_candidate_on_a_missing_run_dir_says_no_such_run_dir(tmp_path):
+    missing = tmp_path / "typo_run"
+    rc, out, err = _run("diff", "cand_0003", "--run-dir", str(missing))
+    assert rc != 0 and out == ""
+    assert f"no such run dir: {missing}" in err
+    assert "no snapshot for" not in err
+    assert "cap-evolve watch" not in err    # no hint to wait on a run that isn't there
+
+
+def test_replay_on_a_missing_run_dir_says_no_such_run_dir(tmp_path):
+    missing = tmp_path / "typo_run"
+    rc, out, err = _run("replay", str(missing), "--no-color")
+    assert rc != 0 and out == ""
+    assert f"no such run dir: {missing}" in err
+
+
+def test_tail_and_watch_still_wait_for_a_not_yet_created_run_dir(tmp_path):
+    # tail/watch may attach before `cap-evolve run` creates the dir: they wait
+    # (here until a short idle timeout) instead of failing with "no such run dir".
+    pending = tmp_path / "run_later"
+    for cmd in ("tail", "watch"):
+        rc, _out, err = _run(cmd, str(pending), "--idle-timeout", "0.2", "--no-color")
+        assert rc == 3, (cmd, err)
+        assert "no such run dir" not in err
+        assert "waiting for" in err
 
 
 def test_diff_stat_and_files_views(tmp_path):
@@ -583,18 +646,22 @@ def test_check_flags_a_real_project_as_passing(tmp_path):
     assert rc == 0
 
 
-def test_estimate_prices_must_be_finite(tmp_path):
+def test_estimate_prices_must_come_together_be_finite_and_non_negative(tmp_path):
     import pytest
     proj = _project(tmp_path, "p", "deterministic")
-    for bad in (["--price-in", "nan", "--price-out", "3"],
-                ["--price-in", "3", "--price-out", "inf"]):
+    for bad, msg in ((["--price-in", "3"], "must be given together"),
+                     (["--price-out", "3"], "must be given together"),
+                     (["--price-in", "-5", "--price-out", "-5"], "must not be negative"),
+                     (["--price-in", "3", "--price-out", "-1"], "must not be negative"),
+                     (["--price-in", "nan", "--price-out", "3"], "must be a finite number"),
+                     (["--price-in", "3", "--price-out", "inf"], "must be a finite number")):
         from cap_evolve import cli
         err = io.StringIO()
         with pytest.raises(SystemExit) as exc, redirect_stderr(err), \
                 redirect_stdout(io.StringIO()):
             cli.main(["estimate", "--project", str(proj), *bad])
         assert exc.value.code != 0
-        assert "must be a finite number" in err.getvalue()
+        assert msg in err.getvalue()
     # both valid prices still give a cost
     rc, out, _err = _run("estimate", "--project", str(proj), "--price-in", "3",
                          "--price-out", "15")
@@ -630,6 +697,25 @@ def test_non_numeric_spec_numbers_fail_cleanly_in_doctor_estimate_and_dry_run(tm
         rc, out, err = _run("run", "--project", str(proj), "--dry-run")
         assert rc == 1, out
         assert key in err and "Traceback" not in err
+
+
+def test_a_bad_number_from_a_flag_names_the_flag_not_the_yaml(tmp_path):
+    proj = _project(tmp_path, "flagnum", "deterministic")
+    rc, out, err = _run("run", "--project", str(proj), "--dry-run", "--max-usd", "-1")
+    assert rc == 1, out
+    payload = json.loads(out)
+    prob = payload["problems"][0]
+    assert payload["error"] == "bad numbers in command-line flags"
+    assert prob["key"] == "max_usd" and prob["flag"] == "--max-usd"
+    assert prob["error"].startswith("--max-usd must be a number, 0 or more")
+    assert "pass --max-usd" in prob["fix"] and "set max_usd" not in prob["fix"]
+    assert "--max-usd must be a number" in err and "Traceback" not in err
+    # the same bad value from the yaml still points at the yaml
+    spec = proj / "capevolve.yaml"
+    spec.write_text(spec.read_text(encoding="utf-8") + "max_usd: -1\n", encoding="utf-8")
+    rc, out, err = _run("run", "--project", str(proj), "--dry-run")
+    assert rc == 1
+    assert "set max_usd" in json.loads(out)["problems"][0]["fix"]
 
 
 def test_good_spec_numbers_still_pass(tmp_path):
