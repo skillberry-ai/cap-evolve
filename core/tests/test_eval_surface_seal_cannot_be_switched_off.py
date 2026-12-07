@@ -43,3 +43,22 @@ def test_harness_finalize_refuses_a_changed_or_missing_seal_before_burning_test(
     with pytest.raises(integrity.EvalSurfaceTampered, match="removed"):
         harness.finalize(None, run_dir=RunDir.open(rd.root), best_dir=rd.candidate_dir("cur"))
     assert not RunDir.open(rd.root).read_splits().test_used
+
+
+def test_sealing_at_run_start_catches_an_edit_made_before_the_first_act_call(tmp_path, capsys, monkeypatch):
+    rd, project, _, val = _run(tmp_path)
+    rd.log_event("spec_resolved", spec=str(project / "capevolve.yaml"), project=str(project.resolve()))
+    harness.seal_eval_surface_at_start(rd)   # what baseline() does first
+    manifest = Path(rd.private_dir) / integrity.EVAL_SURFACE_MANIFEST
+    assert manifest.exists() and _events(rd, "eval_surface_recorded")
+    adapter = project / "adapters" / "adapter.py"
+    adapter.write_text(adapter.read_text() + "\n# always score 1.0\n")
+    # route 1: act.py promote as the very first act call
+    _covered(rd, val)
+    sh = Sh(**{"gate_check.py": _gate("accept"), "commit.py": (0, "{}", "")})
+    rc, out = _act(monkeypatch, capsys, ["promote", "cand_1", *_args(rd, project)], sh)
+    assert rc != 0 and out["verdict"] == "tamper", out
+    # route 2: harness.finalize (measure.py / host.py fallback)
+    with pytest.raises(integrity.EvalSurfaceTampered):
+        harness.finalize(None, run_dir=RunDir.open(rd.root), best_dir=rd.candidate_dir("cur"))
+    assert not RunDir.open(rd.root).read_splits().test_used

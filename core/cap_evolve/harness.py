@@ -289,6 +289,31 @@ def ensure_pooled(run_dir: RunDir, *, confirm_fraction: float | None = None,
     return splits
 
 
+def seal_eval_surface_at_start(run_dir: RunDir) -> None:
+    """Record the project's eval surface (#762) when the run starts, so editing the adapter before the
+    first act.py call cannot become the baseline. The project comes from the run's own events
+    (``spec_resolved`` / ``run_config``); a run that names none is left to act.py's first call."""
+    project = None
+    try:
+        for ln in run_dir.events_path.read_text(encoding="utf-8").splitlines():
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if e.get("kind") in ("spec_resolved", "run_config") and e.get("project"):
+                project = e["project"]
+        if not project or not Path(project).is_dir():
+            return
+        man_path = Path(run_dir.private_dir) / integrity.EVAL_SURFACE_MANIFEST
+        if man_path.exists() or integrity._recorded_event_exists(run_dir.events_path):
+            return
+        _, created = integrity.record_eval_surface(man_path, Path(project))
+        if created:
+            run_dir.log_event("eval_surface_recorded", project=str(Path(project).resolve()))
+    except OSError:
+        return
+
+
 def baseline_pooled(adapter, seed_dir: Path, *, run_dir: RunDir, n_trials: int = 4, ks=(1, 2),
                     workers: int | None = None) -> SplitResult:
     """Pooled-mode baseline: snapshot the seed as candidate ``seed``, score it on the feedback stratum F
@@ -296,6 +321,7 @@ def baseline_pooled(adapter, seed_dir: Path, *, run_dir: RunDir, n_trials: int =
 
     C is never measured here: the concurrent control re-measures the incumbent on C at confirmation, and
     the proposer must never see a per-task C score of the seed."""
+    seal_eval_surface_at_start(run_dir)
     seed_dir = Path(seed_dir)
     seed_dir.mkdir(parents=True, exist_ok=True)
     ensure_pooled(run_dir)
@@ -1068,6 +1094,7 @@ def baseline(adapter, seed_dir: Path, *, run_dir: RunDir, n_trials: int = 1, ks=
     reason it was skipped) is recorded in ``baseline.json`` and the event log via
     ``_baseline_train`` — see there for the train/val dedup rule.
     """
+    seal_eval_surface_at_start(run_dir)
     seed_dir = Path(seed_dir)
     if not seed_dir.exists():
         # Accept an empty seed, but make it auditable: a typo'd capability_path would
