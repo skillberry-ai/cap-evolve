@@ -613,6 +613,36 @@ def _json_payload(text: str) -> dict:
     raise json.JSONDecodeError("no JSON object found in phase stdout", text, 0)
 
 
+def _is_finalized_run(root) -> bool:
+    """True when ``root`` is a run dir whose test split was already scored (final.json exists)."""
+    from .rundir import RunDir
+    root = Path(root)
+    if not (root / "final.json").is_file() or not (root / "state.json").is_file():
+        return False
+    try:
+        return bool(RunDir.open(root).read_splits().test_used)
+    except (FileNotFoundError, KeyError, ValueError):
+        return False
+
+
+def _budget_growth(budget, args) -> list[str]:
+    """The budget flags in ``args`` that would let a resumed run search further than ``budget``.
+
+    A limit of 0 means "no limit", so passing 0 over a set limit, or a higher limit, loosens it.
+    Passing the same (or a tighter) value does not."""
+    grow = []
+    for key in ("max_iterations", "max_metric_calls", "max_usd", "max_optimizer_usd", "stall",
+                "stop_at_reward"):
+        new = getattr(args, key, None)
+        if new is None:
+            continue
+        old = getattr(budget, key, 0) or 0
+        if old and (not new or new > old):
+            flag = "--" + key.replace("_", "-")
+            grow.append(f"{flag} {new} > {old}" if new else f"{flag} 0 (no limit) over {old}")
+    return grow
+
+
 def _cmd_run(argv):
     import argparse
     import subprocess
@@ -635,7 +665,10 @@ def _cmd_run(argv):
                    help="continue an interrupted run from its last completed state instead "
                         "of starting fresh: reopens the run dir (--run-ts, else the latest "
                         "under the base), skips the baseline if done, and picks the loop up "
-                        "at iteration N+1 from the current best. Explicit budget flags extend it.")
+                        "at iteration N+1 from the current best. Explicit budget flags extend it. "
+                        "A run that already finalized (test scored) is only re-reported: a "
+                        "bigger budget is refused (exit 2) because test is sealed; start a new "
+                        "run to keep searching.")
     p.add_argument("--reuse-baseline", default=None,
                    help="prior run dir: reuse its baseline (split/baseline/seed/val-rollouts) "
                         "and skip the baseline eval")
@@ -904,6 +937,25 @@ def _cmd_run(argv):
                 f"--resume: no run_* found under {proj_abs.parent}; pass --run-ts to name one")}))
             return 1
 
+    # Resume of a FINALIZED run (test already scored, final.json written): the sealed test
+    # number belongs to the best candidate at finalize time. More search could accept a new
+    # best that test can never score (the seal is burned), and the report would pair that
+    # new best with the old best's test number. So a bigger budget is refused here, before
+    # anything runs; a plain --resume only regenerates the report (see below).
+    finalized_resume = args.resume and _is_finalized_run(proj_abs.parent / f"run_{resume_ts}")
+    if finalized_resume:
+        grow = _budget_growth(_RunDir.open(proj_abs.parent / f"run_{resume_ts}").budget, args)
+        if grow:
+            msg = (f"--resume: run_{resume_ts} is already finalized and its test split is "
+                   f"sealed (scored once, in final.json), so it cannot search further "
+                   f"({', '.join(grow)}). Start a new run to keep searching, e.g. one seeded "
+                   f"from its best candidate. A plain --resume with no bigger budget only "
+                   f"regenerates the report.")
+            print(json.dumps({"step": "resume", "error": msg}))
+            if _stderr_is_usable():
+                print(msg, file=sys.stderr)
+            return 2
+
     # --follow: start tailing events.jsonl now, BEFORE baseline creates the run dir, so
     # the very first events (splits/baseline) are seen. `seen` freezes the pre-existing
     # run dirs so an unpinned --run-ts follower attaches to this run, not the last one.
@@ -1007,6 +1059,21 @@ def _cmd_run(argv):
                          implemented=list(data.get("implemented") or []))
     except Exception:  # noqa: BLE001 — intake tracking is best-effort
         pass
+
+    # A finalized run (checked above: no bigger budget was asked for) is not searched again:
+    # a new best found now could never be scored on the sealed test split. Only the report
+    # is regenerated, from the state and final.json already on disk.
+    if finalized_resume:
+        report_cmd = [py, skill_run("report"), "--run-dir", run_dir,
+                      "--dashboard-mode", dash_mode, "--dashboard-port", str(dash_port)]
+        if dash_url:
+            report_cmd += ["--dashboard-url", dash_url]
+        proc = run(report_cmd)
+        if proc.returncode != 0:
+            print(json.dumps(_step_failure("report", proc)))
+            return done(1)
+        print(proc.stdout)
+        return done(0)
 
     # Agent mode: the coding agent drives the optimization loop itself (reading the
     # algorithm's "Agent-mode loop"), writing run-dir artifacts via cap-evolve
