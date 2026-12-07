@@ -62,3 +62,15 @@ def test_sealing_at_run_start_catches_an_edit_made_before_the_first_act_call(tmp
     with pytest.raises(integrity.EvalSurfaceTampered):
         harness.finalize(None, run_dir=RunDir.open(rd.root), best_dir=rd.candidate_dir("cur"))
     assert not RunDir.open(rd.root).read_splits().test_used
+
+
+def test_a_project_without_eval_surface_files_is_not_sealed_and_finalize_is_not_refused(tmp_path):
+    rd, _, _, _ = _run(tmp_path)
+    proj = tmp_path / "plain_proj"
+    proj.mkdir()
+    (proj / "README.md").write_text("hi")
+    rd.log_event("run_config", spec="x", project=str(proj))
+    harness.seal_eval_surface_at_start(rd)
+    assert not (Path(rd.private_dir) / integrity.EVAL_SURFACE_MANIFEST).exists()
+    assert not _events(rd, "eval_surface_recorded")
+    assert integrity.check_run_eval_surface(rd.private_dir, rd.events_path) is None

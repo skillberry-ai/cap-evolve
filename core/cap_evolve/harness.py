@@ -307,6 +307,10 @@ def seal_eval_surface_at_start(run_dir: RunDir) -> None:
         man_path = Path(run_dir.private_dir) / integrity.EVAL_SURFACE_MANIFEST
         if man_path.exists() or integrity._recorded_event_exists(run_dir.events_path):
             return
+        # A project with no eval-surface file (other layouts) is not sealed: nothing to protect, and
+        # an empty manifest would make finalize refuse the run as TAMPER-UNKNOWN.
+        if not integrity._eval_surface_entries(Path(project).resolve())[0]:
+            return
         _, created = integrity.record_eval_surface(man_path, Path(project))
         if created:
             run_dir.log_event("eval_surface_recorded", project=str(Path(project).resolve()))
