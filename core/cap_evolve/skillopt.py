@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 from pathlib import Path
 
 from . import feedback_digest, harness
@@ -215,6 +216,57 @@ def _categorize(prev_pt: list, cur_pt: list) -> dict[str, list[dict]]:
     return cats
 
 
+
+# ---- resume: never reuse a candidate id --------------------------------------
+
+_STEP_ID_RE = re.compile(r"^so_e(\d+)s(\d+)")
+_SLOW_ID_RE = re.compile(r"^so_e(\d+)_slow")
+
+
+def _resume_position(run_dir: RunDir, steps_per_epoch: int) -> tuple[int, int]:
+    """Where to (re)start the climb: ``(epoch, step_index)`` (1-based epoch, 0-based step).
+
+    A resumed run must continue the epoch/step count from the candidates already on
+    disk: ids depend only on position, and ``RunDir.snapshot`` replaces a folder with
+    the same id — so restarting at ``so_e01s01`` would let a rejected edit overwrite
+    the current best's files. A fresh run has no ``so_*`` candidates -> ``(1, 0)``.
+    """
+    last_epoch, last_step, slow_epochs = 0, 0, set()
+    cands = run_dir.candidates
+    names = [p.name for p in cands.iterdir() if p.is_dir()] if cands.is_dir() else []
+    for name in names:
+        m = _STEP_ID_RE.match(name)
+        if m:
+            pos = (int(m.group(1)), int(m.group(2)))
+            if pos > (last_epoch, last_step):
+                last_epoch, last_step = pos
+            continue
+        m = _SLOW_ID_RE.match(name)
+        if m:
+            slow_epochs.add(int(m.group(1)))
+    if slow_epochs and max(slow_epochs) >= last_epoch:
+        # The epoch-boundary slow update ran: that epoch is complete.
+        return max(slow_epochs) + 1, 0
+    if last_epoch == 0:
+        return 1, 0
+    if last_step >= steps_per_epoch:
+        return last_epoch + 1, 0
+    return last_epoch, last_step
+
+
+def _unused_id(run_dir: RunDir, cid: str) -> str:
+    """``cid`` if no candidate folder has it yet, else ``cid_r2``, ``cid_r3``, ...
+
+    Last-line guard (e.g. the batch size changed between runs so the position math
+    lands on a used id): an existing candidate folder is never overwritten."""
+    if not run_dir.candidate_dir(cid).exists():
+        return cid
+    n = 2
+    while run_dir.candidate_dir(f"{cid}_r{n}").exists():
+        n += 1
+    return f"{cid}_r{n}"
+
+
 # ---- the loop --------------------------------------------------------------
 
 def skillopt_loop(
@@ -282,10 +334,15 @@ def skillopt_loop(
     steps: list[dict] = []
     slow_updates: list[dict] = []
     epoch_stats: list[dict] = []
-    global_step = 0
+    # On resume, continue from the steps already recorded so no id is reused.
+    start_epoch, start_step = _resume_position(run_dir, steps_per_epoch)
+    global_step = (start_epoch - 1) * steps_per_epoch + start_step
     stop_reason = None
+    if start_epoch > 1 or start_step > 0:
+        run_dir.log_event("skillopt_resume", epoch=start_epoch, step_in_epoch=start_step + 1,
+                          global_step=global_step)
 
-    for epoch in range(1, epochs + 1):
+    for epoch in range(start_epoch, epochs + 1):
         exhausted, why = run_dir.budget_exhausted()
         if exhausted:
             stop_reason = why
@@ -303,7 +360,8 @@ def skillopt_loop(
         epoch_accepts = 0
         epoch_steps = 0
 
-        for s in range(steps_per_epoch):
+        first_step = start_step if epoch == start_epoch else 0
+        for s in range(first_step, steps_per_epoch):
             exhausted, why = run_dir.budget_exhausted()
             if exhausted:
                 stop_reason = why
@@ -318,7 +376,7 @@ def skillopt_loop(
 
             label = f"epoch {epoch}/{epochs} step {s + 1}/{steps_per_epoch} "
             label += f"(mini-batch of {len(minibatch_ids)} train tasks, L={L})"
-            cid = f"so_e{epoch:02d}s{s + 1:02d}"
+            cid = _unused_id(run_dir, f"so_e{epoch:02d}s{s + 1:02d}")
             parent_dir = run_dir.candidate_dir(run_dir.best_id)  # single lineage: always best
             instructions = ctx.instructions(current_val, minibatch_ids, label,
                                             algorithm=algorithm, parent_dir=parent_dir,
@@ -508,7 +566,7 @@ def _run_slow_update(
                       improved=len(categories["improved"]))
 
     ctx = ctx or harness.OptimizerContext()
-    cid = f"so_e{epoch:02d}_slow"
+    cid = _unused_id(run_dir, f"so_e{epoch:02d}_slow")
     parent_dir = run_dir.candidate_dir(run_dir.best_id)
     # Same shared read-context as a normal step; the longitudinal block is this step's
     # own addition (+ the consolidating L budget).
