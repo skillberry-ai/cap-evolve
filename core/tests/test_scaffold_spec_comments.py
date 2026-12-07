@@ -88,5 +88,19 @@ def test_other_gate_keys_defaults_match_code(monkeypatch):
     monkeypatch.delenv(harness.ERRORED_POLICY_ENV, raising=False)
     assert harness.resolve_errored_policy(None, None, warn=False) == _stated_default("errored_trial_policy")
     # booleans that are off when absent
-    for k in ("gate_footprint", "gate_no_regression", "confirm_fresh_only"):
+    for k in ("gate_no_regression", "confirm_fresh_only"):
         assert _stated_default(k).startswith("false"), k
+    # gate_footprint is the exception: on by default, matching harness's footprint_gate default
+    found = [(n, p.default) for n, p in
+             ((n, p) for fn in vars(harness).values() if callable(fn)
+              for n, p in _safe_params(fn)) if n == "footprint_gate"]
+    assert found and all(d is True for _, d in found)
+    assert _stated_default("gate_footprint").startswith("true")
+
+
+def _safe_params(fn):
+    import inspect
+    try:
+        return inspect.signature(fn).parameters.items()
+    except (TypeError, ValueError):
+        return []

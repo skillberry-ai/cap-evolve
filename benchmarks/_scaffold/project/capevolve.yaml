@@ -98,9 +98,10 @@ stop_condition: ""           # (default: empty = none) agent-mode free-text halt
 # Each key lists its allowed values and default; (default: X) is what you get when the key is absent.
 gate_mode: paired                        # allowed: paired | significant | strict | threshold | pareto | epsilon_constraint; (default: paired). paired (recommended: per-task paired SE, same tasks both sides — banks real 1-task gains) | significant (unpaired fallback) | strict | threshold | pareto (multi-objective, native in round.py's own --mode; hill-climb natively per-iteration) | epsilon_constraint (maximize reward subject to a hard ceiling on another metric, native in round.py's own --mode)
 gate_k_se: 0.2                           # promotion bar in standard errors: accept if the val gain > k * SE; any number >= 0 (default: 0.2)
-# Optional measurement switches (hill-climb, skillopt, gepa). Every key is OFF by default and
-# an absent key leaves behaviour exactly as before. See docs/audit notes #755 / #758 / #759.
-# gate_footprint: false         # true | false (default: false = off). true/absent = mask the paired delta vector to the edit's footprint (gepa never masks)
+# Optional measurement switches (hill-climb, skillopt, gepa). Every key below is OFF by default and
+# an absent key leaves behaviour exactly as before, except gate_footprint, which is ON by default.
+# See docs/audit notes #755 / #758 / #759.
+# gate_footprint: false         # true | false (default: true = on). absent/true = mask the paired delta vector to the edit's footprint; false turns masking off (gepa never masks)
 # gate_min_coverage: 0.6        # 0..1 (default: 0.6); gate.decide min_coverage, the share of planned tasks that must be scored; 0 disables the guard
 # gate_coverage: joint          # joint | candidate (default: candidate). joint = tasks valid on BOTH sides / planned tasks (default: candidate-only)
 # errored_trial_policy: fail    # fail | drop (default: drop). fail = trials the adapter marks Rollout.metadata.error_kind=candidate score 0.0 (default: drop)
