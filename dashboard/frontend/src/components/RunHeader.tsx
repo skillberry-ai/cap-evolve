@@ -115,7 +115,7 @@ export function RunHeader({
           {splits.test ?? '—'}
           {splits.seed != null && ` · seed ${splits.seed}`}
           <span className="ml-3 border-l border-border pl-3">
-            {override
+            {sealed && override
               ? `val decides selection; WARNING: test was re-scored ${override.count} time(s) (seal override), so it is not a single clean held-out score.`
               : 'val decides selection; test is scored exactly once and never optimized against.'}
           </span>

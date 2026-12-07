@@ -60,6 +60,13 @@ describe('partial results', () => {
     expect(screen.getByTitle(/WARNING: the test split was re-scored/)).toBeInTheDocument()
   })
 
+  it('KPI strip shows no re-scored text when an override is set but the test is not sealed', () => {
+    const s = { test_sealed: false, test_rescore_override: { used: true, count: 2 } } as unknown as RunSummaryDetail
+    const { container } = render(<KpiStrip summary={s} nodes={g.nodes} />)
+    expect(container.textContent).not.toMatch(/re-scored/)
+    expect(screen.queryByTitle(/re-scored/)).toBeNull()
+  })
+
   it('KPI strip still says "sealed test" when not re-scored', () => {
     const s = { test_sealed: true, test_reward: 0.5 } as unknown as RunSummaryDetail
     render(<KpiStrip summary={s} nodes={g.nodes} />)
