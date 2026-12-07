@@ -52,6 +52,21 @@ describe('partial results', () => {
     expect(screen.getByText('candidate cand_4')).toBeInTheDocument()
   })
 
+  it('KPI strip labels a re-scored test split and warns', () => {
+    const s = { test_sealed: true, test_reward: 0.5, test_rescore_override: { used: true, count: 2 } } as unknown as RunSummaryDetail
+    render(<KpiStrip summary={s} nodes={g.nodes} />)
+    expect(screen.getByText('test (re-scored 2 time(s))')).toBeInTheDocument()
+    expect(screen.queryByText('sealed test')).toBeNull()
+    expect(screen.getByTitle(/WARNING: the test split was re-scored/)).toBeInTheDocument()
+  })
+
+  it('KPI strip still says "sealed test" when not re-scored', () => {
+    const s = { test_sealed: true, test_reward: 0.5 } as unknown as RunSummaryDetail
+    render(<KpiStrip summary={s} nodes={g.nodes} />)
+    expect(screen.getByText('sealed test')).toBeInTheDocument()
+    expect(screen.queryByText(/re-scored/)).toBeNull()
+  })
+
   it('Candidates table: coverage badge on subset val, parent from parents[]', () => {
     render(<CandidatesPanel graph={g} summary={{ best_id: 'cand_7' } as RunSummaryDetail} />)
     expect(screen.getByText('cand_9', { selector: 'span.font-mono' }).closest('tr')).toHaveTextContent('8/30 screened')
