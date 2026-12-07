@@ -424,7 +424,8 @@ def probe(a, ctx):
 # ---- eval-surface seal (#762) ----------------------------------------------------------------
 
 def _surface_path(ctx) -> Path:
-    return Path(ctx.run_dir.private_dir) / integrity.EVAL_SURFACE_MANIFEST
+    # fixed place: run_dir.private_dir moves into the sealed dir under P2, which would look like a removed record
+    return Path(ctx.run_dir.root) / "private" / integrity.EVAL_SURFACE_MANIFEST
 
 
 def record_eval_surface(ctx) -> None:
@@ -446,7 +447,7 @@ def guard_eval_surface(ctx, verb: str) -> None:
     test seal are untouched."""
     path = _surface_path(ctx)
     rep = None if path.exists() else integrity.check_run_eval_surface(
-        ctx.run_dir.private_dir, ctx.run_dir.events_path)
+        Path(ctx.run_dir.root) / "private", ctx.run_dir.events_path)
     if rep is not None:
         ctx.run_dir.log_event("tamper", verb=verb, verdict="tamper", changed=[], reason=rep.reason)
         raise Refused(f"{verb} refused: {rep.reason}", verdict="tamper", changed=[],

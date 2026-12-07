@@ -304,7 +304,7 @@ def seal_eval_surface_at_start(run_dir: RunDir) -> None:
                 project = e["project"]
         if not project or not Path(project).is_dir():
             return
-        man_path = Path(run_dir.private_dir) / integrity.EVAL_SURFACE_MANIFEST
+        man_path = Path(run_dir.root) / "private" / integrity.EVAL_SURFACE_MANIFEST
         if man_path.exists() or integrity._recorded_event_exists(run_dir.events_path):
             return
         # A project with no eval-surface file (other layouts) is not sealed: nothing to protect, and
@@ -5560,7 +5560,7 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     """
     # Every route that burns the test seal (act.py, measure.py, host.py's fallback) comes through
     # here, so the sealed eval surface (#762) is checked here too, before anything is spent.
-    rep = integrity.check_run_eval_surface(run_dir.private_dir, run_dir.events_path)
+    rep = integrity.check_run_eval_surface(Path(run_dir.root) / "private", run_dir.events_path)
     if rep is not None and not rep.ok:
         changed = sorted({*rep.modified, *rep.added, *rep.removed})
         run_dir.log_event("tamper", verb="finalize", verdict="tamper", changed=changed, reason=rep.reason)
