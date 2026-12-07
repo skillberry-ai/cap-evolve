@@ -74,7 +74,7 @@ def enabled(spec: dict | None = None) -> bool:
 def _cluster():
     """cluster.py (trace_calls, _mutates) loaded by path: other skills ship same-named modules."""
     from cap_evolve import harness
-    skills = harness.skills_root()
+    skills = harness.skills_root(HERE)
     spec = importlib.util.spec_from_file_location(
         "pregate_cluster", harness.skills_path("phases", "diagnose", skills) / "scripts" / "cluster.py")
     mod = importlib.util.module_from_spec(spec)

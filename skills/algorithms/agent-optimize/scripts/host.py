@@ -97,12 +97,12 @@ import meter
 
 HERE = Path(__file__).resolve().parent
 SKILL_DIR = HERE.parent
-SKILLS = harness.skills_root()
+SKILLS = harness.skills_root(HERE)
 _INSTALLED_LEGACY_DOC = SKILL_DIR / "references" / "legacy" / "legacy-SKILL.md"
 _CHECKOUT_LEGACY_DOC = SKILL_DIR.parents[2] / "docs/archive/agent-optimize-legacy/legacy-SKILL.md"
 LEGACY_DOC = _INSTALLED_LEGACY_DOC if _INSTALLED_LEGACY_DOC.is_file() else _CHECKOUT_LEGACY_DOC
 RUN_OPTIMIZER = harness.skills_path("optimizers", "run-optimizer", SKILLS) / "scripts" / "run.py"
-REGISTRY = harness._optimizer_registry_path()
+REGISTRY = harness.optimizer_registry_path(HERE)
 
 #: `terminal_reason` values that name a TRANSIENT infra failure (network/DNS/rate-limit),
 #: not a genuine stop. Deliberately narrow — see #430's non-goal: `error_max_turns` and any

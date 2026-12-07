@@ -105,6 +105,36 @@ def test_install_sh_ships_legacy_doc(tmp_path, monkeypatch):
         assert (doc.parent / target).exists(), target
 
 
+def test_flat_tree_found_from_script_without_env(tmp_path, monkeypatch):
+    skills = _flat(tmp_path)
+    (skills / "_registry").mkdir()
+    (skills / "_registry" / "manifest.json").write_text("{}")
+    monkeypatch.delenv("CAPEVOLVE_SKILLS_DIR", raising=False)
+    host = _load("host", skills / "agent-optimize" / "scripts", monkeypatch)
+    assert host.SKILLS == skills
+    assert host.REGISTRY == skills / "optimizers" / "registry.yaml"
+    assert host.RUN_OPTIMIZER.is_file()
+
+
+def test_script_prefers_its_own_tree_over_package_checkout(tmp_path, monkeypatch):
+    from cap_evolve import harness
+    skills = _flat(tmp_path)
+    (skills / "_registry").mkdir()
+    (skills / "_registry" / "manifest.json").write_text("{}")
+    monkeypatch.delenv("CAPEVOLVE_SKILLS_DIR", raising=False)
+    here = skills / "agent-optimize" / "scripts"
+    assert harness.skills_root(here) == skills != REPO / "skills"
+    assert harness.optimizer_registry_path(here) == skills / "optimizers" / "registry.yaml"
+    assert harness._optimizer_registry_path is harness.optimizer_registry_path
+    # An explicit env var still wins.
+    other = tmp_path / "other"
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(other))
+    assert harness.skills_root(here) == other
+    # No marker anywhere: fall back to the package's checkout.
+    monkeypatch.delenv("CAPEVOLVE_SKILLS_DIR")
+    assert harness.skills_root(tmp_path) == REPO / "skills"
+
+
 def test_source_checkout_briefing_paths_exist(tmp_path, monkeypatch):
     monkeypatch.delenv("CAPEVOLVE_SKILLS_DIR", raising=False)
     host = _load("host", AO, monkeypatch)

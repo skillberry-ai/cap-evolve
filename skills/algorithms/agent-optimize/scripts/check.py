@@ -52,7 +52,7 @@ from cap_evolve.skillcheck import (
 )
 
 HERE = Path(__file__).resolve().parent
-SKILLS = harness.skills_root()
+SKILLS = harness.skills_root(HERE)
 SKILL_MD = HERE.parent / "SKILL.md"
 DIAGNOSE = harness.skills_path("phases", "diagnose", SKILLS) / "scripts" / "run.py"
 

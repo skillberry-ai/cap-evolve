@@ -107,7 +107,7 @@ LEGACY="$SRC/../docs/archive/agent-optimize-legacy"
 if [[ "$LINK" -ne 1 && -f "$LEGACY/legacy-SKILL.md" && -d "$DEST/agent-optimize" ]]; then
   # Whole folder: legacy-SKILL.md links to algorithm.md, measured-lessons.md, etc.
   mkdir -p "$DEST/agent-optimize/references/legacy"
-  cp "$LEGACY"/* "$DEST/agent-optimize/references/legacy/" 2>/dev/null || true
+  cp -R "$LEGACY"/. "$DEST/agent-optimize/references/legacy/"
   echo "  + agent-optimize/references/legacy/"
 fi
 
@@ -136,6 +136,10 @@ for comp in "${COMPONENTS[@]}"; do
   done
 done
 [[ -f "$DEST/_registry/manifest.json" ]] || missing+=("_registry/manifest.json")
+if [[ "$LINK" -ne 1 && -f "$LEGACY/legacy-SKILL.md" && -d "$DEST/agent-optimize" ]]; then
+  [[ -f "$DEST/agent-optimize/references/legacy/legacy-SKILL.md" ]] \
+    || missing+=("agent-optimize/references/legacy/legacy-SKILL.md")
+fi
 
 if ((${#missing[@]})); then
   {

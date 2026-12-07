@@ -61,7 +61,7 @@ from cap_evolve import helpers as helpers_mod
 from cap_evolve.specfile import spec_for_run
 
 HERE = Path(__file__).resolve().parent
-SKILLS = harness.skills_root()
+SKILLS = harness.skills_root(HERE)
 PY = sys.executable
 CLAIM_STALE_S = 2 * 3600   # an in-progress evaluation claim older than this is stolen
 DECISION = {"propose": "propose", "probe": "screen", "promote": "promote", "prune": "kill",

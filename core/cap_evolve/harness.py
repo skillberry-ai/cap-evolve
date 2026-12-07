@@ -4528,10 +4528,33 @@ def _skill_dir(component: str, name: str) -> Path:
     return roots[-1] / component / name
 
 
-def skills_root() -> Path:
-    """The skills folder: ``CAPEVOLVE_SKILLS_DIR`` if set, else the source checkout's ``skills/``."""
+def _own_skills_tree(here) -> Path | None:
+    """The skills tree a script lives in: ``here`` is the script's folder. Flat install
+    (``<root>/<skill>/scripts``) has the root at ``here.parents[1]``; a source checkout
+    (``skills/<component>/<skill>/scripts``) at ``here.parents[2]``. Marked by
+    ``_registry/manifest.json``."""
+    here = Path(here).resolve()
+    for i in (1, 2):
+        if len(here.parents) > i:
+            root = here.parents[i]
+            if (root / "_registry" / "manifest.json").is_file():
+                return root
+    return None
+
+
+def skills_root(here=None) -> Path:
+    """The skills folder. An explicit ``CAPEVOLVE_SKILLS_DIR`` wins (the CLI and host set
+    it on purpose so child scripts agree with the run). Otherwise the tree the calling
+    script lives in (pass its folder as ``here``), then the source checkout's ``skills/``
+    next to this package."""
     env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
-    return Path(env) if env else Path(__file__).resolve().parents[2] / "skills"
+    if env:
+        return Path(env)
+    if here is not None:
+        own = _own_skills_tree(here)
+        if own is not None:
+            return own
+    return Path(__file__).resolve().parents[2] / "skills"
 
 
 def skills_path(component: str, name: str, root=None) -> Path:
@@ -4546,15 +4569,25 @@ def skills_path(component: str, name: str, root=None) -> Path:
     return Path(root) / component / name
 
 
-def _optimizer_registry_path() -> Path:
-    """``optimizers/registry.yaml``: ``CAPEVOLVE_SKILLS_DIR`` first, then the source checkout."""
-    env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
+def optimizer_registry_path(here=None) -> Path:
+    """``optimizers/registry.yaml``: ``CAPEVOLVE_SKILLS_DIR`` first, then the tree the
+    calling script lives in (``here``), then the source checkout."""
     src = Path(__file__).resolve().parents[2] / "skills" / "optimizers" / "registry.yaml"
+    roots = []
+    env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
     if env:
-        cand = Path(env) / "optimizers" / "registry.yaml"
+        roots.append(Path(env))
+    own = _own_skills_tree(here) if here is not None else None
+    if own is not None:
+        roots.append(own)
+    for r in roots:
+        cand = r / "optimizers" / "registry.yaml"
         if cand.is_file():
             return cand
     return src
+
+
+_optimizer_registry_path = optimizer_registry_path  # old private name, kept as an alias
 
 
 def _load_capability_abstract(name: str, tag: str) -> tuple:
