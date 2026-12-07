@@ -195,3 +195,21 @@ if __name__ == "__main__":  # self-check without pytest
         if name.startswith("test_") and callable(fn):
             fn()
             print("ok", name)
+
+
+def test_algorithm_comes_from_the_spec_resolved_event_not_capevolve_yaml():
+    """#1044: while the baseline runs only ``spec_resolved`` is logged; the dashboard
+    must read the algorithm from that spec, not the sibling hill-climb capevolve.yaml."""
+    base = Path(tempfile.mkdtemp())
+    (base / "project").mkdir()
+    (base / "project" / "capevolve.yaml").write_text("algorithm_skill: hill-climb\n", encoding="utf-8")
+    spec = base / "project" / "capevolve.agentopt.yaml"
+    spec.write_text("algorithm_skill: agent-optimize\n", encoding="utf-8")
+    rd, dashboard = _make_run([{"t": 1.0, "kind": "spec_resolved", "spec": str(spec)}])
+    # place the run dir under base so the sibling project/ spec is the decoy
+    import shutil
+    from cap_evolve import RunDir
+    run = base / "run"
+    shutil.copytree(rd.root, run)
+    assert dashboard._algorithm_from_spec(run) == "agent-optimize"
+    assert dashboard.reduce_run(RunDir(run))["summary"]["algorithm"] == "agent-optimize"

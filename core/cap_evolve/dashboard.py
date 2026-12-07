@@ -588,7 +588,16 @@ def _algorithm_from_spec(root: Path) -> str | None:
     and is real evidence — read, never guessed. Flat ``key: value`` only, matching the
     zero-dependency reader the rest of the codebase uses.
     """
-    for spec in (_safe_subpath(root.parent, "project", "capevolve.yaml"),
+    resolved = None
+    try:
+        from types import SimpleNamespace
+        from . import specfile
+        resolved = specfile.resolve_spec_path(SimpleNamespace(events_path=root / "events.jsonl"))
+    except Exception:  # noqa: BLE001
+        resolved = None
+    # the spec the run really started with (``spec_resolved``/``run_config`` event) wins
+    for spec in (resolved,
+                 _safe_subpath(root.parent, "project", "capevolve.yaml"),
                  _safe_subpath(root, "capevolve.yaml")):
         if spec is None or not spec.is_file():
             continue
@@ -699,7 +708,16 @@ def _objectives_from_run(run_dir, root: Path) -> list[dict] | None:
 
 def _orchestration_mode(root: Path) -> str | None:
     """``orchestration_mode`` from the sibling project spec (``agent`` / ``deterministic``)."""
-    for spec in (_safe_subpath(root.parent, "project", "capevolve.yaml"),
+    resolved = None
+    try:
+        from types import SimpleNamespace
+        from . import specfile
+        resolved = specfile.resolve_spec_path(SimpleNamespace(events_path=root / "events.jsonl"))
+    except Exception:  # noqa: BLE001
+        resolved = None
+    # the spec the run really started with (``spec_resolved``/``run_config`` event) wins
+    for spec in (resolved,
+                 _safe_subpath(root.parent, "project", "capevolve.yaml"),
                  _safe_subpath(root, "capevolve.yaml")):
         if spec is None or not spec.is_file():
             continue
