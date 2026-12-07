@@ -82,3 +82,44 @@ def test_every_host_briefing_section_reference_exists_in_the_doc_it_points_at():
         for r in refs:
             assert r in doc, f"briefing points at section {r!r} missing from the doc it names"
         assert host.optimizer_config.new_engine(spec) == (doc is new_doc)
+
+
+def test_stock_default_promote_uses_the_rule_skill_md_says(tmp_path, capsys, monkeypatch):
+    """#764: the stock spec (no ablation keys) promotes through reward_gated, and SKILL.md says exactly that
+    and does not claim the posterior rule or a blanket 'sequentially valid' guarantee."""
+    from cap_evolve import optimizer_config
+    from test_digest_and_act_verbs import _covered, _gate
+    r = optimizer_config.resolve({})
+    assert r["cost_gating"] is True and r["active_eval"] is False
+    rd, project, _, val = _run(tmp_path)
+    _covered(rd, val)
+    sh = Sh(**{"gate_check.py": _gate("accept"), "commit.py": (0, "{}", "")})
+    rc, out = _act(monkeypatch, capsys, ["promote", "cand_1", *_args(rd, project)], sh)
+    assert rc == 0 and out["result"]["gate_mode"] == "reward_gated"
+    doc = (REPO / "skills/algorithms/agent-optimize/SKILL.md").read_text(encoding="utf-8")
+    assert "The loop REQUIRES the new engine" not in doc
+    assert "`reward_gated`" in doc and "ONE fixed candidate/champion pair" in doc
+    # no reference page may still make the blanket claim the SKILL.md no longer makes
+    for ref in (REPO / "skills/algorithms/agent-optimize/references").glob("*.md"):
+        assert "sequentially valid" not in ref.read_text(encoding="utf-8"), ref.name
+    # cost_gating off is the posterior rule, never described as the plain paired gate; rule P is not folded in
+    flat = " ".join(doc.split())
+    assert "or when `promotion_rule: P` is set" not in flat
+    assert "`promotion_rule: P`, `promote` uses the screen-and-confirm rule" in flat
+    cost = " ".join((REPO / "skills/algorithms/agent-optimize/references/objectives-cost.md")
+                    .read_text(encoding="utf-8").split())
+    assert "Off: the plain paired gate" not in cost and "Off: the posterior rule" in cost
+    assert "Bonferroni over its looks" not in doc
+
+
+def test_docs_do_not_claim_cost_gating_off_is_the_plain_paired_gate_or_that_the_stock_run_uses_this_loop():
+    base = REPO / "skills/algorithms/agent-optimize"
+    for rel in ("scripts/act.py", "references/ablation.md"):
+        flat = " ".join((base / rel).read_text(encoding="utf-8").split())
+        assert "cost_gating off => paired gate" not in flat, rel
+        assert "paired gate instead of reward_gated" not in flat, rel
+        assert "posterior rule" in flat, rel
+    flat = " ".join((base / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "used only when `dag_parallel` AND `active_eval` are both on" in flat
+    assert "What the stock defaults really do" not in flat
+    assert "legacy loop instead" in flat
