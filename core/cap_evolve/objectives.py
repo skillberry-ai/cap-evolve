@@ -214,11 +214,14 @@ def paired_reward(P, C, noise_floor: float | None = None, max_reward: float = 1.
         se_sup = floor
         one_trial = all(len(p[i]) == 1 and len(c.get(i, [])) <= 1 for i in tasks)
         if tasks and within == 0.0 and (one_trial or se != se or se == 0.0):
-            # NO trial noise is observable (one trial per task: always; else only an exactly constant lift). A constant or almost
-            # constant lift then looks far too precise, so for the CLAIM "this candidate is better" assume the worst
-            # case: one trial of a reward in [0, scale] has SD at most scale / 2, so the mean over n tasks has
-            # SE at most scale / (2 sqrt(n)). The "no worse than the parent" test keeps the small floor, so
-            # identical results (dR = 0) still pass it.
+            # NO trial noise is observable: with one trial per task (always),
+            # or with more trials only when the lift is exactly constant.
+            # A constant or almost constant lift then looks far too precise,
+            # so for the CLAIM "this candidate is better" assume the worst
+            # case: one trial of a reward in [0, scale] has SD at most
+            # scale / 2, so the mean over n tasks has SE at most
+            # scale / (2 sqrt(n)). The "no worse than the parent" test keeps
+            # the small floor, so identical results (dR = 0) still pass it.
             se_sup = max(floor, scale / (2.0 * math.sqrt(len(tasks))))
     else:
         floor = se_sup = noise_floor

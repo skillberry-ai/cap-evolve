@@ -17,7 +17,7 @@ All notable changes to cap-evolve are documented here. The format follows
 ### Changed
 - `reward_gated` (#780): cost gates an accept only when the spec declares a cost objective; with none, a
   reward-superior candidate is accepted on reward alone. The accept bar is a one-sided split of 5% over 8
-  re-evaluations (z about 2.50, was 2.73 two-sided). With no cost objective declared, the cost-win accept path is off (cost no longer gates accepts), and the reward accept bar is lower (z 2.24 before; now the current `z_accept`, about 2.50). `gate_check.py --mode reward_gated` now reads `objectives`
+  re-evaluations (z about 2.50, was 2.73 two-sided). With no cost objective declared, the cost-win accept path is off (cost no longer gates accepts), and the reward accept bar is lower (was z 2.73; now the current `z_accept`, about 2.50). `gate_check.py --mode reward_gated` now reads `objectives`
   from the spec when `--objectives` is not given.
 - **Behaviour change for hill-climb runs whose split has distinct `train` and `val` ids:** the proposer now
   learns from TRAIN and the gate still decides on VAL. Before, plain hill-climb (no `hc2` / P2 / `split_mode:
