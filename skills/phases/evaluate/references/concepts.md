@@ -46,8 +46,8 @@ why a stochastic agent scored at `n_trials=1` produces a falsely confident
 
 Both terms above are sample statistics, and they degrade quietly:
 
-- **Below 2 tasks** the between-task variance is defined as 0 (`stats.py:47-50`) and
-  `stats.stderr` returns 0 (`stats.py:28-30`). A 1-task val therefore reports
+- **Below 2 tasks** `stats.stderr` returns 0 (see `stats.stderr`), and `stats.combined_stderr`
+  has no spread to fall back on. A 1-task val therefore reports
   `stderr = 0`, giving a significance bar of 0; the gate logs a warning and falls
   back to strict, accepting any Δ>0 (`gate.py:40-60, 186-196`).
 - **Below roughly 5 tasks** the `k·SE` bar is dominated by sample size rather than by

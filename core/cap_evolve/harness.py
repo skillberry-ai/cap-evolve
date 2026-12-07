@@ -2514,9 +2514,9 @@ def _pareto_metrics_kwargs(current_val: SplitResult, cand_val: SplitResult) -> d
 
     Hill-climb's per-iteration data (#684 item 8) has exactly one secondary objective
     on offer: per-task ``cost_usd`` (written by ``evaluate_candidate`` into each
-    ``Score.raw``). Mean + between-task SE over the tasks BOTH sides validly measured —
-    same estimator ``aggregate_scores``/``stats.combined_stderr`` use for reward, applied
-    to cost instead. Any other declared objective name (e.g. ``latency``) is left for
+    ``Score.raw``). Mean + SE over the tasks BOTH sides validly measured — same
+    ``stats.combined_stderr`` that ``aggregate_scores`` uses for reward (trial noise on a
+    fixed task set, falling back to the spread of task means), applied to cost instead. Any other declared objective name (e.g. ``latency``) is left for
     ``gate._resolve_pareto_objectives`` to refuse on its own (missing from these dicts),
     rather than fabricated here.
 

@@ -84,3 +84,9 @@ def test_mixed_trial_counts_ratio_stays_near_one():
     for n_single in (2, 5, 10, 15):
         ratio = _sim_mixed(n_single)
         assert 0.75 <= ratio <= 1.3, (n_single, ratio)
+
+
+def test_multi_trial_tasks_agree_and_single_trial_tasks_exist_keeps_floor():
+    means = [1.0] * 10 + [0.0] * 10
+    got = stats.combined_stderr(means, [0.0] * 20, [3] * 15 + [1] * 5)
+    assert got == stats.stderr(means) > 0
