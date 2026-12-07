@@ -1033,7 +1033,8 @@ def _cmd_run(argv):
 
     # Resume: explicit budget flags EXTEND the reopened run (e.g. bump max_iterations to
     # keep climbing past the original cap). Without an override the frozen budget stands.
-    if args.resume:
+    # A finalized run only regenerates its report, so its recorded budget must stay as it ran.
+    if args.resume and not finalized_resume:
         overrides = {k: getattr(args, k) for k in
                      ("max_iterations", "max_metric_calls", "max_usd", "max_optimizer_usd", "stall",
                       "stop_at_reward")

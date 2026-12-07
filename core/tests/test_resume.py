@@ -286,6 +286,32 @@ def test_cli_plain_resume_on_finalized_run_only_regenerates_the_report(tmp_path,
     assert after["state"]["best_id"] == before["state"]["best_id"]
 
 
+def test_cli_resume_on_finalized_run_with_tighter_budget_leaves_state_unchanged(tmp_path, capsys):
+    from cap_evolve import cli
+    project, spec, run_dir = _finalized_cli_run(tmp_path, capsys, ts="fin3")
+    before = _snapshot(run_dir)
+    rc = cli.main(["run", "--spec", str(spec), "--project", str(project), "--dashboard", "off",
+                   "--run-ts", "fin3", "--resume", "--max-iterations", "1", "--max-usd", "0.01"])
+    assert rc == 0, capsys.readouterr()
+    assert _snapshot(run_dir)["state"] == before["state"]
+
+
+@pytest.mark.parametrize("old,flag,new,grows", [
+    ({"max_iterations": 2}, "max_iterations", 10, True),    # higher
+    ({"max_iterations": 2}, "max_iterations", 0, True),     # 0 = no limit over a set limit
+    ({"max_iterations": 2}, "max_iterations", 2, False),    # equal
+    ({"max_iterations": 2}, "max_iterations", 1, False),    # lower
+    ({"max_usd": 0.0}, "max_usd", 5.0, False),              # old 0 never grows
+    ({"stall": 2}, "stall", 0, True),                       # 0 over a set stall
+    ({"stop_at_reward": 0.5}, "stop_at_reward", 0.9, True),
+])
+def test_budget_growth_rules(old, flag, new, grows):
+    from types import SimpleNamespace
+    from cap_evolve import Budget, cli
+    got = cli._budget_growth(Budget(**old), SimpleNamespace(**{flag: new}))
+    assert bool(got) is grows
+
+
 def _report_module():
     import importlib.util
     scripts = REPO / "skills" / "phases" / "report" / "scripts"
