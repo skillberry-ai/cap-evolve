@@ -1696,3 +1696,71 @@ def test_the_same_task_reported_twice_at_one_instant_counts_once(tmp_path):
 
     assert out.get("background_mass_kills") == [], (
         f"one task's two events at one instant were double-counted as two tasks: {out}")
+
+
+def test_run_agent_driver_passes_the_runs_own_spec_to_host(tmp_path, monkeypatch):
+    """#1045: `run --spec other.yaml --agent-driver X` must hand host.py that same spec, not
+    let it fall back to project/capevolve.yaml (a hill-climb spec with no max_iterations)."""
+    import shutil
+    from cap_evolve import cli
+
+    example = REPO / "benchmarks" / "toy" / "examples" / "calc"
+    proj = tmp_path / ".capevolve" / "project"
+    (proj / "adapters").mkdir(parents=True)
+    shutil.copy(example / "adapter.py", proj / "adapters" / "adapter.py")
+    shutil.copytree(example / "capability", tmp_path / "seed_capability")
+    base = (REPO / "benchmarks" / "_scaffold" / "project" / "capevolve.yaml").read_text(encoding="utf-8")
+    (proj / "capevolve.yaml").write_text(base, encoding="utf-8")
+    other = proj / "capevolve.agentopt.yaml"
+    other.write_text(
+        base.replace("algorithm_skill: hill-climb", "algorithm_skill: agent-optimize")
+            .replace("orchestration_mode: deterministic", "orchestration_mode: agent")
+        + "\nmax_iterations: 3\n", encoding="utf-8")
+    monkeypatch.setenv("CAPEVOLVE_CORE", str(REPO / "core"))
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    monkeypatch.setenv("CAPEVOLVE_TOY_DATA", str(example))
+    monkeypatch.setenv("CAPEVOLVE_MOCK_SCRIPT", str(example / "mock_script.json"))
+
+    seen: list[list[str]] = []
+    real_run = subprocess.run
+
+    def fake_run(cmd, *a, **kw):
+        if isinstance(cmd, list) and any(str(c).endswith("host.py") for c in cmd):
+            seen.append([str(c) for c in cmd])
+            return subprocess.CompletedProcess(cmd, 0)
+        return real_run(cmd, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["cap-evolve", "run", "--project", str(proj),
+                                      "--spec", str(other), "--run-ts", "t",
+                                      "--dashboard", "off", "--agent-driver", "claude-code"])
+    try:
+        cli.main()
+    except SystemExit:
+        pass
+    assert seen, "host.py was never launched"
+    cmd = seen[0]
+    assert "--spec" in cmd and cmd[cmd.index("--spec") + 1] == str(other), cmd
+
+
+def test_commit_reads_memory_skill_from_the_runs_own_spec(tmp_path):
+    """#1045: commit.py must read memory_skill from the spec the run was started with."""
+    import importlib.util
+    from cap_evolve import Budget, RunDir
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "capevolve.yaml").write_text("memory_skill: md-files\n", encoding="utf-8")
+    other = project / "other.yaml"
+    other.write_text("memory_skill: from-other-spec\n", encoding="utf-8")
+    run_dir = RunDir.create(tmp_path, ts="t", budget=Budget(max_iterations=3))
+    run_dir.log_event("run_config", spec=str(other))
+
+    s = importlib.util.spec_from_file_location("_ao_commit_1045", SKILL / "scripts" / "commit.py")
+    mod = importlib.util.module_from_spec(s)
+    sys.path.insert(0, str(SKILL / "scripts"))
+    try:
+        s.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(SKILL / "scripts"))
+    assert mod._memory_skill_from_spec(run_dir) == "from-other-spec"
