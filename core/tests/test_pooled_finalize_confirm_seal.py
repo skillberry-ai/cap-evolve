@@ -64,7 +64,37 @@ def test_pooled_finalize_leaves_no_confirm_task_outside_seal(tmp_path):
                 text = p.read_text(encoding="utf-8", errors="ignore")
                 for tid in confirm:
                     assert tid not in text, f"confirm task {tid} leaked into {p}"
-    assert "internal_estimate" not in final or "per_task" not in json.dumps(final["internal_estimate"])
+    assert final["internal_estimate"] == {"status": "not computed"}
+
+
+ESTIMATE = {"n": 3, "champion": 0.6667, "seed": 0.3333, "delta": 0.3333}
+
+
+def test_pooled_finalize_copies_the_internal_estimate_into_final(tmp_path):
+    harness, adapter, seed, run_dir = _setup(tmp_path, pooled=True)
+    (run_dir.root / "internal_estimate.json").write_text(json.dumps(ESTIMATE), encoding="utf-8")
+    payload = harness.finalize(adapter, run_dir=run_dir, best_dir=seed, baseline_dir=seed)
+    final = json.loads((run_dir.root / "final.json").read_text(encoding="utf-8"))
+    assert final["internal_estimate"] == ESTIMATE
+    assert payload["internal_estimate"] == ESTIMATE
+
+
+def test_pooled_finalize_with_a_baseline_writes_a_skipped_seed_entry(tmp_path):
+    harness, adapter, seed, run_dir = _setup(tmp_path, pooled=True)
+    payload = harness.finalize(adapter, run_dir=run_dir, best_dir=seed, baseline_dir=seed)
+    assert "skipped" in payload["seed"]["train"]["status"]
+    assert "skipped" in payload["seed"]["val"]["status"]
+    assert payload["seed"]["test"] == payload["test_baseline"]
+
+
+def test_pooled_finalize_flags_a_corrupt_internal_estimate(tmp_path):
+    harness, adapter, seed, run_dir = _setup(tmp_path, pooled=True)
+    (run_dir.root / "internal_estimate.json").write_text("{not json", encoding="utf-8")
+    payload = harness.finalize(adapter, run_dir=run_dir, best_dir=seed, baseline_dir=seed)
+    assert payload["internal_estimate"]["status"].startswith("unreadable")
+    kinds = [json.loads(line)["kind"] for line in
+             (run_dir.root / "events.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert "internal_estimate_unreadable" in kinds
 
 
 def test_legacy_finalize_still_scores_train_and_val(tmp_path):

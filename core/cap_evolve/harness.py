@@ -5964,8 +5964,11 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
         if est.exists():       # aggregate numbers only (no per-task C ids or scores)
             try:
                 payload["internal_estimate"] = json.loads(est.read_text(encoding="utf-8"))
-            except ValueError:
-                pass
+            except ValueError as e:     # corrupt file: say so, never hide it
+                run_dir.log_event("internal_estimate_unreadable", path=str(est), error=str(e))
+                payload["internal_estimate"] = {"status": "unreadable: internal_estimate.json is corrupt"}
+        else:
+            payload["internal_estimate"] = {"status": "not computed"}
     else:
         best_tv = _finalize_train_val(adapter, run_dir, run_dir.best_id, run_dir.best_id,
                                       n_trials=n_trials, ks=ks)
