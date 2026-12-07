@@ -1425,41 +1425,80 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
             source = source or "bundled price table (approximate)"
 
     # Bounds on optimizer spend. Cumulative caps (max_optimizer_usd, max_usd) only trip
-    # when the CLI reports its cost (registry json_flag); they are also checked between
-    # iterations, so a run can end one iteration above them. optimizer_usd_per_iter is
-    # enforced by the CLI itself, only for rows with a usd_budget_flag.
-    metered = bool(opt_row.get("json_flag"))
+    # when the CLI really reports USD (registry reports_usd; a json_flag alone is not
+    # enough: codex --json gives tokens, no USD). They are checked between iterations, so
+    # a run can end above them by up to one iteration's optimizer cost.
+    # optimizer_usd_per_iter caps ONE optimizer call (rows with a usd_budget_flag only):
+    # an iteration can make several (hc2: hc2_k x (1 + hc2_retries), plus feedback
+    # summaries), so it is not a ceiling on its own.
+    metered = str(opt_row.get("reports_usd", "")).lower() == "true"
     max_usd_cap = float(spec.get("max_usd", 0) or 0)
+    has_flag = bool(opt_row.get("usd_budget_flag"))
+    per_call = float(spec.get("optimizer_usd_per_iter", 0) or 0) if has_flag else 0.0
+    hc2_on = str(spec.get("hc2", "")).lower() in ("true", "1", "yes")
+    calls_per_iter = None
+    if per_call > 0:
+        calls_per_iter = 1
+        if hc2_on:
+            calls_per_iter = int(spec.get("hc2_k", spec.get("p2_k", 4))) * (1 + int(spec.get("hc2_retries", 1)))
+        from .feedback_digest import enabled as _sum_on
+        try:
+            if _sum_on():
+                calls_per_iter = None   # summary calls add an unknown number of capped calls
+        except Exception:  # noqa: BLE001
+            calls_per_iter = None
+    iter_cost = per_call * calls_per_iter if (per_call > 0 and calls_per_iter) else None
     bounds: dict[str, float] = {}
     if metered:
         for k in ("max_optimizer_usd", "max_usd"):
             v = float(spec.get(k, 0) or 0)
             if v > 0:
-                bounds[k] = v
-    if opt_row.get("usd_budget_flag"):
-        per_iter = float(spec.get("optimizer_usd_per_iter", 0) or 0)
-        if per_iter > 0:
-            bounds["max_iterations x optimizer_usd_per_iter"] = iters * per_iter
-    cap_name = min(bounds, key=bounds.get) if bounds else None
-    opt_bound = bounds[cap_name] if cap_name else 0.0
+                # the run can end above a cumulative cap by up to one iteration's cost
+                if iter_cost is None:
+                    bounds[k] = None  # type: ignore[assignment]
+                else:
+                    bounds[k] = v + iter_cost
+    if not metered and iter_cost is not None:
+        bounds["max_iterations x calls per iteration x optimizer_usd_per_iter"] = iters * iter_cost
+    known = {k: v for k, v in bounds.items() if v is not None}
+    cap_name = (min(known, key=known.get) if known else
+                (next(iter(bounds)) if bounds else None))
+    opt_bound = known.get(cap_name, 0.0) if cap_name else 0.0
+    per_call_txt = ""
+    if per_call > 0:
+        per_call_txt = (f" Each optimizer call is capped at ${per_call:g} (optimizer_usd_per_iter), "
+                        "but an iteration can make several calls (hc2 makes hc2_k x (1 + hc2_retries), "
+                        "and feedback summaries add more), so that cap alone does not bound the total.")
     if opt_unknown:
         if cap_name in ("max_optimizer_usd", "max_usd"):
+            over = (f"above it by up to {iter_cost:g} USD (one iteration's optimizer cost)"
+                    if iter_cost is not None else "above it by up to one iteration's optimizer cost")
             bound_txt = (f"The run stops after the iteration that crosses {cap_name} = "
-                         f"${opt_bound:g}, so it can end slightly above it.")
+                         f"${float(spec[cap_name]):g}, so it can end {over}."
+                         + ("" if iter_cost is not None else per_call_txt))
+            if iter_cost is None:
+                bound_txt += " That overshoot is not known up front, so no dollar ceiling is shown."
         elif cap_name:
-            bound_txt = (f"Each iteration is capped by the CLI, so the ceiling is "
-                         f"about {iters} x ${float(spec['optimizer_usd_per_iter']):g} = ${opt_bound:g}.")
+            bound_txt = (f"Each call is capped by the CLI, so the ceiling is {iters} x {calls_per_iter} "
+                         f"call(s) x ${per_call:g} = ${opt_bound:g}.")
         elif not metered:
+            turns = " Set optimizer_max_turns to limit each iteration's work." \
+                if not spec.get("optimizer_max_turns") else \
+                (f" optimizer_max_turns = {spec['optimizer_max_turns']} limits each iteration's work "
+                 "but is not a dollar bound.")
             bound_txt = (f"max_optimizer_usd / max_usd are NOT enforced for {opt_name or 'this optimizer'}: "
-                         "this CLI does not report cost, so spend is UNBOUNDED — bound it with "
-                         "optimizer_max_turns instead.")
+                         "this CLI does not report cost in USD, so spend is UNBOUNDED." + turns)
+            if per_call <= 0 and spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0"):
+                bound_txt += f" This optimizer ignores optimizer_usd_per_iter."
         else:
-            bound_txt = ("Neither max_optimizer_usd, max_usd nor optimizer_usd_per_iter is set, "
-                         "so it is UNBOUNDED — set a cap.")
+            bound_txt = ("No dollar bound can be given up front, so it is UNBOUNDED as far as this "
+                         "estimate can tell." + (per_call_txt or " Set max_optimizer_usd, max_usd or optimizer_usd_per_iter."))
+        if (metered and not has_flag and spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0")):
+            bound_txt += " This optimizer ignores optimizer_usd_per_iter."
         out["optimizer_cost"] = {
             "status": "unknown",
             "bound_usd": opt_bound or None,
-            "bounded_by": cap_name,
+            "bounded_by": cap_name if opt_bound else None,
             "cost_reported_by_cli": metered,
             "note": (f"{opt_name} is an agentic optimizer (many turns/subagents per "
                      "iteration); its cost cannot be priced from tokens up front. "
@@ -1479,14 +1518,13 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         _high = None
         if opt_bound:
             _high = (runner_usd or 0.0) * 2.0 + opt_bound
-            if max_usd_cap > 0 and metered:
-                _high = min(_high, max_usd_cap)
             _high = round(_high, 2)
         out["cost_usd"] = {
             "source": source,
             "runner_usd": round(runner_usd, 4) if runner_usd is not None else None,
             "optimizer_usd": None,
-            "optimizer_status": (f"unknown, bounded by {cap_name}" if cap_name
+            "optimizer_status": (f"unknown, bounded by {cap_name}" if opt_bound
+                                 else f"unknown, {cap_name} stops it but the overshoot is not bounded" if cap_name
                                  else "unknown, UNBOUNDED (no enforced cap)"),
             "expected": None,
             "low": round(runner_usd * 0.5, 2) if runner_usd is not None else None,

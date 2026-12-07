@@ -342,11 +342,13 @@ def test_estimate_agentic_optimizer_is_unknown_not_tiny(tmp_path):
             "optimizer_skill": "claude-code", "max_optimizer_usd": 50}
     out = cli._estimate_core(spec, tmp_path)
     assert out["optimizer_cost"]["status"] == "unknown"
-    assert out["optimizer_cost"]["bound_usd"] == 50.0
+    # the overshoot past the cap (one iteration) is unknown, so no confident ceiling
+    assert out["optimizer_cost"]["bound_usd"] is None
     assert out["cost_usd"]["optimizer_usd"] is None
-    assert out["cost_usd"]["high"] == 50.0
+    assert out["cost_usd"]["high"] is None
     assert out["cost_usd"]["expected"] is None
-    assert out["cost_usd"]["optimizer_status"] == "unknown, bounded by max_optimizer_usd"
+    assert "max_optimizer_usd" in out["cost_usd"]["optimizer_status"]
+    assert "above it by up to one iteration" in out["optimizer_cost"]["note"]
 
 
 def test_estimate_agentic_optimizer_unbounded_says_so(tmp_path):
@@ -362,14 +364,9 @@ def test_estimate_agentic_optimizer_bounded_by_max_usd_alone(tmp_path):
     spec = {"max_iterations": 4, "optimizer_model": "claude-opus-4-8",
             "optimizer_skill": "claude-code", "max_usd": 40}
     out = cli._estimate_core(spec, tmp_path)
-    assert out["optimizer_cost"]["bound_usd"] == 40.0
-    assert out["optimizer_cost"]["bounded_by"] == "max_usd"
     assert "max_usd" in out["optimizer_cost"]["note"]
-    assert "UNBOUNDED" not in out["optimizer_cost"]["note"]
-    assert out["cost_usd"]["high"] is not None
-    assert out["cost_usd"]["optimizer_status"] == "unknown, bounded by max_usd"
-    both = cli._estimate_core({**spec, "max_optimizer_usd": 60}, tmp_path)
-    assert both["cost_usd"]["optimizer_status"] == "unknown, bounded by max_usd"
+    assert "above it by up to one iteration" in out["optimizer_cost"]["note"]
+    assert "max_usd" in out["cost_usd"]["optimizer_status"]
 
 
 def test_estimate_unmetered_optimizer_does_not_claim_a_bound(tmp_path):
@@ -386,25 +383,57 @@ def test_estimate_unmetered_optimizer_does_not_claim_a_bound(tmp_path):
     assert out["cost_usd"]["optimizer_status"].startswith("unknown, UNBOUNDED")
 
 
-def test_estimate_usd_per_iter_bounds_claude_code(tmp_path):
+def test_estimate_per_iter_cap_is_per_call_not_a_ceiling(tmp_path, monkeypatch):
+    monkeypatch.delenv("CAPEVOLVE_FEEDBACK_SUMMARY", raising=False)
     spec = {"max_iterations": 4, "optimizer_model": "claude-opus-4-8",
-            "optimizer_skill": "claude-code", "optimizer_usd_per_iter": 2}
+            "optimizer_skill": "claude-code", "optimizer_usd_per_iter": 2, "hc2": True}
     out = cli._estimate_core(spec, tmp_path)
-    assert out["optimizer_cost"]["bound_usd"] == 8.0
-    assert "UNBOUNDED" not in out["optimizer_cost"]["note"]
-    assert out["cost_usd"]["high"] == 8.0
-    # a smaller cumulative cap wins; a larger one does not
-    small = cli._estimate_core({**spec, "max_optimizer_usd": 5}, tmp_path)
-    assert small["optimizer_cost"]["bound_usd"] == 5.0
-    assert "stops after the iteration" in small["optimizer_cost"]["note"]
-    big = cli._estimate_core({**spec, "max_optimizer_usd": 50}, tmp_path)
-    assert big["optimizer_cost"]["bound_usd"] == 8.0
+    note = out["optimizer_cost"]["note"]
+    assert out["optimizer_cost"]["bound_usd"] is None
+    assert out["cost_usd"]["high"] is None
+    assert "$8" not in note and "ceiling" not in note
+    assert "capped at $2" in note and "does not bound the total" in note
+
+
+def test_estimate_per_iter_with_summaries_off_gives_real_bound(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAPEVOLVE_FEEDBACK_SUMMARY", "off")
+    spec = {"max_iterations": 4, "optimizer_skill": "claude-code", "optimizer_usd_per_iter": 2,
+            "max_optimizer_usd": 5}
+    out = cli._estimate_core(spec, tmp_path)
+    # one call per iteration: cap 5 can be passed by one call of $2
+    assert out["optimizer_cost"]["bound_usd"] == 7.0
+    hc2 = cli._estimate_core({**spec, "hc2": True}, tmp_path)   # 4 x 2 calls x $2 = $16 per round
+    assert hc2["optimizer_cost"]["bound_usd"] == 5.0 + 16.0
+
+
+def test_estimate_per_iter_plus_cap_high_not_below_cap(tmp_path, monkeypatch):
+    monkeypatch.delenv("CAPEVOLVE_FEEDBACK_SUMMARY", raising=False)
+    spec = {"max_iterations": 4, "optimizer_skill": "claude-code",
+            "optimizer_usd_per_iter": 2, "max_usd": 5}
+    high = cli._estimate_core(spec, tmp_path)["cost_usd"]["high"]
+    assert high is None or high > 5
+
+
+def test_estimate_codex_json_flag_does_not_mean_usd(tmp_path):
+    spec = {"max_iterations": 4, "optimizer_skill": "codex", "max_optimizer_usd": 50}
+    out = cli._estimate_core(spec, tmp_path)
+    oc = out["optimizer_cost"]
+    assert oc["cost_reported_by_cli"] is False
+    assert oc["bound_usd"] is None and out["cost_usd"]["high"] is None
+    assert "NOT enforced" in oc["note"]
+
+
+def test_estimate_unmetered_note_respects_optimizer_max_turns(tmp_path):
+    spec = {"max_iterations": 4, "optimizer_skill": "ibm-bob", "optimizer_max_turns": 10}
+    note = cli._estimate_core(spec, tmp_path)["optimizer_cost"]["note"]
+    assert "Set optimizer_max_turns" not in note and "optimizer_max_turns = 10" in note
 
 
 def test_estimate_usd_per_iter_ignored_without_usd_budget_flag(tmp_path):
     spec = {"max_iterations": 4, "optimizer_skill": "ibm-bob", "optimizer_usd_per_iter": 2}
     out = cli._estimate_core(spec, tmp_path)
     assert out["optimizer_cost"]["bound_usd"] is None
+    assert "ignores optimizer_usd_per_iter" in out["optimizer_cost"]["note"]
 
 
 def test_estimate_unknown_runner_cost_gives_null_low(tmp_path):
