@@ -318,6 +318,22 @@ def _save_launch_args(run_dir: Path, argv: list[str]) -> None:
 GATE_CONCURRENCY = 8
 
 
+def _keep_lessons_files(workdir: Path, run_dir: Path) -> None:
+    """Keep the agent's lessons files in the run folder, because the next run in the same
+    shared working folder overwrites them. A file the run folder already has is the run's own
+    whole-run copy (``record_iteration`` folds each candidate's lessons into it), so it is
+    never overwritten; only a missing one is filled from the shared folder."""
+    import shutil
+
+    for name in ("INSIGHTS.md", "META_INSIGHTS.md", "FRAMEWORK_IMPROVEMENTS.md"):
+        src = Path(workdir) / name
+        try:
+            if src.is_file() and not (Path(run_dir) / name).exists():
+                shutil.copyfile(src, Path(run_dir) / name)
+        except OSError:
+            pass
+
+
 def _spec(project: Path, spec_path: Path | None) -> dict:
     from cap_evolve.specfile import read_spec_file
 
@@ -1405,6 +1421,7 @@ def main(argv=None) -> int:
         break
 
     seal = _seal(run_dir, project, spec, timeout=args.timeout)
+    _keep_lessons_files(workdir, run_dir)
 
     # AFTER the seal on purpose. The abandoned round's evals were still running when the agent
     # exited — on run 32814848187 its table landed 14 minutes later, during measure.py — so a
