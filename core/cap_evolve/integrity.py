@@ -334,6 +334,35 @@ def record_eval_surface(manifest_path: Path, project: Path) -> tuple[dict, bool]
     return man, True
 
 
+class EvalSurfaceTampered(RuntimeError):
+    """The run's eval surface changed (or its record was removed) since it was sealed."""
+
+
+def _recorded_event_exists(events_path: Path) -> bool:
+    try:
+        text = Path(events_path).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return '"eval_surface_recorded"' in text
+
+
+def check_run_eval_surface(private_dir: Path, events_path: Path, project: Path | None = None) -> TamperReport | None:
+    """Check a run's sealed eval surface. ``None`` = nothing was ever sealed (no manifest and no
+    ``eval_surface_recorded`` event), so there is nothing to compare. A manifest that is gone while the
+    event exists is tamper (deleting the manifest must not switch the seal off)."""
+    path = Path(private_dir) / EVAL_SURFACE_MANIFEST
+    if not path.exists():
+        if _recorded_event_exists(events_path):
+            return TamperReport(False, reason=("TAMPERED: the run's eval-surface record "
+                                               f"({EVAL_SURFACE_MANIFEST}) was removed after it was sealed"))
+        return None
+    try:
+        man = read_manifest(path)
+    except (OSError, ValueError):
+        man = {}
+    return verify_eval_surface(man if isinstance(man, dict) else {}, project)
+
+
 def verify_eval_surface(manifest: dict, project: Path | None = None) -> TamperReport:
     """Re-hash the eval surface named by ``manifest`` and diff.
 

@@ -5527,6 +5527,13 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     CODE guarantee for every one of those callers at once — general, not benchmark- or
     algorithm-specific — instead of prompted behaviour that a run can skip.
     """
+    # Every route that burns the test seal (act.py, measure.py, host.py's fallback) comes through
+    # here, so the sealed eval surface (#762) is checked here too, before anything is spent.
+    rep = integrity.check_run_eval_surface(run_dir.private_dir, run_dir.events_path)
+    if rep is not None and not rep.ok:
+        changed = sorted({*rep.modified, *rep.added, *rep.removed})
+        run_dir.log_event("tamper", verb="finalize", verdict="tamper", changed=changed, reason=rep.reason)
+        raise integrity.EvalSurfaceTampered(f"finalize refused: {rep.reason}")
     run_dir.begin_test_attempt()
     # A seed test score carried over by reuse_baseline (same seed bytes, same frozen split) stands
     # in for re-scoring the seed on test — the test rollouts of the seed are the costliest eval.

@@ -433,6 +433,8 @@ def record_eval_surface(ctx) -> None:
     reference promote and finalize compare against."""
     if not ctx.project or not Path(ctx.project).is_dir() or _surface_path(ctx).exists():
         return
+    if integrity._recorded_event_exists(ctx.run_dir.events_path):
+        return  # sealed before, record gone: never re-seal from possibly edited files (guard refuses)
     _, created = integrity.record_eval_surface(_surface_path(ctx), ctx.project)
     if created:
         ctx.run_dir.log_event("eval_surface_recorded", project=str(Path(ctx.project).resolve()))
@@ -443,6 +445,12 @@ def guard_eval_surface(ctx, verb: str) -> None:
     first act call: log a ``tamper`` event naming the changed files and raise. ``best_id`` and the
     test seal are untouched."""
     path = _surface_path(ctx)
+    rep = None if path.exists() else integrity.check_run_eval_surface(
+        ctx.run_dir.private_dir, ctx.run_dir.events_path)
+    if rep is not None:
+        ctx.run_dir.log_event("tamper", verb=verb, verdict="tamper", changed=[], reason=rep.reason)
+        raise Refused(f"{verb} refused: {rep.reason}", verdict="tamper", changed=[],
+                      next="start a new run: the eval-surface record cannot be recreated")
     if not path.exists():
         record_eval_surface(ctx)
         if not path.exists():
