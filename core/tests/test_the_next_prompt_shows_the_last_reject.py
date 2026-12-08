@@ -90,6 +90,9 @@ def test_a_pooled_runs_confirm_tasks_never_reach_the_prompt():
 def test_hill_climb_puts_the_last_reject_in_the_next_prompt(tmp_path, monkeypatch):
     from cap_evolve.skillcheck import SyntheticAdapter, seed_capability_dir
 
+    # Val feedback: the block with per-task feedback. (Train feedback, upstream's default when the
+    # splits differ, gets the verdict only: test_the_last_reject_block_under_train_feedback.py.)
+    monkeypatch.setenv("CAPEVOLVE_HC_FEEDBACK_SPLIT", "val")
     adapter = SyntheticAdapter(n=6)
     seed = seed_capability_dir(tmp_path, level=3)
     run_dir = RunDir.create(tmp_path / ".capevolve", ts="ci", budget=Budget(max_iterations=2, stall=5))

@@ -4865,6 +4865,23 @@ def _trials_of(pt: dict) -> int:
         return 1
 
 
+def _last_reject_verdict(cid: str, cand_val: SplitResult, current_val: SplitResult, last: dict) -> str:
+    """``_last_reject_block`` under ``hc_feedback_split: train``: the verdict and the two val aggregates
+    (the same numbers LEDGER.md shows), nothing per task. Built from scalars only, so no val task id,
+    per-task reward or judge rationale can reach the prompt through it."""
+    indecisive = bool((last.get("decision") or {}).get("indecisive"))
+    outcome = ("was not accepted (the measurement could not decide; NOT evidence against the edit)"
+               if indecisive else "was rejected")
+    return "\n".join([
+        f"## Last {'unaccepted' if indecisive else 'rejected'} candidate `{cid}` — the verdict only",
+        f"`{cid}` scored {float(cand_val.reward or 0.0):.3f} on the held-out val split against the current "
+        f"best's {float(current_val.reward or 0.0):.3f} and {outcome}; its edit was reverted. Val's per-task "
+        "results are not shown to you, so this names no task and no judge feedback: do not guess which val "
+        f"tasks moved. Its diff is in `./prior_iterations/{cid}/`; the train failures you can see are the "
+        "current best's.",
+    ])
+
+
 def _last_reject_block(steps, current_val: SplitResult, run_dir=None, optimizer=None,
                        budget: "feedback_digest.Budget | None" = None) -> str:
     """The previous step's NOT-accepted candidate set against the current best, task by task.
@@ -4887,6 +4904,10 @@ def _last_reject_block(steps, current_val: SplitResult, run_dir=None, optimizer=
       * an indecisive (unresolved) step is called "not accepted", not "rejected";
       * a pooled run's confirm stratum never reaches the prompt: only the proposer-visible
         split's rows are used, and if the splits cannot be read the block is dropped.
+      * ``hc_feedback_split: train`` (``feedback_split == "train"``): the candidate was judged on
+        val only, and val's per-task results are sealed from the proposer, so the block is the
+        VERDICT alone (``_last_reject_verdict``): the two val aggregates, no task id, no per-task
+        reward, no judge feedback.
 
     It takes about HALF of what is left of the prompt's feedback ``budget``
     (``feedback_digest.fit``, condensed + linked like the failure index), its own header lines
@@ -4902,6 +4923,8 @@ def _last_reject_block(steps, current_val: SplitResult, run_dir=None, optimizer=
         return ""
     cid = str(last.get("candidate_id") or "the last candidate")
     cand_val = SplitResult.from_dict(last["candidate_val"])
+    if run_dir is not None and feedback_split(run_dir) == "train":
+        return _last_reject_verdict(cid, cand_val, current_val, last)
     cand_rows = list(cand_val.per_task or [])
     guard, min_trials, cfg_unread = False, 0, False
     if run_dir is not None:

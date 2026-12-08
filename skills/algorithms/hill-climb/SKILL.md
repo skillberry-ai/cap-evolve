@@ -43,8 +43,10 @@ differences and point back here. One iteration is `harness.run_step`
    feedback on the same tasks. It shares the failure index's feedback budget (at most half
    of it). It follows the same rules as LEDGER.md: no block with the history ablation off;
    under `ledger_noise_guard` below `ledger_min_trials` the changed tasks are listed with no
-   worse/better claim; only proposer-visible (feedback-split) tasks are shown. After a
-   resume, the first iteration has no block.
+   worse/better claim; only proposer-visible (feedback-split) tasks are shown. Under
+   `hc_feedback_split: train` the candidate was judged on val only, whose per-task results
+   are sealed, so the block is the verdict alone (the two val aggregates, no task, no
+   feedback). After a resume, the first iteration has no block.
 3. **Inject context and memory.** Full trajectories, capability guidance, and the four
    cross-iteration files land in the workdir (`harness.py:1062-1094`) — see
    `references/run-step.md`.
