@@ -32,10 +32,10 @@ records whether the verb followed the last digest's suggestions, and prints the 
 Ablations (optimizer_config.py): dag_parallel off => propose parents on best_id; active_eval off
 => probe --auto means full val; smart_merge off => merge refuses (use merge_search.py);
 cost_gating off => the posterior rule (posterior.py) in `promote`
-(the legacy loop's gate_check falls back to its legacy mode); failure_clustering off => no hypothesis rule; pregate off =>
-skipped; context_digest off => no digest. Infra errors fail OPEN with a loud warning
-(`warnings` in the output); --strict turns them into refusals. Exit 0 ok, 1 not applied (gate
-says no / merge conflict), 2 refused.
+(the legacy loop's gate_check falls back to its legacy mode); failure_clustering off => no
+hypothesis rule; pregate off => skipped; context_digest off => no digest. Infra errors fail
+OPEN with a loud warning (`warnings` in the output); --strict turns them into refusals.
+Exit 0 ok, 1 not applied (gate says no / merge conflict), 2 refused.
 """
 
 from __future__ import annotations
