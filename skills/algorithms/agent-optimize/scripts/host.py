@@ -325,8 +325,9 @@ def _spec(project: Path, spec_path: Path | None, run_dir: Path | None = None) ->
     if path is None and run_dir is not None:
         # No --spec (an operator restarting a dead run by hand): use the spec the run was
         # started with (its run_config event), as commit/round/screen/measure/spend do.
-        from cap_evolve import RunDir
-        path = resolve_spec_path(RunDir.open(run_dir), project)
+        from types import SimpleNamespace
+        # only events.jsonl is read, so a run folder without state.json still works
+        path = resolve_spec_path(SimpleNamespace(events_path=Path(run_dir) / "events.jsonl"), project)
     path = path or (project / "capevolve.yaml")
     if not path.exists():
         return {}
