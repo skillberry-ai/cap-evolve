@@ -1764,3 +1764,32 @@ def test_commit_reads_memory_skill_from_the_runs_own_spec(tmp_path):
     finally:
         sys.path.remove(str(SKILL / "scripts"))
     assert mod._memory_skill_from_spec(run_dir) == "from-other-spec"
+
+
+def _prompt_for(tmp_path, *, with_run_config: bool) -> str:
+    project = _project(tmp_path)
+    (project / "capevolve.yaml").write_text(
+        "num_trials: 1\ncapabilities: [system-prompt]\ncapability_path: seed_capability\n"
+        "max_iterations: 6\n", encoding="utf-8")
+    agent_spec = project / "capevolve.agent.yaml"
+    agent_spec.write_text(
+        "num_trials: 1\ncapabilities: [system-prompt]\ncapability_path: seed_capability\n"
+        "max_iterations: 3\nablation:\n  active_eval: true\n", encoding="utf-8")
+    run_dir = _run_dir(tmp_path)
+    if with_run_config:
+        run_dir.log_event("run_config", spec=str(agent_spec), project=str(project))
+    # no --spec: an operator restarting the host by hand
+    out = _host("--run-dir", str(run_dir.root), "--project", str(project), "--prompt-only")
+    return Path(out["prompt_path"]).read_text(encoding="utf-8")
+
+
+def test_host_without_spec_uses_the_spec_the_run_was_started_with(tmp_path):
+    body = _prompt_for(tmp_path, with_run_config=True)
+    assert "Spend at most 3 rounds" in body
+    assert "legacy-SKILL.md" not in body
+
+
+def test_host_without_spec_and_without_run_config_uses_capevolve_yaml(tmp_path):
+    body = _prompt_for(tmp_path, with_run_config=False)
+    assert "Spend at most 6 rounds" in body
+    assert "legacy-SKILL.md" in body

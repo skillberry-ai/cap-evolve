@@ -318,10 +318,16 @@ def _save_launch_args(run_dir: Path, argv: list[str]) -> None:
 GATE_CONCURRENCY = 8
 
 
-def _spec(project: Path, spec_path: Path | None) -> dict:
-    from cap_evolve.specfile import read_spec_file
+def _spec(project: Path, spec_path: Path | None, run_dir: Path | None = None) -> dict:
+    from cap_evolve.specfile import read_spec_file, resolve_spec_path
 
-    path = spec_path or (project / "capevolve.yaml")
+    path = spec_path
+    if path is None and run_dir is not None:
+        # No --spec (an operator restarting a dead run by hand): use the spec the run was
+        # started with (its run_config event), as commit/round/screen/measure/spend do.
+        from cap_evolve import RunDir
+        path = resolve_spec_path(RunDir.open(run_dir), project)
+    path = path or (project / "capevolve.yaml")
     if not path.exists():
         return {}
     # strict: a typo like `max_usd: "5` must fail with the line, not be read as '"5'.
@@ -1137,7 +1143,7 @@ def main(argv=None) -> int:
 
     from cap_evolve.specfile import SpecError
     try:
-        spec = _spec(project, Path(args.spec).resolve() if args.spec else None)
+        spec = _spec(project, Path(args.spec).resolve() if args.spec else None, run_dir)
     except SpecError as e:
         print(json.dumps({"error": str(e),
                           "fix": ("save the spec as UTF-8 text" if "not UTF-8" in str(e)
