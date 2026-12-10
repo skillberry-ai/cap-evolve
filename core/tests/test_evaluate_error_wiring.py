@@ -2,7 +2,8 @@
 live()/rollout setup raising) must cost one candidate, not abort the run — the
 same discipline ``run_step`` already applies to the optimizer call beside it.
 
-* a single evaluate_candidate raise is an INDECISIVE step (parent unchanged, stall
+* a single evaluate_candidate raise is retried on the same candidate (#876); a
+  candidate that keeps raising is an INDECISIVE step (parent unchanged, stall
   NOT counted, not filed in the rejected memory — the candidate was never measured,
   so it is neither evidence the optimizer ran out of ideas nor a fact about the
   edit), and the run keeps going to the next iteration;
@@ -244,3 +245,39 @@ def test_a_success_after_failures_resets_the_streak(tmp_path):
     _step(rd, adapter, base, opt)  # succeeds -> 0
     assert rd._consecutive_eval_errors == 0
     assert len(opt_calls) == 2     # one optimizer call per candidate, none for retries
+
+
+def test_the_next_candidate_after_a_gave_up_one_gets_a_new_id(tmp_path):
+    """A gave-up step charges no iteration, but its id must not be reused (#1033 review)."""
+    from cap_evolve import harness
+    attempts = 1 + harness._EVAL_RETRIES_PER_CANDIDATE
+    adapter = RaisingLiveAdapter(_adapter(), fail_times=attempts, skip=2)
+    rd, base = _fresh_run(tmp_path, adapter, "ids")
+
+    s1 = _step(rd, adapter, base, _good_edit)
+    marker = rd.candidate_dir(s1["candidate_id"]) / "marker.txt"
+    marker.write_text("forensics", encoding="utf-8")
+    s2 = _step(rd, adapter, base, _good_edit)
+
+    assert s1["candidate_val"] is None and s2["candidate_val"] is not None
+    assert s1["candidate_id"] != s2["candidate_id"]
+    assert marker.read_text(encoding="utf-8") == "forensics"   # not overwritten
+    recs = [json.loads(l) for l in (rd.root / "graph.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    ids = [r.get("id") or r.get("candidate_id") for r in recs]
+    for cid in (s1["candidate_id"], s2["candidate_id"]):
+        assert ids.count(cid) == 1
+    stepped = [e.get("candidate") for e in _events(rd, "step")]
+    assert sorted(stepped) == sorted([s1["candidate_id"], s2["candidate_id"]])
+    assert len(stepped) == len(set(stepped))
+
+
+def test_a_gave_up_candidate_does_not_shorten_the_hill_climb(tmp_path):
+    from cap_evolve import harness
+    attempts = 1 + harness._EVAL_RETRIES_PER_CANDIDATE
+    adapter = RaisingLiveAdapter(_adapter(), fail_times=attempts, skip=2)
+    rd, base = _fresh_run(tmp_path, adapter, "loop")
+    out = harness.hill_climb_loop(adapter, run_dir=rd, optimizer=_good_edit, current_val=base,
+                                  max_iterations=3)
+    scored = [s for s in out["steps"] if s.get("candidate_val") is not None]
+    assert len(out["steps"]) == 4 and len(scored) == 3
+    assert len({s["candidate_id"] for s in out["steps"]}) == 4

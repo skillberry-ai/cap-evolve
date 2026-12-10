@@ -3879,6 +3879,9 @@ def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, err
     ``count_iteration=False`` on purpose: this step and the BudgetExhausted step (which also uses
     it) do not charge an iteration — nothing was measured, so no iteration of the budget was used.
 
+    The hill-climb loop does not count such a step against ``max_iterations`` (it adds a turn, up to
+    twice the limit in total), so a gave-up candidate does not shorten the run.
+
     A genuinely unrunnable environment is caught by ``_MAX_CONSECUTIVE_EVAL_ERRORS`` in the caller:
     ``run_step`` retries the candidate briefly, returns this step when it keeps failing, and raises
     only when that many DIFFERENT candidates in a row gave up — not by letting the stall counter guess.
@@ -3986,7 +3989,16 @@ def run_step(
         # Rule P screens on the full UNMASKED vector with the paired k_se gate and nothing else.
         footprint_gate = False
         gate_kwargs.update(mode="paired", k_se=promo.k_se)
-    cid = candidate_id or f"cand_{run_dir.spent.iterations + 1:04d}"
+    if candidate_id:
+        cid = candidate_id
+    else:
+        # A gave-up (eval-error) step does not move ``spent.iterations``, so that count alone would hand
+        # the NEXT candidate the same id and overwrite the failed one's snapshot. Skip ids already on
+        # disk (a snapshot always exists for a gave-up candidate, so this is stable across --resume).
+        n = run_dir.spent.iterations + 1
+        while (run_dir.candidates / f"cand_{n:04d}").exists() or (run_dir.root / "work" / f"cand_{n:04d}").exists():
+            n += 1
+        cid = f"cand_{n:04d}"
     # Lineage edge for the dashboard/report: the parent is the candidate this step
     # was forked from (the current best by default in a global hill-climb). Captured
     # before any accept flips ``best_id`` so the edge points at the true parent.
@@ -5787,7 +5799,10 @@ def hill_climb_loop(
     baseline_val = current_val.reward   # the bar every candidate must clear, at loop entry
     convergence_stop = ""
     budget_stop = ""
-    for i in range(max_iterations):
+    gave_up = 0   # candidates whose evaluation kept failing: they cost a turn but score no iteration
+    for i in range(max_iterations * 2):    # hard cap on total steps, whatever the failures
+        if i - gave_up >= max_iterations:
+            break
         exhausted, why = run_dir.budget_exhausted()
         if exhausted:
             break
@@ -5855,6 +5870,8 @@ def hill_climb_loop(
             protected_patterns=protected_patterns, feedback_tag=fb_tag,
         )
         steps.append(step)
+        if step.get("eval_error") and not step.get("budget_unfunded"):
+            gave_up += 1
         if step.get("budget_unfunded"):
             if step["accepted"]:     # accepted, then its champion train eval could not be funded
                 current_val = SplitResult.from_dict(step.get("baseline_val") or step["candidate_val"])
