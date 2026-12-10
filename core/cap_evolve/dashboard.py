@@ -579,38 +579,51 @@ def _is_control_event(ev: dict) -> bool:
                 or str(ev.get("tag") or "").startswith(_CONTROL_TAG_PREFIX))
 
 
-def _algorithm_from_spec(root: Path) -> str | None:
-    """``algorithm_skill`` from the sibling project spec, or None.
+def _run_spec(root: Path) -> dict:
+    """The spec THIS run started with, as a dict (``{}`` when none is readable).
 
-    A run dir does not record which algorithm produced it, so a free-form agent run
-    (which emits no algorithm-specific event) has no marker in its log. The project
-    spec that launched it sits next to the run dir (``<base>/project/capevolve.yaml``)
-    and is real evidence — read, never guessed. Flat ``key: value`` only, matching the
-    zero-dependency reader the rest of the codebase uses.
+    One way to find a run's spec for the whole dashboard: ``specfile.spec_for_run`` reads
+    the file named by the ``spec_resolved``/``run_config`` event. Only when the run logged
+    no such spec (an older run dir) does it fall back to the sibling
+    ``<base>/project/capevolve.yaml`` (or a ``capevolve.yaml`` under the run dir itself).
+    A viewer must not write into the run, so ``warn=False``.
     """
-    resolved = None
     try:
         from types import SimpleNamespace
         from . import specfile
-        resolved = specfile.resolve_spec_path(SimpleNamespace(events_path=root / "events.jsonl"))
-    except Exception:  # noqa: BLE001
-        resolved = None
-    # the spec the run really started with (``spec_resolved``/``run_config`` event) wins
-    for spec in (resolved,
-                 _safe_subpath(root.parent, "project", "capevolve.yaml"),
-                 _safe_subpath(root, "capevolve.yaml")):
-        if spec is None or not spec.is_file():
-            continue
-        try:
-            for line in spec.read_text(encoding="utf-8").splitlines():
-                if line.startswith("algorithm_skill:"):
-                    val = line.split(":", 1)[1].split("#", 1)[0].strip().strip("'\"")
-                    if val:
-                        return val
-        except (OSError, UnicodeDecodeError):
-            # unreadable or not UTF-8: treat it like a missing spec, never crash
-            continue
-    return None
+        run = SimpleNamespace(events_path=root / "events.jsonl")
+        spec = specfile.spec_for_run(run, _find_project_dir(root), warn=False)
+        return spec if isinstance(spec, dict) else {}
+    except Exception:  # noqa: BLE001 - a viewer never crashes on a bad spec
+        return {}
+
+
+def _spec_value(root: Path, key: str, spec: dict | None = None) -> str | None:
+    """``key`` from the run's own spec as a non-empty string, or None.
+
+    Reads only the spec the run really started with (see ``_run_spec``): if that spec
+    lacks the key, the answer is None and the caller applies the key's default. It never
+    falls through to another spec, such as the project's ``capevolve.yaml``. Pass ``spec``
+    to reuse an already-read spec.
+    """
+    if spec is None:
+        spec = _run_spec(root)
+    val = spec.get(key)
+    if val is None or isinstance(val, (dict, list)):
+        return None
+    val = str(val).strip()
+    return val or None
+
+
+def _algorithm_from_spec(root: Path, spec: dict | None = None) -> str | None:
+    """``algorithm_skill`` from the run's own spec, or None.
+
+    A run dir does not record which algorithm produced it, so a free-form agent run
+    (which emits no algorithm-specific event) has no marker in its log. The spec the run
+    started with (``spec_resolved``/``run_config`` event) is real evidence. Only a run with
+    no logged spec falls back to ``<base>/project/capevolve.yaml``. Read, never guessed.
+    """
+    return _spec_value(root, "algorithm_skill", spec)
 
 #: How long the event log may be silent before a non-finalized run stops counting as
 #: running. A real iteration can take tens of minutes (see run_wide: 25-min optimizer
@@ -706,31 +719,13 @@ def _objectives_from_run(run_dir, root: Path) -> list[dict] | None:
     return None
 
 
-def _orchestration_mode(root: Path) -> str | None:
-    """``orchestration_mode`` from the sibling project spec (``agent`` / ``deterministic``)."""
-    resolved = None
-    try:
-        from types import SimpleNamespace
-        from . import specfile
-        resolved = specfile.resolve_spec_path(SimpleNamespace(events_path=root / "events.jsonl"))
-    except Exception:  # noqa: BLE001
-        resolved = None
-    # the spec the run really started with (``spec_resolved``/``run_config`` event) wins
-    for spec in (resolved,
-                 _safe_subpath(root.parent, "project", "capevolve.yaml"),
-                 _safe_subpath(root, "capevolve.yaml")):
-        if spec is None or not spec.is_file():
-            continue
-        try:
-            for line in spec.read_text(encoding="utf-8").splitlines():
-                if line.startswith("orchestration_mode:"):
-                    val = line.split(":", 1)[1].split("#", 1)[0].strip().strip("'\"")
-                    if val:
-                        return val
-        except (OSError, UnicodeDecodeError):
-            # unreadable or not UTF-8: treat it like a missing spec, never crash
-            continue
-    return None
+def _orchestration_mode(root: Path, spec: dict | None = None) -> str | None:
+    """``orchestration_mode`` (``agent`` / ``deterministic``) from the run's own spec.
+
+    None when that spec does not set it (the default, deterministic, then applies). The
+    project's ``capevolve.yaml`` is consulted only when the run logged no spec at all.
+    """
+    return _spec_value(root, "orchestration_mode", spec)
 
 
 def _paid_calls(spent, evaluations: list) -> int:
@@ -1518,6 +1513,7 @@ def reduce_run(run_dir) -> dict:
     tasks = [pt["task_id"] for pt in base_val_obj.get("per_task", [])]
 
     kinds = {str(e.get("kind") or "") for e in events}
+    run_spec = _run_spec(root)  # read once; shared by the algorithm and status lookups
     # An algorithm-specific event kind is the strongest evidence; the project spec that
     # launched the run is the fallback (a free-form agent run emits no marker). Both are
     # read from the run's own artifacts — never inferred from the run name.
@@ -1537,9 +1533,9 @@ def reduce_run(run_dir) -> dict:
     # ``run_config`` event), never an override of an algorithm already known from
     # ``run_config``/events.
     if algorithm is None:
-        from_spec = _algorithm_from_spec(root)
+        from_spec = _algorithm_from_spec(root, run_spec)
         if from_spec:
-            algorithm, algorithm_source = from_spec, "capevolve.yaml"
+            algorithm, algorithm_source = from_spec, "spec"
         elif has_wiki:
             algorithm, algorithm_source = "evograph", "run-dir wiki/"
     # Candidates the gate REFUSED TO JUDGE (low coverage, an integrity tamper, or
@@ -2838,7 +2834,7 @@ def reduce_run(run_dir) -> dict:
     heartbeat = _read_json(_safe_subpath(root, "host/heartbeat.json")) or None
     status, status_reason = _derive_status(
         events=events, now=now, budget=(run_dir.budget if sp is not None else None),
-        spent=sp, agent_mode=(_orchestration_mode(root) == "agent"),
+        spent=sp, agent_mode=(_orchestration_mode(root, run_spec) == "agent"),
         has_candidates=len(nodes) > 1, has_baseline=baseline_val is not None,
         heartbeat=heartbeat, run_dir=run_dir)
     ts = [float(e["t"]) for e in events if isinstance(e.get("t"), (int, float))]
