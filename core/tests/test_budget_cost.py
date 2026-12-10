@@ -406,6 +406,40 @@ def test_estimate_per_iter_with_summaries_off_gives_real_bound(tmp_path, monkeyp
     assert hc2["optimizer_cost"]["bound_usd"] == 5.0 + 16.0
 
 
+def _agentic_bound(tmp_path, monkeypatch, **extra):
+    monkeypatch.setenv("CAPEVOLVE_FEEDBACK_SUMMARY", "off")
+    spec = {"max_iterations": 4, "optimizer_skill": "claude-code",
+            "optimizer_usd_per_iter": 2, **extra}
+    return cli._estimate_core(spec, tmp_path)["optimizer_cost"]
+
+
+def test_estimate_per_call_ceiling_applies_to_metered_claude_code(tmp_path, monkeypatch):
+    oc = _agentic_bound(tmp_path, monkeypatch)
+    assert oc["bound_usd"] == 8.0
+    assert "UNBOUNDED" not in oc["note"]
+    assert "as in this shell" in oc["note"]
+
+
+def test_estimate_per_call_ceiling_with_hc2(tmp_path, monkeypatch):
+    assert _agentic_bound(tmp_path, monkeypatch, hc2=True)["bound_usd"] == 64.0
+    assert _agentic_bound(tmp_path, monkeypatch, hc2="on")["bound_usd"] == 64.0
+
+
+def test_estimate_per_call_ceiling_smaller_bound_wins(tmp_path, monkeypatch):
+    oc = _agentic_bound(tmp_path, monkeypatch, max_optimizer_usd=50)
+    assert oc["bound_usd"] == 8.0
+    oc = _agentic_bound(tmp_path, monkeypatch, hc2=True, max_optimizer_usd=50)
+    assert oc["bound_usd"] == 64.0   # 50+16=66 vs 4 x 16 = 64: smaller wins
+
+
+def test_estimate_per_call_text_names_only_real_reasons(tmp_path, monkeypatch):
+    monkeypatch.delenv("CAPEVOLVE_FEEDBACK_SUMMARY", raising=False)
+    note = cli._estimate_core({"max_iterations": 4, "optimizer_skill": "claude-code",
+                               "optimizer_usd_per_iter": 2, "max_usd": 5},
+                              tmp_path)["optimizer_cost"]["note"]
+    assert "hc2" not in note
+
+
 def test_estimate_per_iter_plus_cap_high_not_below_cap(tmp_path, monkeypatch):
     monkeypatch.delenv("CAPEVOLVE_FEEDBACK_SUMMARY", raising=False)
     spec = {"max_iterations": 4, "optimizer_skill": "claude-code",

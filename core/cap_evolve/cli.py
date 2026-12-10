@@ -1435,18 +1435,20 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
     max_usd_cap = float(spec.get("max_usd", 0) or 0)
     has_flag = bool(opt_row.get("usd_budget_flag"))
     per_call = float(spec.get("optimizer_usd_per_iter", 0) or 0) if has_flag else 0.0
-    hc2_on = str(spec.get("hc2", "")).lower() in ("true", "1", "yes")
+    hc2_on = bool(spec.get("hc2")) and spec.get("algorithm_skill", "hill-climb") == "hill-climb"
     calls_per_iter = None
+    summaries_on = False
     if per_call > 0:
         calls_per_iter = 1
         if hc2_on:
             calls_per_iter = int(spec.get("hc2_k", spec.get("p2_k", 4))) * (1 + int(spec.get("hc2_retries", 1)))
         from .feedback_digest import enabled as _sum_on
         try:
-            if _sum_on():
-                calls_per_iter = None   # summary calls add an unknown number of capped calls
+            summaries_on = bool(_sum_on())
         except Exception:  # noqa: BLE001
-            calls_per_iter = None
+            summaries_on = True
+        if summaries_on:
+            calls_per_iter = None   # summary calls add an unknown number of capped calls
     iter_cost = per_call * calls_per_iter if (per_call > 0 and calls_per_iter) else None
     bounds: dict[str, float] = {}
     if metered:
@@ -1458,7 +1460,7 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
                     bounds[k] = None  # type: ignore[assignment]
                 else:
                     bounds[k] = v + iter_cost
-    if not metered and iter_cost is not None:
+    if iter_cost is not None:
         bounds["max_iterations x calls per iteration x optimizer_usd_per_iter"] = iters * iter_cost
     known = {k: v for k, v in bounds.items() if v is not None}
     cap_name = (min(known, key=known.get) if known else
@@ -1466,9 +1468,19 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
     opt_bound = known.get(cap_name, 0.0) if cap_name else 0.0
     per_call_txt = ""
     if per_call > 0:
-        per_call_txt = (f" Each optimizer call is capped at ${per_call:g} (optimizer_usd_per_iter), "
-                        "but an iteration can make several calls (hc2 makes hc2_k x (1 + hc2_retries), "
-                        "and feedback summaries add more), so that cap alone does not bound the total.")
+        reasons = []
+        if hc2_on:
+            reasons.append("hc2 makes hc2_k x (1 + hc2_retries)")
+        if summaries_on:
+            reasons.append("feedback summaries add more")
+        why = (" an iteration can make several calls (" + ", and ".join(reasons) + "), so that cap alone "
+               "does not bound the total.") if reasons else ""
+        per_call_txt = (f" Each optimizer call is capped at ${per_call:g} (optimizer_usd_per_iter)"
+                        + (", but" + why if why else "."))
+        if iter_cost is not None:
+            per_call_txt += " The ceiling assumes feedback summaries are off, as in this shell."
+        elif summaries_on:
+            per_call_txt += " (Feedback summaries are on in this shell.)"
     if opt_unknown:
         if cap_name in ("max_optimizer_usd", "max_usd"):
             over = (f"above it by up to {iter_cost:g} USD (one iteration's optimizer cost)"
@@ -1480,7 +1492,8 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
                 bound_txt += " That overshoot is not known up front, so no dollar ceiling is shown."
         elif cap_name:
             bound_txt = (f"Each call is capped by the CLI, so the ceiling is {iters} x {calls_per_iter} "
-                         f"call(s) x ${per_call:g} = ${opt_bound:g}.")
+                         f"call(s) x ${per_call:g} = ${opt_bound:g}."
+                         " The ceiling assumes feedback summaries are off, as in this shell.")
         elif not metered:
             turns = " Set optimizer_max_turns to limit each iteration's work." \
                 if not spec.get("optimizer_max_turns") else \
