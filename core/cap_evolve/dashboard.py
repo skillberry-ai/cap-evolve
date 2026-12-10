@@ -1535,7 +1535,7 @@ def reduce_run(run_dir) -> dict:
     if algorithm is None:
         from_spec = _algorithm_from_spec(root, run_spec)
         if from_spec:
-            algorithm, algorithm_source = from_spec, "spec"
+            algorithm, algorithm_source = from_spec, "capevolve.yaml"
         elif has_wiki:
             algorithm, algorithm_source = "evograph", "run-dir wiki/"
     # Candidates the gate REFUSED TO JUDGE (low coverage, an integrity tamper, or
