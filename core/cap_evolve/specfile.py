@@ -860,7 +860,8 @@ _SINGLE_TASK_RE = re.compile(
     r"\bsame\s+single\s+task\b"
     r"|\b(?:splits|train,?\s+val(?:,?\s+and|\s+and)?\s+test)\b[^.\n]{0,60}?\b(?:are|is)\s+(?:all\s+)?"
     + _ONE_TASK +
-    r"|\b(?:every|each)\s+split\s+(?:is|contains|has|holds)\s+" + _ONE_TASK, re.I)
+    r"|\b(?:every|each)\s+split\s+(?:is|contains|has|holds)\s+" + _ONE_TASK
+    + r"(?!\s+(?:per|type|kind|of|from|for)\b)", re.I)
 _NEGATION_RE = re.compile(r"\b(?:not|never|no|dont)\b|n't", re.I)
 
 
@@ -878,14 +879,13 @@ _N_TASKS_RES = (
     re.compile(r"\b(\d+)\s+(?:distinct\s+)?tasks?\s+in\s+(?:every|each|all)\s+(?:of\s+the\s+)?splits?\b", re.I),
     re.compile(r"\b(?:every|each)\s+split\s+(?:has|have|contains?|holds?|with)\s+(?:exactly\s+)?"
                r"(\d+)\s+(?:distinct\s+)?tasks?\b", re.I),
-    re.compile(r"\bsplits?\b[^.\n]{0,60}?\b(\d+)\s+(?:distinct\s+)?tasks?\s+each\s*(?:[.,;\n]|$)", re.I),
+    re.compile(r"\bsplits\b[^.,;\n]{0,60}?\b(\d+)\s+(?:distinct\s+)?tasks?\s+each\s*(?:[.,;\n]|$)", re.I),
 )
 
 
 def _find_n_tasks_claim(text: str):
     for rx in _N_TASKS_RES:
-        m = rx.search(text)
-        if m:
+        for m in rx.finditer(text):
             start = max(text.rfind(c, 0, m.start()) for c in ".\n,;:") + 1
             if not _NEGATION_RE.search(" ".join(text[start:m.start()].split()[-8:])):
                 return m
