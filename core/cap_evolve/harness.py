@@ -289,6 +289,35 @@ def ensure_pooled(run_dir: RunDir, *, confirm_fraction: float | None = None,
     return splits
 
 
+def seal_eval_surface_at_start(run_dir: RunDir) -> None:
+    """Record the project's eval surface (#762) when the run starts, so editing the adapter before the
+    first act.py call cannot become the baseline. The project comes from the run's own events
+    (``spec_resolved`` / ``run_config``); a run that names none is left to act.py's first call."""
+    project = None
+    try:
+        for ln in run_dir.events_path.read_text(encoding="utf-8").splitlines():
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if e.get("kind") in ("spec_resolved", "run_config") and e.get("project"):
+                project = e["project"]
+        if not project or not Path(project).is_dir():
+            return
+        man_path = Path(run_dir.root) / "private" / integrity.EVAL_SURFACE_MANIFEST
+        if man_path.exists() or integrity._recorded_event_exists(run_dir.events_path):
+            return
+        # A project with no eval-surface file (other layouts) is not sealed: nothing to protect, and
+        # an empty manifest would make finalize refuse the run as TAMPER-UNKNOWN.
+        if not integrity._eval_surface_entries(Path(project).resolve())[0]:
+            return
+        _, created = integrity.record_eval_surface(man_path, Path(project))
+        if created:
+            run_dir.log_event("eval_surface_recorded", project=str(Path(project).resolve()))
+    except OSError:
+        return
+
+
 def baseline_pooled(adapter, seed_dir: Path, *, run_dir: RunDir, n_trials: int = 4, ks=(1, 2),
                     workers: int | None = None) -> SplitResult:
     """Pooled-mode baseline: snapshot the seed as candidate ``seed``, score it on the feedback stratum F
@@ -296,6 +325,7 @@ def baseline_pooled(adapter, seed_dir: Path, *, run_dir: RunDir, n_trials: int =
 
     C is never measured here: the concurrent control re-measures the incumbent on C at confirmation, and
     the proposer must never see a per-task C score of the seed."""
+    seal_eval_surface_at_start(run_dir)
     seed_dir = Path(seed_dir)
     seed_dir.mkdir(parents=True, exist_ok=True)
     ensure_pooled(run_dir)
@@ -1076,6 +1106,7 @@ def baseline(adapter, seed_dir: Path, *, run_dir: RunDir, n_trials: int = 1, ks=
     reason it was skipped) is recorded in ``baseline.json`` and the event log via
     ``_baseline_train`` — see there for the train/val dedup rule.
     """
+    seal_eval_surface_at_start(run_dir)
     seed_dir = Path(seed_dir)
     if not seed_dir.exists():
         # Accept an empty seed, but make it auditable: a typo'd capability_path would
@@ -1142,6 +1173,77 @@ def reused_seed_test(run_dir: RunDir) -> dict | None:
     return rec
 
 
+def _earlier_seal_was_on_time(prior: Path) -> bool:
+    """True when the earlier run sealed its eval surface at its baseline (late=False, at="baseline")."""
+    try:
+        ev_path = RunDir.open(prior).events_path
+    except Exception:  # noqa: BLE001
+        ev_path = prior / "events.jsonl"
+    try:
+        lines = Path(ev_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    ok = False
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        if ev.get("kind") == "eval_surface_recorded":
+            ok = ev.get("late") is False and ev.get("at") == "baseline"
+            break
+    return ok
+
+
+def _carry_eval_surface(prior: Path, run_dir: RunDir) -> None:
+    """Check today's eval surface against the earlier run's baseline-time seal.
+
+    Only an earlier seal made at its baseline counts. If it matches this run's project (file hashes by
+    relative path), a fresh seal is recorded for this run's own project. If it differs, that is reported
+    like a TAMPERED surface and nothing is sealed. With no usable earlier seal nothing is sealed either,
+    so the first act call seals late and warns."""
+    try:
+        src = RunDir.open(prior).private_dir / integrity.EVAL_SURFACE_MANIFEST
+    except Exception:  # noqa: BLE001
+        src = prior / "private" / integrity.EVAL_SURFACE_MANIFEST
+    if not src.is_file() or not _earlier_seal_was_on_time(prior):
+        return
+    project = run_dir.eval_surface_project()
+    if project is None:
+        return
+    try:
+        old = integrity.read_manifest(src)
+        old_files, old_targets = old["files"], old.get("targets") or {}
+        if old.get("kind") != "eval_surface" or not isinstance(old_files, dict) or not old_files:
+            raise ValueError("malformed or empty")
+    except Exception as e:  # noqa: BLE001
+        run_dir.log_event("eval_surface_carried", ok=False, reason=f"unreadable earlier manifest: {e}")
+        return
+    now = integrity.eval_surface_snapshot(project)
+    modified = sorted(r for r, h in now["files"].items() if r in old_files and (
+        old_files[r] != h or old_targets.get(r) != now["targets"].get(r)))
+    added = sorted(r for r in now["files"] if r not in old_files)
+    removed = sorted(r for r in old_files if r not in now["files"])
+    if not (modified or added or removed):
+        dst = Path(run_dir.private_dir) / integrity.EVAL_SURFACE_MANIFEST
+        integrity.record_eval_surface(dst, project)
+        run_dir.log_event("eval_surface_carried", ok=True, project=str(project),
+                          reason=f"{len(old_files)} eval-surface file(s) unchanged since the earlier run's baseline")
+        run_dir.log_event("eval_surface_recorded", project=str(project), late=False, at="baseline",
+                          carried=True)
+        return
+    bits = [f"{k} {v}" for k, v in (("modified", modified), ("added", added), ("removed", removed)) if v]
+    reason = ("TAMPERED: the project's eval surface (adapter/scorer/tasks) changed since the earlier run's "
+              "baseline (" + "; ".join(bits) + ")")
+    run_dir.log_event("eval_surface_carried", ok=False, project=str(project), reason=reason)
+    # act.py's promote / finalize guard reads this marker and refuses with a `tamper` event.
+    Path(run_dir.private_dir).mkdir(parents=True, exist_ok=True)
+    (Path(run_dir.private_dir) / "eval_surface_tampered.json").write_text(json.dumps({
+        "reason": reason, "modified": modified, "added": added, "removed": removed}, indent=2),
+        encoding="utf-8")
+    print(f"WARNING: reused baseline: {reason}", file=sys.stderr)
+
+
 def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir) -> SplitResult:
     """Reuse a PRIOR run's baseline instead of recomputing it.
 
@@ -1181,7 +1283,9 @@ def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir) -> SplitResult:
     # Copy the seed candidate snapshot so this run can read/serve it as best.
     prior_seed = prior / "candidates" / "seed"
     if prior_seed.is_dir():
-        run_dir.snapshot("seed", prior_seed)
+        # The baseline score is the earlier run's, so today's files must not be sealed as "on time".
+        run_dir.snapshot("seed", prior_seed, seal_eval_surface=False)
+    _carry_eval_surface(prior, run_dir)
 
     # The seed's val and train rollouts only: finalize's bookend and diagnose read them by tag, so
     # with them on disk neither re-evaluates the seed. The prior run's CANDIDATE rollouts are not
@@ -3536,9 +3640,8 @@ def stage_capability_guidance(run_dir: RunDir, dest: Path, *, capabilities=None,
     """
     caps = [c for c in (capabilities or []) if c]
     if caps:
-        skills_root = _capabilities_root()
         for c in caps:
-            src = skills_root / c
+            src = _skill_dir("capabilities", c)
             if not src.is_dir():
                 continue
             try:
@@ -3574,7 +3677,7 @@ def stage_capability_guidance(run_dir: RunDir, dest: Path, *, capabilities=None,
 
     # the diagnose phase skill (the failure-clustering method) as local guidance.
     repo_root = Path(__file__).resolve().parents[2]
-    diag_src = repo_root / "skills" / "phases" / "diagnose"
+    diag_src = _skill_dir("phases", "diagnose")
     if diag_src.is_dir():
         try:
             dst = dest / "guidance" / "diagnose"
@@ -3629,7 +3732,7 @@ def _inject_optimizer_context(adapter, run_dir: RunDir, workdir: Path, *, split:
 
     # 4) the resolved optimizer's features reference (parallel subagents etc.).
     if optimizer_name:
-        ref_src = (repo_root / "skills" / "optimizers" / "run-optimizer"
+        ref_src = (_skill_dir("optimizers", "run-optimizer")
                    / "references" / f"{optimizer_name}.md")
         if ref_src.is_file():
             try:
@@ -3658,8 +3761,7 @@ def _inject_memory_skill_guidance(run_dir: RunDir, workdir: Path, memory_skill: 
     copied — so ``wiki``'s pointer text ("full format: ./guidance/memory-wiki/SKILL.md")
     resolves to a real file instead of a promise. Best-effort: a missing skill dir
     just means the inline pointer text is all the optimizer gets."""
-    repo_root = Path(__file__).resolve().parents[2]
-    src = repo_root / "skills" / "memory" / memory_skill
+    src = _skill_dir("memory", memory_skill)
     if not src.is_dir():
         return
     try:
@@ -3683,7 +3785,7 @@ def _inject_native_skills(run_dir: RunDir, workdir: Path, caps, repo_root: Path,
     guaranteed channel.
     """
     try:
-        reg_path = repo_root / "skills" / "optimizers" / "registry.yaml"
+        reg_path = _optimizer_registry_path()
         if not reg_path.is_file():
             return
         try:
@@ -3697,15 +3799,14 @@ def _inject_native_skills(run_dir: RunDir, workdir: Path, caps, repo_root: Path,
         skills_dir = str(row.get("skills_dir") or "").strip()
         instructions_file = str(row.get("instructions_file") or "").strip()
 
-        cap_root = _capabilities_root()
-        diag_src = repo_root / "skills" / "phases" / "diagnose"
+        diag_src = _skill_dir("phases", "diagnose")
         ignore = shutil.ignore_patterns("__pycache__", "scripts", "*.pyc")
 
         # Native skills dir: copy each chosen capability skill + the diagnose skill.
         if skills_dir:
             native_root = workdir / skills_dir
             for c in [x for x in (caps or []) if x]:
-                src = cap_root / c
+                src = _skill_dir("capabilities", c)
                 if not src.is_dir():
                     continue
                 try:
@@ -4619,20 +4720,19 @@ def _capability_brief(capabilities) -> str:
     caps = [c for c in (capabilities or []) if c]
     if not caps:
         return ""
-    skills_root = _capabilities_root()
     lines = ["## What you are editing (the allowed edit space)",
              "The capability under optimization is composed of these editable artifact(s). "
              "Use the FULL edit space below — do not limit yourself to trivial wording tweaks."]
     for c in caps:
         summary = ""
-        meta = skills_root / c / "meta.yaml"
+        meta = _skill_dir("capabilities", c) / "meta.yaml"
         if meta.exists():
             for ln in meta.read_text(encoding="utf-8").splitlines():
                 if ln.startswith("summary:"):
                     summary = ln.split(":", 1)[1].strip()
                     break
         edit = _CAP_EDIT_SPACE.get(c, "")
-        skill_md = skills_root / c / "SKILL.md"
+        skill_md = _skill_dir("capabilities", c) / "SKILL.md"
         lines.append(f"- **{c}** — {summary}")
         if edit:
             lines.append(f"  - Allowed edits: {edit}")
@@ -5018,8 +5118,7 @@ def _optimizer_parallel(optimizer_name: str | None) -> bool:
     if not optimizer_name:
         return False
     try:
-        repo_root = Path(__file__).resolve().parents[2]
-        reg_path = repo_root / "skills" / "optimizers" / "registry.yaml"
+        reg_path = _optimizer_registry_path()
         if not reg_path.is_file():
             return False
         from .specfile import read_yaml
@@ -5044,15 +5143,83 @@ def _parallel_note(parallel: bool, optimizer_name: str | None) -> str:
             "real, safe fix, not just the biggest one.")
 
 
-def _capabilities_root() -> Path:
-    """Where the capability skills live: ``CAPEVOLVE_SKILLS_DIR`` if set, else the
-    repo's own ``skills/`` (running from source). An installed tree does not sit next
-    to this module, so resolving only relative to ``__file__`` silently finds nothing —
-    and a capability we cannot find is a capability whose rules go unenforced."""
+def _skill_dir(component: str, name: str) -> Path:
+    """Folder of one skill, in either layout: ``<root>/<component>/<name>`` (source
+    checkout) or flat ``<root>/<name>`` (what install.sh makes). Tries
+    ``CAPEVOLVE_SKILLS_DIR`` first, then the repo's own ``skills/`` next to this file.
+    Returns the source-layout path when nothing exists (callers check ``is_dir``)."""
+    roots = []
     env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
-    if env and (Path(env) / "capabilities").is_dir():
-        return Path(env) / "capabilities"
-    return Path(__file__).resolve().parents[2] / "skills" / "capabilities"
+    if env:
+        roots.append(Path(env))
+    roots.append(Path(__file__).resolve().parents[2] / "skills")
+    for root in roots:
+        for cand in (root / component / name, root / name):
+            if cand.is_dir():
+                return cand
+    return roots[-1] / component / name
+
+
+def _own_skills_tree(here) -> Path | None:
+    """The skills tree a script lives in: ``here`` is the script's folder. Flat install
+    (``<root>/<skill>/scripts``) has the root at ``here.parents[1]``; a source checkout
+    (``skills/<component>/<skill>/scripts``) at ``here.parents[2]``. Marked by
+    ``_registry/manifest.json``."""
+    here = Path(here).resolve()
+    for i in (1, 2):
+        if len(here.parents) > i:
+            root = here.parents[i]
+            if (root / "_registry" / "manifest.json").is_file():
+                return root
+    return None
+
+
+def skills_root(here=None) -> Path:
+    """The skills folder. An explicit ``CAPEVOLVE_SKILLS_DIR`` wins (the CLI and host set
+    it on purpose so child scripts agree with the run). Otherwise the tree the calling
+    script lives in (pass its folder as ``here``), then the source checkout's ``skills/``
+    next to this package."""
+    env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
+    if env:
+        return Path(env)
+    if here is not None:
+        own = _own_skills_tree(here)
+        if own is not None:
+            return own
+    return Path(__file__).resolve().parents[2] / "skills"
+
+
+def skills_path(component: str, name: str, root=None) -> Path:
+    """Layout-neutral folder of one skill (source ``<root>/<component>/<name>`` or the flat
+    ``<root>/<name>`` install.sh makes). ``root`` overrides the search root; the source
+    checkout is the last fallback."""
+    if root is None:
+        return _skill_dir(component, name)
+    for cand in (Path(root) / component / name, Path(root) / name):
+        if cand.is_dir():
+            return cand
+    return Path(root) / component / name
+
+
+def optimizer_registry_path(here=None) -> Path:
+    """``optimizers/registry.yaml``: ``CAPEVOLVE_SKILLS_DIR`` first, then the tree the
+    calling script lives in (``here``), then the source checkout."""
+    src = Path(__file__).resolve().parents[2] / "skills" / "optimizers" / "registry.yaml"
+    roots = []
+    env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
+    if env:
+        roots.append(Path(env))
+    own = _own_skills_tree(here) if here is not None else None
+    if own is not None:
+        roots.append(own)
+    for r in roots:
+        cand = r / "optimizers" / "registry.yaml"
+        if cand.is_file():
+            return cand
+    return src
+
+
+_optimizer_registry_path = optimizer_registry_path  # old private name, kept as an alias
 
 
 def _load_capability_abstract(name: str, tag: str) -> tuple:
@@ -5065,7 +5232,7 @@ def _load_capability_abstract(name: str, tag: str) -> tuple:
     """
     import importlib.util
 
-    abstract_path = _capabilities_root() / name / "scripts" / "abstract.py"
+    abstract_path = _skill_dir("capabilities", name) / "scripts" / "abstract.py"
     if not abstract_path.exists():
         return None, f"no abstract.py at {abstract_path}"
     try:
@@ -5371,10 +5538,9 @@ def _capability_is_empty(capabilities, cand_dir: Path) -> bool | None:
         return None
     import importlib.util
 
-    skills_root = _capabilities_root()
     complete = True  # did we get a usable is_empty() from EVERY requested capability?
     for name in caps:
-        abstract_path = skills_root / name / "scripts" / "abstract.py"
+        abstract_path = _skill_dir("capabilities", name) / "scripts" / "abstract.py"
         if not abstract_path.exists():
             complete = False
             continue
@@ -6154,6 +6320,13 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     CODE guarantee for every one of those callers at once — general, not benchmark- or
     algorithm-specific — instead of prompted behaviour that a run can skip.
     """
+    # Every route that burns the test seal (act.py, measure.py, host.py's fallback) comes through
+    # here, so the sealed eval surface (#762) is checked here too, before anything is spent.
+    rep = integrity.check_run_eval_surface(Path(run_dir.root) / "private", run_dir.events_path)
+    if rep is not None and not rep.ok:
+        changed = sorted({*rep.modified, *rep.added, *rep.removed})
+        run_dir.log_event("tamper", verb="finalize", verdict="tamper", changed=changed, reason=rep.reason)
+        raise integrity.EvalSurfaceTampered(f"finalize refused: {rep.reason}")
     run_dir.begin_test_attempt()
     # A seed test score carried over by reuse_baseline (same seed bytes, same frozen split) stands
     # in for re-scoring the seed on test — the test rollouts of the seed are the costliest eval.

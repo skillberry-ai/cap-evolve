@@ -47,7 +47,7 @@ test above. Switches: [`references/ablation.md`](references/ablation.md).
 
 ```bash
 R="<run_dir from the handoff>"; P="<project dir>"
-S="${CAPEVOLVE_SKILLS_DIR:?set to the skills/ dir}"; A="$S/algorithms/agent-optimize/scripts"
+# R, P, A, DIAGNOSE, EVALUATE, REPORT are set by the briefing (absolute paths; do not reset them).
 mkdir -p "$R/work"
 python "$A/spend.py" --run-dir "$R" --project "$P"      # parses stop_condition; ask the user if constraints.ambiguous
 python "$A/digest.py" --run-dir "$R" --project "$P"     # first line must NOT start with "!! CONFIG"
@@ -61,7 +61,7 @@ present (benchmark facts only; ignore its "one edit" advice).
 ## The loop
 
 ```bash
-python "$S/phases/diagnose/scripts/run.py" --run-dir "$R" --tag "$BEST" --split val --cluster v2 > /dev/null
+python "$DIAGNOSE/scripts/run.py" --run-dir "$R" --tag "$BEST" --split val --cluster v2 > /dev/null
 python "$A/digest.py" --run-dir "$R" --project "$P"
 ```
 
@@ -149,17 +149,26 @@ rollout. Without the flag, nothing here runs and the loop below is unchanged.
 
 ```bash
 python "$A/act.py" finalize --run-dir "$R" --project "$P" --n-confirm 3
-python "$S/phases/report/scripts/run.py" --run-dir "$R"
+python "$REPORT/scripts/run.py" --run-dir "$R"
 ```
 
-Confirms the champion on full val with fresh seeds, tests it against the seed, seals test ONCE, writes
+Confirms the champion on full val with fresh seeds (with `cost_gating` on, the default, the
+confirmation is judged on those fresh trials only, not pooled with the selection-era trials that
+picked it, and the pooled verdict is recorded as a secondary field `pooled_verdict_vs_seed`; with
+`cost_gating` off the confirmation stays pooled, uses the posterior judge, is marked
+`fresh_only: false`, and records no `pooled_verdict_vs_seed`), tests it against the seed, seals test ONCE, writes
 `final.json`. If the confirm does not accept, finalize refuses to seal (`--seal-anyway REASON` records
 "no accepted change"). Report refusals unsoftened: `best_id == seed` is a null result with a diagnosed
 cause; an empty split is `empty`, not 0.0; a no-holdout spec is a FIT metric. No finalize, no result.
 
 ## Invariants
 
-Core enforces the split seal, val-only gating and the tamper guard. Yours: never hand a subset result to
+Enforced by the scripts: test is scored once, by `finalize` only (the split seal); promote and the
+confirmation gate read val only. Eval-surface guard: the project's `adapters/`, `tasks/`, `adapter.py`,
+`*scorer*.py` and `tasks*` files are hashed at baseline; `promote` and `finalize` re-hash them and refuse
+with a `tamper` event if any changed (a project with none of these files is tamper-unknown, rc 2). It does
+not cover files elsewhere, a forged gate record, or a renamed run folder. Recording rules and all limits:
+[`references/eval-surface.md`](references/eval-surface.md). Yours: never hand a subset result to
 `gate_check.py`; every round leaves run-dir artifacts (JOURNAL.md entry in `work/TAG`, DIAGNOSIS.json);
 report a broken framework file, do not work around it. Wait for finalize to exit or the seal is wasted.
 
@@ -174,5 +183,6 @@ One level deep; load only when the digest points there.
 - [`references/ablation.md`](references/ablation.md) — the seven switches. **Load** before disabling any.
 - [`references/tool-edit-lessons.md`](references/tool-edit-lessons.md) — edit forms, guard closure. **Load** before editing a surface the first time or after a stuck cluster.
 - [`references/helpers.md`](references/helpers.md) — when to codify a procedure into a deterministic helper, and the lint/smoke it must pass. **Load** when the surface allows scripts and a procedure recurs.
+- [`references/eval-surface.md`](references/eval-surface.md) — when the manifest is recorded, symlinks, and what the tamper guard does not cover. **Load** when promote/finalize refuses with `tamper`.
 - [`references/stats.md`](references/stats.md) — what the numbers resolve, sign test. **Load** when a result surprises you.
 - [`references/legacy.md`](references/legacy.md) — all switches off: pointer to the archived round-loop docs. **Load** only in legacy mode (old SKILL sections live in docs/archive/agent-optimize-legacy/legacy-SKILL.md).
