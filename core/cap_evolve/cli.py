@@ -1435,7 +1435,8 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
     max_usd_cap = float(spec.get("max_usd", 0) or 0)
     has_flag = bool(opt_row.get("usd_budget_flag"))
     per_call = float(spec.get("optimizer_usd_per_iter", 0) or 0) if has_flag else 0.0
-    hc2_on = bool(spec.get("hc2")) and spec.get("algorithm_skill", "hill-climb") == "hill-climb"
+    hc2_on = (bool(spec.get("hc2"))
+              and _resolve_algorithm(str(spec.get("algorithm_skill") or "hill-climb"))[0] == "hill-climb")
     calls_per_iter = None
     summaries_on = False
     if per_call > 0:
@@ -1477,9 +1478,7 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
                "does not bound the total.") if reasons else ""
         per_call_txt = (f" Each optimizer call is capped at ${per_call:g} (optimizer_usd_per_iter)"
                         + (", but" + why if why else "."))
-        if iter_cost is not None:
-            per_call_txt += " The ceiling assumes feedback summaries are off, as in this shell."
-        elif summaries_on:
+        if summaries_on and iter_cost is None:
             per_call_txt += " (Feedback summaries are on in this shell.)"
     if opt_unknown:
         if cap_name in ("max_optimizer_usd", "max_usd"):
@@ -1487,7 +1486,8 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
                     if iter_cost is not None else "above it by up to one iteration's optimizer cost")
             bound_txt = (f"The run stops after the iteration that crosses {cap_name} = "
                          f"${float(spec[cap_name]):g}, so it can end {over}."
-                         + ("" if iter_cost is not None else per_call_txt))
+                         + (" The ceiling assumes feedback summaries are off, as in this shell."
+                            if iter_cost is not None else per_call_txt))
             if iter_cost is None:
                 bound_txt += " That overshoot is not known up front, so no dollar ceiling is shown."
         elif cap_name:

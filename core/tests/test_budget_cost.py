@@ -425,6 +425,17 @@ def test_estimate_per_call_ceiling_with_hc2(tmp_path, monkeypatch):
     assert _agentic_bound(tmp_path, monkeypatch, hc2="on")["bound_usd"] == 64.0
 
 
+def test_estimate_hc2_counts_for_legacy_algorithm_names(tmp_path, monkeypatch):
+    for name in ("all-at-once", "cyclic", "hardest-first"):
+        oc = _agentic_bound(tmp_path, monkeypatch, hc2=True, algorithm_skill=name)
+        assert oc["bound_usd"] == 64.0
+
+
+def test_estimate_cumulative_cap_overshoot_says_summaries_off(tmp_path, monkeypatch):
+    oc = _agentic_bound(tmp_path, monkeypatch, max_usd=5)
+    assert "as in this shell" in oc["note"]
+
+
 def test_estimate_per_call_ceiling_smaller_bound_wins(tmp_path, monkeypatch):
     oc = _agentic_bound(tmp_path, monkeypatch, max_optimizer_usd=50)
     assert oc["bound_usd"] == 8.0
