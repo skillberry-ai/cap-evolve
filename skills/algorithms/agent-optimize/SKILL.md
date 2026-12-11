@@ -23,7 +23,10 @@ Details only when needed: [`references/stats.md`](references/stats.md).
 
 ## Setup
 
-The loop REQUIRES the new engine. Put this in `capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`):
+This loop (`digest.py` / `act.py`) is used only when `dag_parallel` AND `active_eval` are both on. With the
+stock defaults (`active_eval` is OFF) the host briefs the legacy loop instead
+(`docs/archive/agent-optimize-legacy/legacy-SKILL.md`), not this file. To use this loop, put this in
+`capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`):
 
 ```yaml
 optimizer:
@@ -31,8 +34,16 @@ optimizer:
              failure_clustering: true, pregate: true, context_digest: true}
 ```
 
-Stock default has `active_eval` OFF: `probe --auto` then silently runs FULL val. The digest prints
-`!! CONFIG: ...` at the top (after any INFRA line) when any switch is off; fix it before looping. Switches: [`references/ablation.md`](references/ablation.md).
+What `act.py promote` does when this engine is on: `cost_gating` on judges a candidate with the
+`reward_gated` test (`gate_check --mode reward_gated`; its accept threshold is split for `looks` (default 8), but nothing
+counts re-runs, so the 8-look limit is not enforced). With `cost_gating` off it uses the posterior rule
+(`posterior.py`) instead; the legacy loop's `gate_check` falls back to its legacy mode. The posterior rule's
+low false-accept rate (1.6-3.6% in simulation, see issue #764) holds for ONE fixed candidate/champion pair
+judged repeatedly as evidence grows. It does not cover many candidates, merges, adaptive proposals or
+generalization to test. Report the resolved switches with any result. The digest prints `!! CONFIG: ...` at
+the top (after any INFRA line) when any switch is off; fix it before looping if you want the full engine. With
+`promotion_rule: P`, `promote` uses the screen-and-confirm rule from `cap_evolve.promotion` instead of either
+test above. Switches: [`references/ablation.md`](references/ablation.md).
 
 ```bash
 R="<run_dir from the handoff>"; P="<project dir>"

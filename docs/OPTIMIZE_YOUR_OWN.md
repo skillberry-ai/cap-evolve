@@ -43,10 +43,12 @@ it. Here is everything intake needs (fill each field; leave a field blank only i
 you want intake to ask):
 
 # 1. CAPABILITY  (what gets optimized — a COPY is edited each iteration; the original is never touched)
-- type:    <one or a list of: system-prompt | tools | mcp-tool | skill-package>
+- type:    <one or a list of: system-prompt | tools | mcp-tool | skill-package | agent-harness>
            # system-prompt = a prompt/policy text file; tools = the agent's OWN tools;
            # mcp-tool = tools served by an EXTERNAL MCP server (only docs/exposed-set edits);
-           # skill-package = an Agent Skill dir (SKILL.md + refs + scripts). Combine, e.g. [system-prompt, tools].
+           # skill-package = an Agent Skill dir (SKILL.md + refs + scripts);
+           # agent-harness = the loop/context/memory/retry/sampling settings around the model
+           # (harness.json + memory/lessons.jsonl + hooks/). Combine, e.g. [system-prompt, tools].
 - seed:    <path to the seed artifact to optimize, e.g. policy/policy.md | tools.json | skills/<name>/>
 - NOTE for `tools`: the optimizer may edit tool docstrings/descriptions AND tool
            behavior/code, AND add/remove COMPOSITE tools that call existing tools
@@ -80,11 +82,11 @@ you want intake to ask):
 - source:     <the benchmark's own verifier  OR  your score() function in adapter.py>
 - feedback:   must be GENERAL and gold-SAFE — it is the learning signal; never leak the gold answer
 - objective:  maximize mean reward on the VAL split
-- metrics_display:   <optional names to also SHOW, e.g. [accuracy, latency_ms]; empty = just the primary reward>
-- metric_primary:    <which name GATES accept/reject; blank = the reward scalar itself>
-- metric_directions: <parallel to metrics_display: higher | lower per metric>
-                      # secondaries are display-only (dashboard/results JSON); ONLY the primary (= reward) gates.
-                      # your score() returns them via Score.metrics — see docs/ADAPTER_CONTRACT.md
+- gate metric: the adapter's `primary` score (the scalar reward score() returns). Multi-objective gate modes (`pareto`, `epsilon_constraint`, `reward_gated`) also use cost; extra `Score.metrics` numbers are shown only, unless you declare them as a `reward_gated` objective with `source: metric:<name>`; the reserved `metric_*` keys never gate.
+                      # extra numbers go in Score.metrics and are shown only (unless declared as objectives) — see docs/ADAPTER_CONTRACT.md
+- metrics_display / metric_primary / metric_directions:
+                      # RESERVED, NOT USED YET: these spec keys have no effect today (no code reads
+                      # them; `cap-evolve doctor` warns if you set them). Leave them blank.
 
 # 5. OPTIMIZER  (proposes the edits) + MODEL + CREDENTIALS
 - optimizer:   <claude-code | codex | gemini-cli | opencode | cursor | droid | copilot | kimi | pi | antigravity | openclaw | ibm-bob | generic | mock>
@@ -149,7 +151,7 @@ Start from the closest example and edit its `adapter.py`:
 resolves the name via `skills/optimizers/registry.yaml`:
 
 ```yaml
-capabilities:    [system-prompt, tools]   # any of: system-prompt | tools | mcp-tool | skill-package
+capabilities:    [system-prompt, tools]   # any of: system-prompt | tools | mcp-tool | skill-package | agent-harness
 optimizer_skill: claude-code              # ← swap: codex | gemini-cli | opencode | cursor | droid | copilot | kimi | pi | antigravity | openclaw | ibm-bob | generic | mock
 algorithm_skill: hill-climb               # hill-climb (--focus all|cyclic|hardest-first) | gepa | skillopt | agent-optimize (REQUIRES orchestration_mode: agent). evograph is deprecated.
 num_trials: 4

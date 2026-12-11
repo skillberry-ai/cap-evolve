@@ -239,7 +239,11 @@ def test_confirm_stratum_numbers_stay_out_of_events_jsonl(tmp_path):
         leaked = [e for e in events if e.get("split") == "confirm" or "conf_" in str(e.get("tag", ""))
                   or "__seq" in str(e.get("tag", "")) or "ctrl_" in str(e.get("tag", ""))
                   or str(e.get("tag", "")).startswith("final__")]
-        assert leaked == [], leaked
+        # confirm-stratum events may appear (liveness) but never with a score
+        assert all(e["kind"] in ("eval_start", "eval_progress", "evaluate") for e in leaked), leaked
+        for e in leaked:
+            assert not ({"reward", "stderr", "running_mean"} & set(e)), e
+        assert any(e["kind"] == "eval_start" for e in leaked)
         if rd is run_dir:                                              # rungs (F) are still logged
             assert any(e.get("split") == "feedback" and e["kind"] == "evaluate" for e in events)
         sealed = [json.loads(l) for l in (rd.private_dir / "p2_confirm.jsonl").read_text().splitlines()]
