@@ -23,7 +23,10 @@ Details only when needed: [`references/stats.md`](references/stats.md).
 
 ## Setup
 
-The loop REQUIRES the new engine. Put this in `capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`):
+This loop (`digest.py` / `act.py`) is used only when `dag_parallel` AND `active_eval` are both on. With the
+stock defaults (`active_eval` is OFF) the host briefs the legacy loop instead
+(`docs/archive/agent-optimize-legacy/legacy-SKILL.md`), not this file. To use this loop, put this in
+`capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`):
 
 ```yaml
 optimizer:
@@ -31,8 +34,16 @@ optimizer:
              failure_clustering: true, pregate: true, context_digest: true}
 ```
 
-Stock default has `active_eval` OFF: `probe --auto` then silently runs FULL val. The digest prints
-`!! CONFIG: ...` at the top (after any INFRA line) when any switch is off; fix it before looping. Switches: [`references/ablation.md`](references/ablation.md).
+What `act.py promote` does when this engine is on: `cost_gating` on judges a candidate with the
+`reward_gated` test (`gate_check --mode reward_gated`; its accept threshold is split for `looks` (default 8), but nothing
+counts re-runs, so the 8-look limit is not enforced). With `cost_gating` off it uses the posterior rule
+(`posterior.py`) instead; the legacy loop's `gate_check` falls back to its legacy mode. The posterior rule's
+low false-accept rate (1.6-3.6% in simulation, see issue #764) holds for ONE fixed candidate/champion pair
+judged repeatedly as evidence grows. It does not cover many candidates, merges, adaptive proposals or
+generalization to test. Report the resolved switches with any result. The digest prints `!! CONFIG: ...` at
+the top (after any INFRA line) when any switch is off; fix it before looping if you want the full engine. With
+`promotion_rule: P`, `promote` uses the screen-and-confirm rule from `cap_evolve.promotion` instead of either
+test above. Switches: [`references/ablation.md`](references/ablation.md).
 
 ```bash
 R="<run_dir from the handoff>"; P="<project dir>"
@@ -153,16 +164,20 @@ cause; an empty split is `empty`, not 0.0; a no-holdout spec is a FIT metric. No
 ## Invariants
 
 Enforced by the scripts: test is scored once, by `finalize` only (the split seal); promote and the
-confirmation gate read val only. Eval-surface guard: the first `act.py` call that names `--project`
-hashes the project's `adapters/` and `tasks/` folders and its top-level `adapter.py`, `*scorer*.py`
+confirmation gate read val only. Eval-surface guard: the baseline step (seed snapshot) records the manifest for the project the run was started with (the `project` of its `spec_resolved`/`run_config` event, else the standard sibling `<work>/.capevolve/project`; if neither is found nothing is recorded); otherwise the first `act.py` call that names `--project` does, with a
+late-seal warning if the baseline is already scored. If it is still missing at promote/finalize it is recorded then,
+with a loud `late` warning and event (it cannot catch earlier edits). It hashes the project's `adapters/` and `tasks/` folders and its top-level `adapter.py`, `*scorer*.py`
 and `tasks*` files into the run's private area; `promote` (and every accept) and `finalize` re-hash
 them and refuse with a `tamper` event naming the changed files if any was edited, added, removed or
 re-pointed (`best_id` and the test seal untouched). Symlinks (a linked `adapters/` folder or a linked
 `adapter.py`, also to outside the project) are followed: the target's content and resolved path are
 sealed. A project with none of these files refuses promote/finalize as tamper-unknown (rc 2). Not
 covered: files elsewhere in the project (or imported from outside these folders), `__pycache__`/`.pyc`,
-and a run whose manifest (`private/eval_surface.json`) was itself edited or deleted (a deleted one is
-re-recorded from the current files). Yours: never hand a subset result to
+and a run whose manifest (`private/eval_surface.json`) was itself edited (a deleted one is
+re-recorded from the current files, flagged late). Also not covered: the gate record `commit.py` trusts
+(`_newest_gate_record`) is read from `events.jsonl` and any `work/*.json` round table, files the agent can
+write, so a forged record bypasses the check; and the re-use ledger identifies runs by folder name, so
+a run in another base folder (or a renamed one) is not seen. Yours: never hand a subset result to
 `gate_check.py`; every round leaves run-dir artifacts (JOURNAL.md entry in `work/TAG`, DIAGNOSIS.json);
 report a broken framework file, do not work around it. Wait for finalize to exit or the seal is wasted.
 

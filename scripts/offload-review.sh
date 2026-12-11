@@ -171,7 +171,7 @@ if [ "$round" -gt "$max_rounds" ]; then
   exit 2
 fi
 
-git -C "$main" fetch -q origin "$head_ref" "$base_ref"
+git -C "$main" fetch -q origin "pull/$pr/head" "$base_ref"
 
 wt_of() { echo "$main/.claude/worktrees/review-pr$pr-$1-r$2"; } # <backend> <reviewer>
 

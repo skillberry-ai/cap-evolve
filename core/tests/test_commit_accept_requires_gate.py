@@ -274,7 +274,7 @@ def test_act_commit_cancels_promote_gate_on_refusal(tmp_path):
     orig = act.sh
     act.sh = lambda cmd: (2, "{}", "")
     try:
-        rc, _ = act.commit(Ctx(), "candB", "accept", "n", [])
+        rc, _ = act.commit(Ctx(), "candB", "accept", "n", [], verdict="accept", reference="seed")
     finally:
         act.sh = orig
     assert rc == 2
@@ -304,3 +304,238 @@ def test_provisional_then_real_grow_accept_then_commit_accepts(tmp_path):
     p = r.commit("candA", w)
     assert p.returncode == 0, p.stdout + p.stderr
     assert r.best() == "candA"
+
+
+# --- gate strictness is recorded and enforced (#1011 review) -------------------------------
+
+def _write_spec(r, text):
+    d = r.rd.root.parent / "project"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "capevolve.yaml").write_text(text, encoding="utf-8")
+
+
+def test_looser_gate_k_se_than_spec_is_refused(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, "gate_k_se: 1.0\n")
+    w = r.mk("candA", 12)
+    p = r.run("gate_check.py", "--candidate", "candA", "--k-se", "0")
+    assert json.loads(p.stdout)["verdict"] == "accept"
+    p = r.commit("candA", w)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert "looser" in p.stdout
+    assert r.best() == "seed"
+
+
+def test_significant_mode_against_a_paired_spec_is_refused(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, "gate_mode: paired\n")
+    w = r.mk("candA", 12)
+    p = r.run("gate_check.py", "--candidate", "candA", "--mode", "significant", "--k-se", "0.2")
+    assert json.loads(p.stdout)["verdict"] == "accept"
+    p = r.commit("candA", w)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert "looser" in p.stdout and r.best() == "seed"
+
+
+def test_looser_gate_with_accept_without_gate_records_the_reason(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, "gate_k_se: 1.0\n")
+    w = r.mk("candA", 12)
+    r.run("gate_check.py", "--candidate", "candA", "--k-se", "0")
+    p = r.commit("candA", w, "--accept-without-gate", "my reason")
+    assert p.returncode == 0, p.stdout + p.stderr
+    evs = _events(r.rd)
+    ov = [e for e in evs if e["kind"] == "accept_without_gate"]
+    assert ov and ov[-1]["reason"] == "my reason" and ov[-1]["looser_settings"]
+    acc = [e for e in evs if e["kind"] == "accept"][-1]
+    assert acc["accepted_without_gate"] == "my reason"
+    assert acc["gate_settings"]["k_se"] == 0.0
+
+
+def test_normal_gate_accept_commits_and_event_carries_settings(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, "gate_k_se: 1.0\n")
+    w = r.mk("candA", 12)
+    assert r.gate("candA") == "accept"
+    p = r.commit("candA", w)
+    assert p.returncode == 0, p.stdout + p.stderr
+    g = [e for e in _events(r.rd) if e["kind"] == "gate_check"][-1]
+    assert g["k_se"] == 1.0 and "threshold" in g and "candidate_min_trial" in g
+    acc = [e for e in _events(r.rd) if e["kind"] == "accept"][-1]
+    assert acc["gate_settings"]["k_se"] == 1.0
+
+
+def test_act_commit_without_measured_verdict_does_not_pass(tmp_path):
+    if str(_S) not in sys.path:
+        sys.path.insert(0, str(_S))
+    import act
+    r = _Real(tmp_path)
+    w = r.mk("candA", 12)
+    proj = tmp_path / "proj"
+    (proj / "adapters").mkdir(parents=True)
+    (proj / "adapters" / "adapter.py").write_text("class Adapter: pass\n", encoding="utf-8")
+
+    class Ctx:
+        root = str(r.rd.root)
+        run_dir = r.rd
+        project = str(proj)
+
+        def work(self, tag):
+            return str(w)
+
+    rc, _ = act.commit(Ctx(), "candA", "accept", "n", ["--val", "1.0", *_J])
+    assert rc == 2
+    assert not [e for e in _events(r.rd) if e["kind"] == "promote_gate" and e["verdict"] == "accept"]
+    assert r.best() == "seed"
+
+
+def test_looser_gate_checked_against_the_runs_own_spec_file(tmp_path):
+    r = _Real(tmp_path)
+    d = r.rd.root.parent / "project"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "capevolve.agentopt.yaml").write_text("gate_k_se: 1.0\n", encoding="utf-8")
+    r.rd.log_event("run_config", spec=str(d / "capevolve.agentopt.yaml"))
+    w = r.mk("candA", 12)
+    r.run("gate_check.py", "--candidate", "candA", "--k-se", "0")
+    p = r.commit("candA", w)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert r.best() == "seed"
+
+
+def test_round_table_k_se_is_checked(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, "gate_k_se: 1.0\n")
+    w = r.mk("candA", 12)
+    (r.rd.root / "work").mkdir(exist_ok=True)
+    (r.rd.root / "work" / "round_i0.json").write_text(json.dumps(
+        {"parent": {"tag": "seed"},
+         "candidates": [{"tag": "candA", "verdict": "accept", "k_se": 0.0}]}), encoding="utf-8")
+    p = r.commit("candA", w)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert r.best() == "seed"
+
+
+def test_strict_mode_against_paired_spec_is_refused(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, "gate_mode: paired\ngate_k_se: 1.0\n")
+    w = r.mk("candA", 12)
+    r.run("gate_check.py", "--candidate", "candA", "--mode", "strict", "--k-se", "1.0")
+    p = r.commit("candA", w)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert r.best() == "seed"
+
+
+def test_round_table_strict_mode_against_paired_spec_is_refused(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, "gate_mode: paired\ngate_k_se: 1.0\n")
+    w = r.mk("candA", 12)
+    r.run("gate_check.py", "--candidate", "candA", "--mode", "strict", "--k-se", "1.0")
+    (r.rd.root / "work").mkdir(exist_ok=True)
+    (r.rd.root / "work" / "round_i0.json").write_text(json.dumps(
+        {"parent": {"tag": "seed"},
+         "candidates": [{"tag": "candA", "verdict": "accept", "k_se": 1.0,
+                         "mode": "strict"}]}), encoding="utf-8")
+    p = r.commit("candA", w)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert r.best() == "seed"
+
+
+def _be(r, w, tmp_path, monkeypatch):
+    import types
+    if str(_S) not in sys.path:
+        sys.path.insert(0, str(_S))
+    import conductor_backend
+    from cap_evolve import harness
+    proj = tmp_path / "proj"
+    (proj / "adapters").mkdir(parents=True, exist_ok=True)
+    (proj / "adapters" / "adapter.py").write_text("class Adapter: pass\n", encoding="utf-8")
+
+    class Ctx:
+        root = str(r.rd.root)
+        run_dir = r.rd
+        project = str(proj)
+
+        def work(self, tag):
+            return str(w)
+
+    monkeypatch.setattr(harness, "split_result_from_rollouts",
+                        lambda *a, **k: types.SimpleNamespace(per_task={"t": 1.0}, reward=1.0))
+    be = types.SimpleNamespace(run_dir=r.rd, ctx=Ctx(), cfg=types.SimpleNamespace(p2=False),
+                               _rediagnose=lambda tag: None)
+    return conductor_backend, be
+
+
+def test_realbackend_commit_accept_on_never_gated_candidate_is_refused(tmp_path, monkeypatch):
+    import pytest
+    r = _Real(tmp_path)
+    w = r.mk("candA", 12)
+    cb, be = _be(r, w, tmp_path, monkeypatch)
+    with pytest.raises(RuntimeError, match="refused"):
+        cb.RealBackend.commit_accept(be, "candA", {})
+    assert not [e for e in _events(r.rd) if e["kind"] == "promote_gate" and e["verdict"] == "accept"]
+    assert r.best() == "seed"
+
+
+def test_realbackend_commit_accept_logs_the_measured_reference(tmp_path, monkeypatch):
+    r = _Real(tmp_path)
+    w = r.mk("candA", 12)
+    assert r.gate("candA") == "accept"
+    cb, be = _be(r, w, tmp_path, monkeypatch)
+    cb.RealBackend.commit_accept(be, "candA", {}, verdict="accept", reference="seed")
+    g = [e for e in _events(r.rd) if e["kind"] == "promote_gate"][0]
+    assert g["verdict"] == "accept" and g["reference"] == "seed"
+    assert r.best() == "candA"
+
+
+# --- round.py gates at the spec's threshold and records it (T-103) -------------------------
+
+_THRESH_SPEC = "gate_mode: threshold\ngate_threshold: 0.05\n"
+
+
+def _round_row_with_threshold(r, threshold):
+    (r.rd.root / "work").mkdir(exist_ok=True)
+    (r.rd.root / "work" / "round_i0.json").write_text(json.dumps(
+        {"parent": {"tag": "seed"},
+         "candidates": [{"tag": "candA", "verdict": "accept", "mode": "threshold",
+                         "threshold": threshold}]}), encoding="utf-8")
+
+
+def test_round_table_looser_threshold_than_spec_is_refused(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, _THRESH_SPEC)
+    w = r.mk("candA", 12)
+    _round_row_with_threshold(r, 0.0)
+    p = r.commit("candA", w)
+    assert p.returncode == 2, p.stdout + p.stderr
+    assert "threshold" in p.stdout
+    assert r.best() == "seed"
+
+
+def test_round_table_threshold_at_spec_value_commits(tmp_path):
+    r = _Real(tmp_path)
+    _write_spec(r, _THRESH_SPEC)
+    w = r.mk("candA", 12)
+    _round_row_with_threshold(r, 0.05)
+    p = r.commit("candA", w)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert r.best() == "candA"
+
+
+def test_round_default_threshold_comes_from_the_runs_logged_spec(tmp_path):
+    sys_path = str(Path(__file__).resolve().parents[2] / "skills/algorithms/agent-optimize/scripts")
+    sys.path.insert(0, sys_path)
+    try:
+        import round as round_mod
+    finally:
+        sys.path.remove(sys_path)
+    r = _Real(tmp_path)
+    d = r.rd.root.parent / "project"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "capevolve.yaml").write_text("gate_mode: paired\n", encoding="utf-8")
+    (d / "capevolve.agentopt.yaml").write_text(_THRESH_SPEC, encoding="utf-8")
+    r.rd.log_event("run_config", spec=str(d / "capevolve.agentopt.yaml"))
+    # concurrency over the cap returns 2 right after the threshold is resolved
+    rc = round_mod._main(["--run-dir", str(r.rd.root), "--project", str(d), "--mode", "threshold",
+                          "--candidates", "candA", "--n-trials", "1", "--concurrency", "100000"])
+    assert rc == 2
+    assert round_mod._GATE_THRESHOLD == 0.05

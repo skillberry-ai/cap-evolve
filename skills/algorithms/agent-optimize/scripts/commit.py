@@ -109,8 +109,10 @@ def _memory_skill_from_spec(run_dir: RunDir) -> str | None:
     lines only, from ``<base>/project/capevolve.yaml`` next to the run dir. Best-effort — a
     missing/unreadable spec just means the default (``md-files``) applies, same as today.
     """
-    spec_path = run_dir.root.parent / "project" / "capevolve.yaml"
-    if not spec_path.is_file():
+    from cap_evolve.specfile import resolve_spec_path
+
+    spec_path = resolve_spec_path(run_dir, run_dir.root.parent / "project")
+    if spec_path is None or not spec_path.is_file():
         return None
     try:
         for line in spec_path.read_text(encoding="utf-8").splitlines():
@@ -120,6 +122,73 @@ def _memory_skill_from_spec(run_dir: RunDir) -> str | None:
     except OSError:
         pass
     return None
+
+
+def _spec_value(run_dir: RunDir, key: str):
+    """``key`` from the spec THIS run was started with (run_config/spec_resolved), or None.
+
+    Falls back to ``<base>/project/capevolve.yaml`` when the run logged no spec path.
+    """
+    spec: dict = {}
+    try:
+        from cap_evolve.specfile import spec_for_run
+        spec = spec_for_run(run_dir) or {}
+    except Exception:  # noqa: BLE001
+        spec = {}
+    if not spec:
+        fallback = run_dir.root.parent / "project" / "capevolve.yaml"
+        try:
+            from cap_evolve.specfile import read_yaml
+            return read_yaml(fallback.read_text(encoding="utf-8")).get(key)
+        except Exception:  # noqa: BLE001
+            return None
+    return spec.get(key)
+
+
+def _spec_number(run_dir: RunDir, key: str) -> float | None:
+    v = _spec_value(run_dir, key)
+    try:
+        return None if v is None else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _spec_known(run_dir: RunDir) -> bool:
+    try:
+        from cap_evolve.specfile import resolve_spec_path
+        if resolve_spec_path(run_dir) is not None:
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return (run_dir.root.parent / "project" / "capevolve.yaml").is_file()
+
+
+def _looser_gate_settings(run_dir: RunDir, rec: dict) -> list[str]:
+    """Ways the gate run behind ``rec`` was looser than the run's spec (mode / k_se / threshold)."""
+    if not _spec_known(run_dir) or rec.get("kind") == "promote_gate" and rec.get("k_se") is None:
+        return []
+    out = []
+    want_m = str(_spec_value(run_dir, "gate_mode") or "paired")
+    # The allow-list: for each spec mode, the recorded modes that count as at least as strict. Any
+    # other mode among the loose ones (significant / strict / threshold) is looser than the spec's.
+    # pareto / epsilon_constraint / reward_gated judge something else, so they are not compared.
+    allowed = {"paired": {"paired"}, "significant": {"significant", "paired"},
+               "strict": {"strict", "paired"}, "threshold": {"threshold", "paired"}}.get(want_m, {want_m})
+    if rec.get("mode") in ("significant", "strict", "threshold") and rec["mode"] not in allowed:
+        out.append(f"mode {rec['mode']} is looser than spec gate_mode {want_m}")
+    if rec.get("allow_regression") and want_m != "reward_gated":
+        out.append("allow_regression is on, which the spec's gate does not allow")
+    if rec.get("k_se") is not None and want_m != "reward_gated":
+        want_k = _spec_number(run_dir, "gate_k_se")
+        want_k = 0.2 if want_k is None else want_k
+        if float(rec["k_se"]) < want_k:
+            out.append(f"k_se {rec['k_se']} < spec gate_k_se {want_k}")
+    if rec.get("threshold") is not None:
+        want_t = _spec_number(run_dir, "gate_threshold")
+        want_t = 0.0 if want_t is None else want_t
+        if float(rec["threshold"]) < want_t:
+            out.append(f"threshold {rec['threshold']} < spec gate_threshold {want_t}")
+    return out
 
 
 def _round_gate_numbers(run_dir: RunDir, candidate_id: str) -> dict:
@@ -471,6 +540,9 @@ def _newest_gate_record(run_dir: RunDir, candidate_id: str) -> dict | None:
     recs: list[tuple[float, int, dict]] = []
     work = run_dir.root / "work"
     if work.is_dir():
+        # Round-table records are ordered by file mtime. That is safe only because nothing rewrites an
+        # old round table (a re-gate writes a new ``.rN.json`` beside it); a touched old file would
+        # look newest.
         for log in work.iterdir():
             if not log.is_file() or log.suffix != ".json":
                 continue
@@ -486,7 +558,10 @@ def _newest_gate_record(run_dir: RunDir, candidate_id: str) -> dict | None:
                     parent = payload.get("parent")
                     ref = parent.get("tag") if isinstance(parent, dict) else None
                     recs.append((mt, 0, {"verdict": row.get("verdict"), "reference": ref,
-                                         "kind": "round_table"}))
+                                         "kind": "round_table",
+                                         "k_se": row.get("k_se"),
+                                         "mode": row.get("mode"),
+                                         "threshold": row.get("threshold")}))
     try:
         with run_dir.events_path.open(encoding="utf-8") as f:
             for n, line in enumerate(f):
@@ -498,7 +573,9 @@ def _newest_gate_record(run_dir: RunDir, candidate_id: str) -> dict | None:
                         and str(ev.get("candidate")) == str(candidate_id)):
                     recs.append((float(ev.get("t") or 0), 1 + n, {
                         "verdict": ev.get("verdict"), "reference": ev.get("reference"),
-                        "kind": ev["kind"]}))
+                        "kind": ev["kind"], "mode": ev.get("mode"),
+                        **{k: ev.get(k) for k in ("k_se", "threshold", "allow_regression",
+                                                   "candidate_min_trial")}}))
     except FileNotFoundError:
         pass
     if not recs:
@@ -748,6 +825,7 @@ def main(argv=None) -> int:
     # (a round-table row, or the promote_gate event act.py promote writes). Else exit 2.
     accepted_without_gate = None
     gate_reference = None
+    gate_settings = None
     if accepted:
         rec = _newest_gate_record(run_dir, args.candidate_id)
         # The newest gate record must be an accept AND must have compared against the champion
@@ -760,9 +838,26 @@ def main(argv=None) -> int:
                    else [p.strip() for p in str(ref).split(",")]) if ref is not None else []
         passing = bool(rec and rec.get("verdict") == "accept" and ref is not None
                        and _reference_is_champion(run_dir, ref_ids))
+        loose = _looser_gate_settings(run_dir, rec) if rec and passing else []
+        if loose and not args.accept_without_gate:
+            print(json.dumps({
+                "error": f"--decision accept for {args.candidate_id}: its gate run used looser "
+                         f"settings than the run's spec ({'; '.join(loose)})",
+                "newest_gate_record": rec,
+                "fix": "re-run gate_check.py with the spec's settings, or pass "
+                       "--accept-without-gate REASON to override on the record",
+            }, indent=2))
+            return 2
+        if loose:
+            accepted_without_gate = args.accept_without_gate
+            run_dir.log_event("accept_without_gate", candidate=args.candidate_id,
+                              reason=accepted_without_gate, gate_verdict=rec.get("verdict"),
+                              looser_settings=loose)
         if rec:
             gate_verdict = rec.get("verdict")
         gate_reference = rec.get("reference") if rec else None
+        gate_settings = ({k: rec.get(k) for k in ("mode", "k_se", "threshold", "allow_regression",
+                                                  "candidate_min_trial")} if rec else None)
         if not passing:
             if not args.accept_without_gate:
                 print(json.dumps({
@@ -1027,7 +1122,7 @@ def main(argv=None) -> int:
                       val_unverified=args.val_unverified,
                       gate_verdict=gate_verdict, overrode_gate=overrode_gate,
                       accepted_without_gate=accepted_without_gate,
-                      gate_reference=gate_reference,
+                      gate_reference=gate_reference, gate_settings=gate_settings,
                       note=args.note,
                       reject_basis=args.reject_basis,
                       bypassed_screen_and_gate=bypassed_screen_and_gate,

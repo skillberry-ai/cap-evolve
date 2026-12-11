@@ -58,3 +58,15 @@ def test_normal_run_still_says_sealed_now_once(tmp_path, monkeypatch):
     row, payload = _measure(tmp_path, monkeypatch, override=False)
     assert row["status"] == "sealed now (once)"
     assert "test_rescore_override" not in payload
+
+
+def test_override_count_survives_a_malformed_final_json_count(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location("measure_count_test", SCRIPTS / "measure.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rd = RunDir.create(tmp_path)
+    for bad in ("many", [1], {"a": 1}):
+        fin = {"test_rescore_override": {"used": True, "count": bad}}
+        assert mod._override_count(rd, fin) == 1
+    assert mod._override_count(rd, {"test_rescore_override": {"used": True, "count": "3"}}) == 3

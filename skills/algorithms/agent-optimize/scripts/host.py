@@ -320,13 +320,23 @@ def _save_launch_args(run_dir: Path, argv: list[str]) -> None:
 GATE_CONCURRENCY = 8
 
 
-def _spec(project: Path, spec_path: Path | None) -> dict:
-    from cap_evolve.specfile import read_yaml
+def _spec(project: Path, spec_path: Path | None, run_dir: Path | None = None) -> dict:
+    from cap_evolve.specfile import read_spec_file, resolve_spec_path
 
-    path = spec_path or (project / "capevolve.yaml")
+    path = spec_path
+    if path is None and run_dir is not None:
+        # No --spec (an operator restarting a dead run by hand): use the spec the run was
+        # started with (its run_config event), as commit/round/screen/measure/spend do.
+        from types import SimpleNamespace
+        # only events.jsonl is read, so a run folder without state.json still works
+        path = resolve_spec_path(SimpleNamespace(events_path=Path(run_dir) / "events.jsonl"), project)
+    path = path or (project / "capevolve.yaml")
     if not path.exists():
         return {}
-    return read_yaml(path.read_text(encoding="utf-8")) or {}
+    # strict: a typo like `max_usd: "5` must fail with the line, not be read as '"5'.
+    # A file that is not UTF-8 (or cannot be read) is a SpecError too, not a traceback.
+    # main() turns it into a JSON error.
+    return read_spec_file(path)
 
 
 def _known_agents() -> list[str]:
@@ -1139,7 +1149,15 @@ def main(argv=None) -> int:
         print(json.dumps({"error": f"project dir not found: {project}"}, indent=2))
         return 2
 
-    spec = _spec(project, Path(args.spec).resolve() if args.spec else None)
+    from cap_evolve.specfile import SpecError
+    try:
+        spec = _spec(project, Path(args.spec).resolve() if args.spec else None, run_dir)
+    except SpecError as e:
+        print(json.dumps({"error": str(e),
+                          "fix": ("save the spec as UTF-8 text" if "not UTF-8" in str(e)
+                                  else "fix the spec at that line" if e.line
+                                  else "fix the spec file")}, indent=2))
+        return 2
     rounds = int(spec.get("max_iterations", 0) or 0) or 10
 
     if args.seal_only:
