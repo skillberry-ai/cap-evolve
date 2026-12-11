@@ -164,20 +164,11 @@ cause; an empty split is `empty`, not 0.0; a no-holdout spec is a FIT metric. No
 ## Invariants
 
 Enforced by the scripts: test is scored once, by `finalize` only (the split seal); promote and the
-confirmation gate read val only. Eval-surface guard: the baseline step (seed snapshot) records the manifest for the project the run was started with (the `project` of its `spec_resolved`/`run_config` event, else the standard sibling `<work>/.capevolve/project`; if neither is found nothing is recorded); otherwise the first `act.py` call that names `--project` does, with a
-late-seal warning if the baseline is already scored. If it is still missing at promote/finalize it is recorded then,
-with a loud `late` warning and event (it cannot catch earlier edits). It hashes the project's `adapters/` and `tasks/` folders and its top-level `adapter.py`, `*scorer*.py`
-and `tasks*` files into the run's private area; `promote` (and every accept) and `finalize` re-hash
-them and refuse with a `tamper` event naming the changed files if any was edited, added, removed or
-re-pointed (`best_id` and the test seal untouched). Symlinks (a linked `adapters/` folder or a linked
-`adapter.py`, also to outside the project) are followed: the target's content and resolved path are
-sealed. A project with none of these files refuses promote/finalize as tamper-unknown (rc 2). Not
-covered: files elsewhere in the project (or imported from outside these folders), `__pycache__`/`.pyc`,
-and a run whose manifest (`private/eval_surface.json`) was itself edited (a deleted one is
-re-recorded from the current files, flagged late). Also not covered: the gate record `commit.py` trusts
-(`_newest_gate_record`) is read from `events.jsonl` and any `work/*.json` round table, files the agent can
-write, so a forged record bypasses the check; and the re-use ledger identifies runs by folder name, so
-a run in another base folder (or a renamed one) is not seen. Yours: never hand a subset result to
+confirmation gate read val only. Eval-surface guard: the project's `adapters/`, `tasks/`, `adapter.py`,
+`*scorer*.py` and `tasks*` files are hashed at baseline; `promote` and `finalize` re-hash them and refuse
+with a `tamper` event if any changed (a project with none of these files is tamper-unknown, rc 2). It does
+not cover files elsewhere, a forged gate record, or a renamed run folder. Recording rules and all limits:
+[`references/eval-surface.md`](references/eval-surface.md). Yours: never hand a subset result to
 `gate_check.py`; every round leaves run-dir artifacts (JOURNAL.md entry in `work/TAG`, DIAGNOSIS.json);
 report a broken framework file, do not work around it. Wait for finalize to exit or the seal is wasted.
 
@@ -192,5 +183,6 @@ One level deep; load only when the digest points there.
 - [`references/ablation.md`](references/ablation.md) — the seven switches. **Load** before disabling any.
 - [`references/tool-edit-lessons.md`](references/tool-edit-lessons.md) — edit forms, guard closure. **Load** before editing a surface the first time or after a stuck cluster.
 - [`references/helpers.md`](references/helpers.md) — when to codify a procedure into a deterministic helper, and the lint/smoke it must pass. **Load** when the surface allows scripts and a procedure recurs.
+- [`references/eval-surface.md`](references/eval-surface.md) — when the manifest is recorded, symlinks, and what the tamper guard does not cover. **Load** when promote/finalize refuses with `tamper`.
 - [`references/stats.md`](references/stats.md) — what the numbers resolve, sign test. **Load** when a result surprises you.
 - [`references/legacy.md`](references/legacy.md) — all switches off: pointer to the archived round-loop docs. **Load** only in legacy mode (old SKILL sections live in docs/archive/agent-optimize-legacy/legacy-SKILL.md).
