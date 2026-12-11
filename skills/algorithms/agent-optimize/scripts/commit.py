@@ -109,8 +109,10 @@ def _memory_skill_from_spec(run_dir: RunDir) -> str | None:
     lines only, from ``<base>/project/capevolve.yaml`` next to the run dir. Best-effort — a
     missing/unreadable spec just means the default (``md-files``) applies, same as today.
     """
-    spec_path = run_dir.root.parent / "project" / "capevolve.yaml"
-    if not spec_path.is_file():
+    from cap_evolve.specfile import resolve_spec_path
+
+    spec_path = resolve_spec_path(run_dir, run_dir.root.parent / "project")
+    if spec_path is None or not spec_path.is_file():
         return None
     try:
         for line in spec_path.read_text(encoding="utf-8").splitlines():
