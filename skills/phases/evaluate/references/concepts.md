@@ -16,16 +16,23 @@ independent sources of noise:
 2. **Between-task variance** — tasks differ in difficulty, so the per-task means
    spread out. Captured as the variance of the per-task means.
 
-Reporting only one understates uncertainty. The honest figure folds both into a
-**combined standard error** of the overall mean:
+The two are not independent in the data: the spread of the per-task means already
+contains each task's trial noise. Adding both counts that noise twice (this
+inflated the SE 1.5-3x, issue #765). So the reported figure is the **trial-noise
+standard error** of the overall mean over the fixed task set:
 
 ```
-SE_total = sqrt( between_task_var / n_tasks  +  mean(per_task_SE^2) / n_tasks )
+SE = sqrt( sum(per_task_SE^2) ) / n_tasks
 ```
 
-This is exactly `cap_evolve.stats.combined_stderr` (`stats.py:35-53`): the
-between-task term is the SE of the task means; the within-task term averages each
-task's squared trial SE. It is the honest SE of the number `evaluate` *reports*.
+This is `cap_evolve.stats.combined_stderr` (see its docstring in `stats.py`). It
+shrinks like 1/sqrt(trials), and it never drops to 0 just because every
+task agreed with itself across a few trials (that can be chance, so the
+between-task SE is kept as a floor). A task with only 1 valid trial has no
+measured noise, so its noise is estimated from the pooled within-task variance of
+the tasks that have 2 or more trials. The between-task SE (sd of the task means /
+sqrt(n)) is used when no trial noise was measured (for example one
+trial per task, or every task agreed with itself). It is the SE of the number `evaluate` *reports*.
 The gate's `significant` mode compares candidate-vs-current with it
 (`gate.py:184-207`) — but that mode is the fallback: the loop's default is `paired`,
 which recomputes an SE from the per-task deltas (`gate.py:148-182`) and never reads
@@ -39,8 +46,8 @@ why a stochastic agent scored at `n_trials=1` produces a falsely confident
 
 Both terms above are sample statistics, and they degrade quietly:
 
-- **Below 2 tasks** the between-task variance is defined as 0 (`stats.py:47-50`) and
-  `stats.stderr` returns 0 (`stats.py:28-30`). A 1-task val therefore reports
+- **Below 2 tasks** `stats.stderr` returns 0 (see `stats.stderr`), and `stats.combined_stderr`
+  has no spread to fall back on. A 1-task val therefore reports
   `stderr = 0`, giving a significance bar of 0; the gate logs a warning and falls
   back to strict, accepting any Δ>0 (`gate.py:40-60, 186-196`).
 - **Below roughly 5 tasks** the `k·SE` bar is dominated by sample size rather than by
