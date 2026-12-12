@@ -138,6 +138,12 @@ def _frozen_coverage(run_dir, per_task, split: str = "val") -> float:
     return len(scored & frozen) / len(frozen)
 
 
+def effective_objectives(objectives_arg, spec):
+    """reward_gated only gates on cost when an objective declares it. Without ``--objectives``, take
+    the spec's (as round.py does), so a direct gate_check.py run cannot silently skip a declared cost."""
+    return objectives_arg if objectives_arg is not None else ((spec or {}).get("objectives") or None)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="gate_check")
     p.add_argument("--run-dir", required=True)
@@ -167,12 +173,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-regression", action="store_true",
                    help="deprecated no-op: regressions no longer veto unless --veto-regressions")
     p.add_argument("--objectives", default=None,
-                   help="--mode pareto only: JSON list of {name, direction}, e.g. "
+                   help="--mode pareto / reward_gated: JSON list of {name, direction}, e.g. "
                         '\'[{"name":"reward","direction":"maximize"},'
                         '{"name":"cost","direction":"minimize"}]\'. Default (omitted) = '
                         "reward maximize + cost minimize, with cap_evolve.gate's own "
                         "cost->latency->tokens fallback. Mirror capevolve.yaml's `objectives:` "
-                        "block when the project declares one.")
+                        "block when the project declares one. --mode reward_gated: when omitted, "
+                        "the spec's `objectives:` is used (cost gates only if one is declared).")
     p.add_argument("--metrics-candidate", default=None,
                    help="--mode pareto only: JSON dict of the candidate's non-reward objective "
                         "values, e.g. '{\"cost\": 0.42}'. You source this yourself (e.g. the "
@@ -259,8 +266,10 @@ def main(argv=None) -> int:
     # #711 reward_gated: per-trial records (cost lives per trial, not in SplitResult) + the
     # `optimizer.ablation.cost_gating` switch (false => decide() falls back to the legacy mode).
     rg = {}
+    objectives_arg = _json_arg(args.objectives, "--objectives")
     if args.mode == "reward_gated":
         spec = spec_for_run(run_dir)
+        objectives_arg = effective_objectives(objectives_arg, spec)
         rg = dict(task_records=(objectives.load_trials(run_dir, cur_tags),
                                 objectives.load_trials(run_dir, args.candidate,
                                                        min_trial=args.candidate_min_trial)),
@@ -271,7 +280,7 @@ def main(argv=None) -> int:
                    candidate_stderr=cand.stderr, current_stderr=cur.stderr,
                    threshold=args.threshold, paired_deltas=deltas,
                    paired_se_floor=se_floor, coverage=frozen_coverage, run_dir=run_dir,
-                   objectives=_json_arg(args.objectives, "--objectives"),
+                   objectives=objectives_arg,
                    metrics_candidate=_json_arg(args.metrics_candidate, "--metrics-candidate"),
                    metrics_current=_json_arg(args.metrics_current, "--metrics-current"),
                    metrics_stderr_candidate=_json_arg(
