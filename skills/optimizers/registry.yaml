@@ -18,6 +18,9 @@
 #   install_url      : where to get the CLI (printed when it is not on PATH).
 #   auth_notes       : one-line auth hint.
 #   json_flag        : extra flag(s) to request machine-readable output, or "".
+#   reports_usd      : "true" only when the CLI's json output carries a USD cost that
+#                      parse_cost reads (total_cost_usd / cost_usd / totalCostUsd). Without it
+#                      max_optimizer_usd / max_usd never trip for that row.
 #   transcript_flag  : OPTIONAL. flag(s) requesting a TURN-BY-TURN stream (every message and
 #                      tool call), used INSTEAD of json_flag when the caller passes
 #                      --transcript. Its last line must still be the result object json_flag
@@ -97,6 +100,7 @@ claude-code:
   install_url: "https://docs.claude.com/claude-code"
   auth_notes: "Logged-in Claude Code session or ANTHROPIC_API_KEY."
   json_flag: "--output-format json"
+  reports_usd: "true"
   # `--output-format json` returns ONE result object: the final text, num_turns, cost. It does
   # NOT contain the turns, so a run that stalls mid-loop leaves nothing to diagnose with — on
   # run 32814848187 four hours of wall clock had to be inferred from event timestamps because

@@ -51,6 +51,25 @@ ASSUMED_TOKENS = {
     "runner": (3_000, 800),        # one agent-under-test rollout
 }
 
+# Agentic optimizers (a coding-agent CLI that can run many turns and subagents per
+# iteration) use orders of magnitude more tokens than one LLM call (#878: AppWorld
+# estimate $0.36 vs actual $67.84). There is no honest fixed token profile for them,
+# so the estimate reports their cost as unknown unless calibrated from a prior run.
+OFFLINE_OPTIMIZERS = frozenset({"mock"})  # the only optimizer that never calls a model CLI
+
+
+def is_agentic_optimizer(name: str | None, row: dict | None = None) -> bool:
+    """True unless the optimizer is offline (registry ``offline: "true"``, i.e. mock).
+
+    Every registry optimizer except mock is a coding-agent CLI, and an optimizer_skill
+    missing from the registry is treated the same way. No name given means no optimizer.
+    """
+    if not name:
+        return False
+    if row:
+        return str(row.get("offline", "")).strip().lower() != "true"
+    return str(name) not in OFFLINE_OPTIMIZERS
+
 
 def lookup(model: str | None) -> tuple[float, float] | None:
     """Return ``(in, out)`` $/MTok for a model id, or ``None`` if unknown."""
