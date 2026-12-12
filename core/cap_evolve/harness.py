@@ -6188,14 +6188,32 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
 
     # Full bookend: seed AND best on train + val too, so final.json shows the whole
     # seed-vs-best comparison across every split the run has, not only the held-out one.
-    best_tv = _finalize_train_val(adapter, run_dir, run_dir.best_id, run_dir.best_id,
-                                  n_trials=n_trials, ks=ks)
-    payload["best"] = {**best_tv, "test": payload["test"]}
-    if baseline_dir is not None:
-        seed_tv = _finalize_train_val(adapter, run_dir, "seed", "seed",
-                                      n_trials=n_trials, ks=ks)
-        payload["seed"] = {**seed_tv, "test": payload["test_baseline"]}
     splits = run_dir.read_splits()
+    if splits.pooled:
+        # Pooled: train + val = F + the hidden confirm stratum C. Scoring them here would measure C and
+        # write its per-task rollouts outside the sealed dir, so skip; C's estimate is internal_estimate.
+        skipped = {"status": "skipped: split_mode pooled — train/val contain the hidden confirm stratum"}
+        payload["best"] = {"train": dict(skipped), "val": dict(skipped), "test": payload["test"]}
+        if baseline_dir is not None:
+            payload["seed"] = {"train": dict(skipped), "val": dict(skipped),
+                               "test": payload["test_baseline"]}
+        est = run_dir.root / "internal_estimate.json"
+        if est.exists():       # aggregate numbers only (no per-task C ids or scores)
+            try:
+                payload["internal_estimate"] = json.loads(est.read_text(encoding="utf-8"))
+            except ValueError as e:     # corrupt file: say so, never hide it
+                run_dir.log_event("internal_estimate_unreadable", path=str(est), error=str(e))
+                payload["internal_estimate"] = {"status": "unreadable: internal_estimate.json is corrupt"}
+        else:
+            payload["internal_estimate"] = {"status": "not computed"}
+    else:
+        best_tv = _finalize_train_val(adapter, run_dir, run_dir.best_id, run_dir.best_id,
+                                      n_trials=n_trials, ks=ks)
+        payload["best"] = {**best_tv, "test": payload["test"]}
+        if baseline_dir is not None:
+            seed_tv = _finalize_train_val(adapter, run_dir, "seed", "seed",
+                                          n_trials=n_trials, ks=ks)
+            payload["seed"] = {**seed_tv, "test": payload["test_baseline"]}
     payload["train_equals_val"] = bool(splits.train) and set(splits.train) == set(splits.val)
 
     run_dir.write_record("final.json", payload)     # a sealed split's per-task results stay sealed
