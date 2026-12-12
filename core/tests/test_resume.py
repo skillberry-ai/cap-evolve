@@ -210,3 +210,140 @@ def test_baseline_materializes_guidance_for_every_declared_capability(tmp_path):
     run_dir = Path(json.loads(r.stdout)["run_dir"])
     assert (run_dir / "guidance" / "system-prompt" / "SKILL.md").exists()
     assert (run_dir / "guidance" / "diagnose" / "SKILL.md").exists()
+
+
+# ---- --resume with a --run-ts that does not exist -------------------------
+
+def _baseline_project(tmp_path):
+    project = tmp_path / ".capevolve" / "project"
+    (project / "adapters").mkdir(parents=True)
+    shutil.copy(EXAMPLE / "adapter.py", project / "adapters" / "adapter.py")
+    seed = tmp_path / "seed_capability"
+    shutil.copytree(EXAMPLE / "capability", seed)
+    return project, seed
+
+
+
+# ---- --resume on a FINALIZED run: test is sealed, no more search ----------
+
+def _finalized_cli_run(tmp_path, capsys, ts="fin1"):
+    from cap_evolve import cli
+    os.environ["CAPEVOLVE_SKILLS_DIR"] = str(REPO / "skills")
+    project, _seed = _baseline_project(tmp_path)
+    spec = project / "capevolve.yaml"
+    spec.write_text((REPO / "benchmarks" / "_scaffold" / "project" / "capevolve.yaml")
+                    .read_text(encoding="utf-8"), encoding="utf-8")
+    rc = cli.main(["run", "--spec", str(spec), "--project", str(project), "--dashboard", "off",
+                   "--run-ts", ts, "--max-iterations", "2"])
+    assert rc == 0, capsys.readouterr()
+    capsys.readouterr()
+    run_dir = tmp_path / ".capevolve" / f"run_{ts}"
+    assert (run_dir / "final.json").is_file()
+    assert json.loads((run_dir / "splits.json").read_text())["test_used"] is True
+    return project, spec, run_dir
+
+
+def _snapshot(run_dir):
+    return {
+        "candidates": sorted(p.name for p in (run_dir / "candidates").iterdir()),
+        "state": json.loads((run_dir / "state.json").read_text()),
+        "final": (run_dir / "final.json").read_text(),
+        "test_rollouts": sorted(p.name for p in (run_dir / "rollouts" / "test").iterdir()),
+        "steps": sum(1 for l in (run_dir / "events.jsonl").read_text().splitlines()
+                     if l.strip() and json.loads(l).get("kind") == "step"),
+    }
+
+
+def test_cli_resume_finalized_run_with_bigger_budget_is_refused(tmp_path, capsys):
+    from cap_evolve import cli
+    project, spec, run_dir = _finalized_cli_run(tmp_path, capsys)
+    before = _snapshot(run_dir)
+    rc = cli.main(["run", "--spec", str(spec), "--project", str(project), "--dashboard", "off",
+                   "--run-ts", "fin1", "--resume", "--max-iterations", "10"])
+    assert rc == 2
+    out = capsys.readouterr().out
+    err = json.loads(out.strip().splitlines()[-1])
+    assert err["step"] == "resume"
+    assert "finalized" in err["error"] and "sealed" in err["error"]
+    assert "new run" in err["error"]
+    assert _snapshot(run_dir) == before       # no iteration, no candidate, no test re-score
+
+
+def test_cli_plain_resume_on_finalized_run_only_regenerates_the_report(tmp_path, capsys):
+    from cap_evolve import cli
+    project, spec, run_dir = _finalized_cli_run(tmp_path, capsys, ts="fin2")
+    before = _snapshot(run_dir)
+    (run_dir / "report.md").unlink()
+    rc = cli.main(["run", "--spec", str(spec), "--project", str(project), "--dashboard", "off",
+                   "--run-ts", "fin2", "--resume"])
+    assert rc == 0, capsys.readouterr()
+    assert (run_dir / "report.md").is_file()
+    after = _snapshot(run_dir)
+    assert after["candidates"] == before["candidates"]
+    assert after["final"] == before["final"]
+    assert after["test_rollouts"] == before["test_rollouts"]
+    assert after["steps"] == before["steps"]
+    assert after["state"]["best_id"] == before["state"]["best_id"]
+
+
+def test_cli_resume_on_finalized_run_with_tighter_budget_leaves_state_unchanged(tmp_path, capsys):
+    from cap_evolve import cli
+    project, spec, run_dir = _finalized_cli_run(tmp_path, capsys, ts="fin3")
+    before = _snapshot(run_dir)
+    rc = cli.main(["run", "--spec", str(spec), "--project", str(project), "--dashboard", "off",
+                   "--run-ts", "fin3", "--resume", "--max-iterations", "1", "--max-usd", "0.01"])
+    assert rc == 0, capsys.readouterr()
+    assert _snapshot(run_dir)["state"] == before["state"]
+
+
+@pytest.mark.parametrize("old,flag,new,grows", [
+    ({"max_iterations": 2}, "max_iterations", 10, True),    # higher
+    ({"max_iterations": 2}, "max_iterations", 0, True),     # 0 = no limit over a set limit
+    ({"max_iterations": 2}, "max_iterations", 2, False),    # equal
+    ({"max_iterations": 2}, "max_iterations", 1, False),    # lower
+    ({"max_usd": 0.0}, "max_usd", 5.0, False),              # old 0 never grows
+    ({"stall": 2}, "stall", 0, True),                       # 0 over a set stall
+    ({"stop_at_reward": 0.5}, "stop_at_reward", 0.9, True),
+])
+def test_budget_growth_rules(old, flag, new, grows):
+    from types import SimpleNamespace
+    from cap_evolve import Budget, cli
+    got = cli._budget_growth(Budget(**old), SimpleNamespace(**{flag: new}))
+    assert bool(got) is grows
+
+
+def _report_module():
+    import importlib.util
+    scripts = REPO / "skills" / "phases" / "report" / "scripts"
+    sys.path.insert(0, str(scripts))
+    spec = importlib.util.spec_from_file_location("report_run_t60", scripts / "run.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod, scripts
+
+
+def test_report_names_whose_test_score_it_is_when_best_moved_after_finalize(tmp_path):
+    import contextlib
+    import io
+    from cap_evolve import Budget, RunDir
+    rd = RunDir.create(tmp_path / ".capevolve", ts="moved", budget=Budget())
+    rd.set_best("cand_0002")
+    (rd.root / "final.json").write_text(json.dumps({
+        "test": {"reward": 0.0, "pass_k": {"1": 0.0}}, "best_id": "seed",
+        "baseline_id": "seed", "test_baseline": {"reward": 0.0}, "test_delta": 0.0}),
+        encoding="utf-8")
+    mod, scripts = _report_module()
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            assert mod.main(["--run-dir", str(rd.root), "--no-dashboard"]) == 0
+    finally:
+        sys.path.remove(str(scripts))
+    summary = json.loads(buf.getvalue())
+    assert summary["best_id"] == "cand_0002"
+    assert summary["test_candidate_id"] == "seed" and summary["test_is_best"] is False
+    assert summary["val_test_gap"] is None
+    md = (rd.root / "report.md").read_text()
+    assert "belongs to `seed`" in md
+    assert "Held-out test (`seed`, NOT the current best)" in md
+    assert "overfitting" not in md
