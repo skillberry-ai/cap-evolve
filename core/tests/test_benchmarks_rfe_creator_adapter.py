@@ -266,3 +266,78 @@ def test_the_yaml_stand_in_does_not_leak_into_other_tests():
         assert "yaml" not in sys.modules
     else:
         assert getattr(sys.modules["yaml"], "__file__", None), "the real PyYAML, not a stand-in"
+
+
+@pytest.mark.parametrize("task_id", ["case-001-model-signature-verification-at-serving",
+                                     "unknown-case-001", ""])
+def test_run_target_turns_a_bad_task_id_into_an_infra_error(tmp_path, task_id):
+    # "Never raises": an id that is not <type>-<case> (e.g. a stale tier list from before the
+    # rfe-/initiative- prefixes) becomes Rollout.error instead of an exception
+    from cap_evolve import Task
+    ro = A.Adapter().run_target(Task(id=task_id, input={}), tmp_path)
+    assert ro.output is None and "is not <type>-<case>" in (ro.error or "")
+    assert ro.task_id == task_id
+
+
+@pytest.mark.parametrize("task_id, want", [
+    ("rfe-case-001-model-signature-verification-at-serving",
+     ("rfe", "case-001-model-signature-verification-at-serving")),
+    ("initiative-case-005-notifications-platform", ("initiative", "case-005-notifications-platform")),
+])
+def test_split_id(task_id, want):
+    assert A._split_id(task_id) == want
+
+
+# ---- the in-repo CI arm (ci/benchmarks/rfe-creator + run_suite.sh) speaks the adapter's contract
+
+CI = REPO / "ci" / "benchmarks"
+TIERS = {t: json.loads((CI / "rfe-creator" / t / "tasks.json").read_text()) for t in ("smoke", "full")}
+
+
+@pytest.mark.parametrize("tier", sorted(TIERS))
+def test_tier_ids_are_the_adapters_type_prefixed_ids(tier):
+    ids = [t["id"] for t in TIERS[tier]]
+    assert len(ids) == len(set(ids)), "duplicate task id"
+    for tid in ids:
+        typ, case = A._split_id(tid)  # raises for an old bare case-NNN id
+        assert typ in A.TYPES and case.startswith("case-")
+    # both types are exercised, so a change that breaks one pipeline shows up in every tier
+    assert {A._split_id(t)[0] for t in ids} == set(A.TYPES)
+
+
+def test_smoke_is_a_subset_of_full():
+    full = {t["id"] for t in TIERS["full"]}
+    assert {t["id"] for t in TIERS["smoke"]} <= full
+
+
+def _rfe_arm() -> str:
+    text = (CI / "lib" / "run_suite.sh").read_text()
+    start = text.index("  rfe-creator)\n")
+    return text[start:text.index("\n    ;;\n", start)]
+
+
+def test_run_suite_builds_the_seed_with_the_adapter_and_passes_the_overlay():
+    arm = _rfe_arm()
+    assert "adapter.py\" --make-seed \"$SEED\"" in arm
+    assert "RFE_EVAL_OVERLAY=" in arm and "eval_overlay.yaml" in arm
+    for stale in ("RFE_EVAL_CONFIG", "eval.merged.yaml", "rfe.speedrun", "rfe-feasibility-review"):
+        assert stale not in arm, stale
+    # the arm refuses an unbootstrapped clone, as the adapter would
+    assert ".context/assess-rfe" in arm
+
+
+def test_fetch_data_bootstraps_both_types_and_prints_the_overlay():
+    text = (CI / "rfe-creator" / "utils" / "fetch_data.sh").read_text()
+    for need in ("scripts/bootstrap.sh --type rfe", "scripts/bootstrap.sh --type initiative",
+                 "scripts/fetch-architecture-context.sh", "github.com/fullsend-ai/rfe-creator",
+                 "github.com/fullsend-ai/agent-eval-harness", 'echo "RFE_EVAL_OVERLAY='):
+        assert need in text, need
+    assert "RFE_EVAL_CONFIG" not in text
+
+
+def test_eval_overlay_carries_no_reward():
+    # the adapter composes the reward; a reward: here would only change the recorded
+    # harness_reward, never what cap-evolve optimizes
+    overlay = (CI / "rfe-creator" / "eval_overlay.yaml").read_text()
+    assert "\nreward:" not in overlay and not overlay.startswith("reward:")
+    assert not (CI / "rfe-creator" / "reward_overlay.yaml").exists()

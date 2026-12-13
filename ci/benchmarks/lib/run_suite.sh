@@ -948,36 +948,38 @@ ENV
     fi
     ;;
   rfe-creator)
-    # Optimizes 7 Claude Code skills (rfe.speedrun, rfe.create, rfe.auto-fix, rfe.review,
-    # rfe-feasibility-review, rfe.split, rfe.submit) against agent-eval-harness's
-    # RFE-creation eval. Both upstream repos (opendatahub-io/rfe-creator,
-    # opendatahub-io/agent-eval-harness) are public but UNLICENSED, so neither their code
-    # nor the 25 eval cases are vendored — fetch_data.sh clones both and merges this
-    # repo's own reward_overlay.yaml onto the upstream eval config, same convention as
-    # skillsbench/spreadsheetbench (dataset fetched, not committed).
+    # Optimizes rfe-creator's pipeline skills (rfe-speedrun, rfe-create, rfe-review,
+    # rfe-auto-fix, rfe-split, rfe-submit) plus the per-type prompt rules
+    # (types/{rfe,initiative}/prompts), scored on BOTH of its eval datasets (RFEs and
+    # Initiatives) by its own agent-eval-harness eval configs. Task ids carry the type
+    # (rfe-case-NNN-..., initiative-case-NNN-...). fullsend-ai/rfe-creator is public but
+    # UNLICENSED, so neither its code nor its eval cases are vendored: ci_setup.sh runs
+    # fetch_data.sh, which clones and bootstraps it (and agent-eval-harness) into
+    # RFE_CREATOR_SRC; this repo ships only eval_overlay.yaml and the tier task lists.
     RFE_SRC="${RFE_CREATOR_SRC:-$REPO/e2e/rfe-creator-src}"
-    if [ ! -f "$RFE_SRC/eval.merged.yaml" ]; then
-      echo "::error:: rfe-creator data not found at $RFE_SRC (run ci/benchmarks/rfe-creator/utils/fetch_data.sh first, or set RFE_CREATOR_SRC)"
+    if [ ! -d "$RFE_SRC/rfe-creator/.context/assess-rfe" ]; then
+      echo "::error:: rfe-creator not fetched and bootstrapped at $RFE_SRC (run ci/benchmarks/rfe-creator/utils/fetch_data.sh first, or set RFE_CREATOR_SRC)"
       exit 1
     fi
+    export RFE_CREATOR_DIR="$RFE_SRC/rfe-creator"
+    export AGENT_EVAL_HARNESS_DIR="$RFE_SRC/agent-eval-harness"
+    export RFE_EVAL_OVERLAY="$REPO/ci/benchmarks/rfe-creator/eval_overlay.yaml"
     cp "$TPL/rfe_creator/template/adapter.py" "$PROJ/adapters/"
+    # The seed is the adapter's own layout (skills/<name>/ + types/<type>/prompts/), built by
+    # the adapter itself so it always matches what live() overlays onto the checkout.
     SEED="$PROJ/seed_capability"; mkdir -p "$SEED"
-    for skill in rfe.speedrun rfe.create rfe.auto-fix rfe.review rfe-feasibility-review rfe.split rfe.submit; do
-      cp -R "$RFE_SRC/rfe-creator/.claude/skills/$skill" "$SEED/$skill"
-    done
+    "$PY" "$TPL/rfe_creator/template/adapter.py" --make-seed "$SEED" || {
+      echo "::error:: rfe_creator adapter.py --make-seed failed"; exit 1; }
     CAPS="[skill-package]"
     cat > "$WORK/.env" <<ENV
 ANTHROPIC_BASE_URL=$AGENT_API_BASE
 ANTHROPIC_AUTH_TOKEN=$AGENT_API_KEY
-RFE_CREATOR_DIR=$RFE_SRC/rfe-creator
-AGENT_EVAL_HARNESS_DIR=$RFE_SRC/agent-eval-harness
-RFE_EVAL_CONFIG=$RFE_SRC/eval.merged.yaml
+RFE_CREATOR_DIR=$RFE_CREATOR_DIR
+AGENT_EVAL_HARNESS_DIR=$AGENT_EVAL_HARNESS_DIR
+RFE_EVAL_OVERLAY=$RFE_EVAL_OVERLAY
 RFE_RUNNER_MODEL=$AGENT_MODEL_WIRE
 RFE_HARNESS_PY=$PY
 ENV
-    export RFE_CREATOR_DIR="$RFE_SRC/rfe-creator"
-    export AGENT_EVAL_HARNESS_DIR="$RFE_SRC/agent-eval-harness"
-    export RFE_EVAL_CONFIG="$RFE_SRC/eval.merged.yaml"
     export RFE_RUNNER_MODEL="$AGENT_MODEL_WIRE"
     export RFE_HARNESS_PY="$PY"
     # Dedicated agent-only credentials — same rationale as SKILLSBENCH_AGENT_* above: the

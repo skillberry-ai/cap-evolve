@@ -1,67 +1,78 @@
 #!/usr/bin/env bash
-# fetch_data.sh — clone the two upstream repos this benchmark drives, and merge this
-# repo's reward_overlay.yaml onto the upstream eval config, at CI/run time.
+# fetch_data.sh — clone and bootstrap the two upstream repos this benchmark drives, at
+# CI/run time.
 #
-# Neither upstream repo is vendored: both are public but UNLICENSED
-# (github.com/opendatahub-io/rfe-creator, github.com/opendatahub-io/agent-eval-harness),
-# so there is no grant to copy their code or their 25 eval cases into this repo. Same
-# convention as spreadsheetbench/fetch_data.sh (data fetched, not committed) and the
-# parsec local-shadow pattern (ci/benchmarks/parsec/utils/).
+# Neither upstream repo is vendored. fullsend-ai/rfe-creator is public but UNLICENSED (no
+# grant to copy its code or its eval cases into this repo); fullsend-ai/agent-eval-harness
+# is cloned the same way for symmetry. (Both were github.com/opendatahub-io/*, which
+# redirect.) Same convention as spreadsheetbench/fetch_data.sh (data fetched, not
+# committed) and the parsec local-shadow pattern (ci/benchmarks/parsec/utils/).
 #
 #   fetch_data.sh [dest_dir]
 #
 # dest_dir defaults to $CAPEVOLVE_CI_CACHE/rfe-creator-src (or ~/.cache/capevolve-ci/…).
+# RFE_CREATOR_REF / AGENT_EVAL_HARNESS_REF pick a branch, tag or commit (default: main).
+#
+# What benchmarks/rfe_creator/template/adapter.py needs from the clone, done here once:
+#   - the RFE and Initiative pipelines bootstrapped (scripts/bootstrap.sh --type rfe and
+#     --type initiative): vendors the assess-rfe rubric into .context/assess-rfe/ and its
+#     scorer agents into .claude/ (the adapter refuses an unbootstrapped clone);
+#   - the architecture context (scripts/fetch-architecture-context.sh), which the
+#     feasibility review reads and architecture_context_used checks.
+# Requires git, curl and python3 with pyyaml (ci_setup.sh installs it first).
+#
 # On success, prints three lines to stdout:
 #   RFE_CREATOR_DIR=<path>
 #   AGENT_EVAL_HARNESS_DIR=<path>
-#   RFE_EVAL_CONFIG=<path to the merged eval config>
+#   RFE_EVAL_OVERLAY=<path to this bench's eval_overlay.yaml>
 set -euo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CACHE="${CAPEVOLVE_CI_CACHE:-$HOME/.cache/capevolve-ci}"
 DEST="${1:-$CACHE/rfe-creator-src}"
+RFE_CREATOR_REF="${RFE_CREATOR_REF:-main}"
+AGENT_EVAL_HARNESS_REF="${AGENT_EVAL_HARNESS_REF:-main}"
 mkdir -p "$DEST"
 
 RFE_CREATOR_DIR="$DEST/rfe-creator"
 AGENT_EVAL_HARNESS_DIR="$DEST/agent-eval-harness"
-EVAL_MERGED="$DEST/eval.merged.yaml"
+OVERLAY="$(cd "$LIB_DIR/.." && pwd)/eval_overlay.yaml"
 
-if [ -d "$RFE_CREATOR_DIR/.git" ]; then
-  git -C "$RFE_CREATOR_DIR" fetch --depth 1 origin main -q
-  git -C "$RFE_CREATOR_DIR" reset --hard origin/main -q
-else
-  git clone --depth 1 https://github.com/opendatahub-io/rfe-creator "$RFE_CREATOR_DIR" -q
-fi
+# Clone (or refresh) $2 at ref $3 into $1, shallow.
+_fetch() {
+  local dir="$1" url="$2" ref="$3"
+  if [ ! -d "$dir/.git" ]; then
+    git init -q "$dir"
+    git -C "$dir" remote add origin "$url"
+  else
+    git -C "$dir" remote set-url origin "$url"
+  fi
+  git -C "$dir" fetch --depth 1 -q origin "$ref"
+  git -C "$dir" reset --hard -q FETCH_HEAD
+}
 
-if [ -d "$AGENT_EVAL_HARNESS_DIR/.git" ]; then
-  git -C "$AGENT_EVAL_HARNESS_DIR" fetch --depth 1 origin main -q
-  git -C "$AGENT_EVAL_HARNESS_DIR" reset --hard origin/main -q
-else
-  git clone --depth 1 https://github.com/opendatahub-io/agent-eval-harness "$AGENT_EVAL_HARNESS_DIR" -q
-fi
+_fetch "$RFE_CREATOR_DIR" https://github.com/fullsend-ai/rfe-creator "$RFE_CREATOR_REF"
+_fetch "$AGENT_EVAL_HARNESS_DIR" https://github.com/fullsend-ai/agent-eval-harness "$AGENT_EVAL_HARNESS_REF"
 
-[ -f "$RFE_CREATOR_DIR/eval.yaml" ] || { echo "::error:: $RFE_CREATOR_DIR/eval.yaml not found — upstream layout changed?" >&2; exit 1; }
+# The layout the adapter reads (benchmarks/rfe_creator/template/adapter.py: TYPES, SKILL_NAMES).
+for f in eval.yaml eval-initiative.yaml eval/dataset/cases eval/initiative-dataset/cases \
+         .claude/skills/rfe-speedrun types/rfe/prompts types/initiative/prompts \
+         scripts/bootstrap.sh scripts/fetch-architecture-context.sh; do
+  [ -e "$RFE_CREATOR_DIR/$f" ] || { echo "::error:: $RFE_CREATOR_DIR/$f not found — upstream layout changed?" >&2; exit 1; }
+done
+[ -f "$OVERLAY" ] || { echo "::error:: $OVERLAY not found" >&2; exit 1; }
 
-python3 - "$RFE_CREATOR_DIR/eval.yaml" "$LIB_DIR/../reward_overlay.yaml" "$EVAL_MERGED" <<'PY'
-import sys
-import yaml
-
-base_path, overlay_path, out_path = sys.argv[1:4]
-base = yaml.safe_load(open(base_path)) or {}
-overlay = yaml.safe_load(open(overlay_path)) or {}
-
-def deep_merge(dst, src):
-    for k, v in src.items():
-        if isinstance(v, dict) and isinstance(dst.get(k), dict):
-            deep_merge(dst[k], v)
-        else:
-            dst[k] = v
-    return dst
-
-merged = deep_merge(base, overlay)
-with open(out_path, "w") as f:
-    yaml.safe_dump(merged, f, sort_keys=False)
-PY
+# Bootstrap both pipelines and fetch the architecture context, once per clone. Both scripts
+# are idempotent (clone on first run, fetch and re-pin after). Their output goes to stderr:
+# stdout carries only the three KEY=value lines below.
+(
+  cd "$RFE_CREATOR_DIR"
+  bash scripts/bootstrap.sh --type rfe
+  bash scripts/bootstrap.sh --type initiative
+  bash scripts/fetch-architecture-context.sh
+) >&2
+[ -d "$RFE_CREATOR_DIR/.context/assess-rfe" ] || { echo "::error:: bootstrap left no .context/assess-rfe" >&2; exit 1; }
+[ -d "$RFE_CREATOR_DIR/.context/architecture-context" ] || { echo "::error:: no .context/architecture-context after fetch-architecture-context.sh" >&2; exit 1; }
 
 echo "RFE_CREATOR_DIR=$RFE_CREATOR_DIR"
 echo "AGENT_EVAL_HARNESS_DIR=$AGENT_EVAL_HARNESS_DIR"
-echo "RFE_EVAL_CONFIG=$EVAL_MERGED"
+echo "RFE_EVAL_OVERLAY=$OVERLAY"

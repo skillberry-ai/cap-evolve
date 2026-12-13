@@ -281,10 +281,11 @@ PYEOF
     esac
     SPREADSHEETBENCH_DATA_DIR="$(SPREADSHEETBENCH_VARIANT="$SB_VARIANT" "$REPO/ci/benchmarks/spreadsheetbench/fetch_data.sh" "$CACHE/spreadsheetbench-data")" ;;
   rfe-creator)
-    # Clones opendatahub-io/rfe-creator + opendatahub-io/agent-eval-harness (both public,
-    # unlicensed — see run_suite.sh's rfe-creator arm) and merges this repo's own
-    # reward_overlay.yaml onto the upstream eval config. pyyaml is needed both by this
-    # merge and by rfe-creator's own scripts (invoked BY the Claude Code agent).
+    # Clones fullsend-ai/rfe-creator + fullsend-ai/agent-eval-harness (rfe-creator is public
+    # but unlicensed — see run_suite.sh's rfe-creator arm) and bootstraps rfe-creator for
+    # both pipeline types (assess-rfe rubric + architecture context). pyyaml is needed by
+    # the bootstrap, by the adapter and by rfe-creator's own scripts (invoked BY the
+    # Claude Code agent).
     uv pip install -p "$CAPEVOLVE_PY" -q $IDX pyyaml
     "$REPO/ci/benchmarks/rfe-creator/utils/fetch_data.sh" "$CACHE/rfe-creator-src" >&2
     uv pip install -p "$CAPEVOLVE_PY" -q $IDX -e "$CACHE/rfe-creator-src/agent-eval-harness"

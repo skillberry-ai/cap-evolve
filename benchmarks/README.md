@@ -18,7 +18,7 @@ to onboard one that isn't here yet.
 | [`skillsbench`](skillsbench) | [`template`](skillsbench/template) ([SkillsBench](https://github.com/benchflow-ai/skillsbench)) | [`shared_skills`](skillsbench/examples/shared_skills) | Shared Agent Skills | BenchFlow `bench eval run` |
 | [`swe_bench`](swe_bench/template) | yes ([SWE-bench / Lite](https://github.com/swe-bench/SWE-bench)) | — | Coding-agent prompt | HuggingFace + Docker harness |
 | [`spreadsheetbench`](spreadsheetbench/template) | yes ([SpreadsheetBench](https://github.com/RUCKBReasoning/SpreadsheetBench)) | — | Spreadsheet-agent system prompt | Fetched dataset + Docker/Jupyter harness |
-| [`rfe_creator`](rfe_creator/template) | yes ([RFE-Creator](https://github.com/opendatahub-io/rfe-creator)) | — | 7 Claude Code skills (RFE create/review/split/submit pipeline) | Fetched dataset + [agent-eval-harness](https://github.com/opendatahub-io/agent-eval-harness) |
+| [`rfe_creator`](rfe_creator/template) | yes ([RFE-Creator](https://github.com/fullsend-ai/rfe-creator)) | — | 6 Claude Code pipeline skills + the per-type prompt rules (RFE and Initiative create/review/revise/split/submit) | Fetched dataset + [agent-eval-harness](https://github.com/fullsend-ai/agent-eval-harness) |
 | [`appworld`](appworld/examples/react_agent) | — | [`react_agent`](appworld/examples/react_agent) ([AppWorld](https://appworld.dev)) | Agent prompt + REPL helpers + API notes | AppWorld's own task suite |
 | [`parsec`](parsec/examples/rca_prompts) | — | [`rca_prompts`](parsec/examples/rca_prompts) | Multi-agent RCA system prompts | Authored RCA scenarios (external runtime) |
 | [`toy`](toy/examples) | — | [`calc`](toy/examples/calc), [`skill`](toy/examples/skill) | Nothing real — zero-API proof of the loop | Mocked |

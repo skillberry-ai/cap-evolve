@@ -340,15 +340,18 @@ class Adapter(CapabilityAdapter):
         """One case through workspace -> execute -> collect, in the live checkout.
         Never raises: an infra failure becomes ``Rollout.error``."""
         ctx = Path(ctx)
-        typ, case = _split_id(task.id)
-        cfg = ctx / TYPES[typ][0]
-        run_id = f"{typ}-{case[:8]}-s{seed}-{uuid.uuid4().hex[:8]}"
         env = _harness_env()
+        run_id = f"unparsed-s{seed}-{uuid.uuid4().hex[:8]}"
 
         def infra_error(msg: str) -> Rollout:
             return Rollout(task_id=task.id, output=None, error=msg, metadata={"run_id": run_id})
 
         try:
+            # Inside the try: an id that is not <type>-<case> (e.g. a stale tier list) is an
+            # infra error for this rollout, not an exception out of the run.
+            typ, case = _split_id(task.id)
+            cfg = ctx / TYPES[typ][0]
+            run_id = f"{typ}-{case[:8]}-s{seed}-{uuid.uuid4().hex[:8]}"
             # No preflight.py --clean here: it wipes the SHARED checkout's tmp/, and with
             # several workers rollouts run concurrently in one live() checkout. Each run's
             # pipeline state lives in its own /tmp/agent-eval/<run_id> workspace instead.
