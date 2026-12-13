@@ -95,7 +95,14 @@ def harness_launched(run_dir) -> bool:
     (the AO-2 conductor, marked by ``conductor.json``). Such a run never bills the CURRENT Claude Code
     session: an operator agent that merely started the conductor is not its optimizer, and the
     inherited ``CLAUDE_CODE_SESSION_ID`` would bill the operator's whole usage to the run."""
-    return (Path(run_dir.root) / "conductor.json").exists()
+    if (Path(run_dir.root) / "conductor.json").exists():
+        return True
+    # ``cap-evolve run`` meters during baseline, before conductor.json exists: the spec already says so
+    try:
+        from .specfile import spec_for_run
+        return str(spec_for_run(run_dir).get("ao_engine") or "") == "conductor"
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _session_ids(run_dir) -> list[str] | None:
@@ -105,7 +112,9 @@ def _session_ids(run_dir) -> list[str] | None:
     entries = _entries(run_dir)
     sids = [e for e in entries if not _is_path(e)]
     cur = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDE_SESSION_ID")
-    if cur and cur not in sids and not explicit_transcripts(run_dir) and not harness_launched(run_dir):
+    if harness_launched(run_dir):
+        return None  # the harness registers only file paths: any session id recorded is an operator's
+    if cur and cur not in sids and not explicit_transcripts(run_dir):
         sids.append(cur)
         _write(Path(run_dir.root) / "optimizer_sessions.json", entries + [cur])
     return sids or None
@@ -160,7 +169,16 @@ def harvest(run_dir, dirs: list[Path], since: float, *, record: bool = True) -> 
         seen = set(json.loads(seen_path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         seen = set()
+    ledger_path = Path(run_dir.root) / "optimizer_cost_files.json"
+    try:
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        if not isinstance(ledger, dict):
+            ledger = {}
+    except (OSError, ValueError):
+        ledger = {}  # per job file: usd/tokens already billed message by message
     by_msg: dict[str, dict] = {}
+    all_msgs: dict[str, dict[str, dict]] = {}  # per job file: every message, whatever ``since``
+    results: dict[str, dict] = {}  # finished stream-json jobs: their ``result`` record is authoritative
     for path in logs:
         try:
             with path.open(encoding="utf-8") as f:
@@ -169,16 +187,60 @@ def harvest(run_dir, dirs: list[Path], since: float, *, record: bool = True) -> 
                         o = json.loads(line)
                     except ValueError:
                         continue
+                    if not isinstance(o, dict):
+                        continue
+                    if o.get("type") == "result" and o.get("total_cost_usd") is not None:
+                        try:
+                            results[f"result:{path.resolve()}"] = {
+                                "usd": float(o["total_cost_usd"]), "usage": o.get("usage") or {},
+                                "mtime": path.stat().st_mtime}
+                        except (TypeError, ValueError, OSError):
+                            pass
+                        continue
                     msg = o.get("message") if o.get("type") == "assistant" else None
                     if not (isinstance(msg, dict) and isinstance(msg.get("usage"), dict)
                             and msg.get("id")):
                         continue
                     t = _ts(o.get("timestamp"))
+                    src = f"result:{path.resolve()}"
+                    all_msgs.setdefault(src, {})[msg["id"]] = msg
+                    if src in seen:
+                        continue  # the file's result was already billed: it covers every message
                     if t is not None and t >= since and msg["id"] not in seen:
+                        msg = dict(msg, _src=src)
                         by_msg[msg["id"]] = msg  # logged once per content block; last is final
         except OSError:
             continue
     usd, tokens, unpriced, models = 0.0, 0, 0, {}
+    # a finished job is billed from its result record (per-message snapshots under-price it ~8x),
+    # minus what was already billed for that file message by message, so the total is the result's
+    # total. A result older than ``since`` is left alone (not marked), so a later harvest still bills it.
+    billed_now = set()
+    for k, r in results.items():
+        if k in seen or r["mtime"] < since:
+            continue
+        led = ledger.get(k) if isinstance(ledger.get(k), dict) else None
+        if led is None:  # run folder from before the ledger: rebuild from messages already seen
+            led = {"usd": 0.0, "tokens": 0}
+            for mid, m in all_msgs.get(k, {}).items():
+                if mid in seen and m.get("model") != "<synthetic>":
+                    mu = m["usage"]
+                    mv = [int(mu.get(f) or 0) for f in ("input_tokens", "output_tokens",
+                                                       "cache_read_input_tokens", "cache_creation_input_tokens")]
+                    c = token_cost(str(m.get("model") or ""), *mv)
+                    led["tokens"] += sum(mv)
+                    led["usd"] += c or 0.0
+        u = r["usage"] if isinstance(r["usage"], dict) else {}
+        n = sum(int(u.get(f) or 0) for f in ("input_tokens", "output_tokens",
+                                             "cache_read_input_tokens", "cache_creation_input_tokens"))
+        n = max(0, n - int(led.get("tokens") or 0))
+        usd += max(0.0, r["usd"] - float(led.get("usd") or 0.0))
+        tokens += n
+        models["(job result)"] = models.get("(job result)", 0) + n
+        billed_now.add(k)
+    covered = [m for m, g in by_msg.items() if g.get("_src") in billed_now]
+    for mid in covered:
+        by_msg.pop(mid)
     for msg in by_msg.values():
         u = msg["usage"]
         v = [int(u.get(k) or 0) for k in ("input_tokens", "output_tokens",
@@ -189,12 +251,16 @@ def harvest(run_dir, dirs: list[Path], since: float, *, record: bool = True) -> 
         c = token_cost(model, *v)
         tokens += sum(v)
         models[model] = models.get(model, 0) + sum(v)
+        led = ledger.setdefault(msg["_src"], {"usd": 0.0, "tokens": 0})
+        led["tokens"] = int(led.get("tokens") or 0) + sum(v)
         if c is None:
             unpriced += sum(v)
         else:
             usd += c
+            led["usd"] = float(led.get("usd") or 0.0) + c
     if record:
-        _write(seen_path, sorted(seen | set(by_msg)))
+        _write(seen_path, sorted(seen | set(by_msg) | set(covered) | billed_now))
+        _write(ledger_path, ledger)
     return {"usd": round(usd, 6), "tokens": tokens, "unpriced_tokens": unpriced, "models": models,
             "scoped": sids is not None or bool(explicit), "transcripts": len(logs)}
 

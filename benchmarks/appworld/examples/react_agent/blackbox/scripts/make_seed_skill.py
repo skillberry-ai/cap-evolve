@@ -8,12 +8,20 @@
         ../../seed_capability/policy/instructions.txt is that prompt, byte for byte)
 
 The committed seed, ``seed_capability/``, is what every candidate looks like:
-- ``my_skill/SKILL.md`` (the store skill, the system prompt). Its body is the stock prompt from its first
-  line through the "**Key instructions**" turn, byte for byte: everything before the final
+- ``my_skill/SKILL.md`` (the store skill, the system prompt). It holds the stock prompt's text, byte for byte,
+  from its first line through the "**Key instructions**" turn: everything before the final
   "USER:\\nUsing these APIs, now generate code to solve the actual task:" turn. That turn is sent by
   AppWorld's client and kept by the proxy's history-start marker
-  (adapters/appworld_tailoring.HISTORY_START_REGEX). A short header says the USER/ASSISTANT turns are a
-  worked few-shot example.
+  (adapters/appworld_tailoring.HISTORY_START_REGEX).
+  The proxy sends SKILL.md as ONE system message, so the text is framed for that:
+  - a header says the USER/ASSISTANT turns are a real, earlier session of the model's own;
+  - the demo turns are wrapped in <previous_session> ... </previous_session>;
+  - the Key instructions follow AFTER the closing tag, as the rules for the new session, with their
+    "USER:" marker dropped;
+  - a closing line restates the working loop.
+  Measured on plain AppWorld, gpt-oss-120b, 50 runs each: the old framing ("…a worked few-shot example…
+  They are not part of the current conversation.") scored about half of the stock chat-turn prompt;
+  this framing scores on par with it (train task 0a9d82a_1: 0.86 vs 0.90 for the stock prompt).
 - {{ app_descriptions }} stays a placeholder there, as in the direct seed: the rendered app list comes
   from AppWorld's installed app code and is never committed. At setup it is rendered exactly as
   AppWorld's agent renders it (all 11 apps, the same for every task); the rendered text also goes to
@@ -33,34 +41,55 @@ from pathlib import Path
 SKILL_NAME = "my_skill"
 FINAL_TURN = "USER:\nUsing these APIs, now generate code to solve the actual task:"
 APP_SLOT = "{{ app_descriptions }}"
+RULES_TURN = "USER:\n**Key instructions**"
 HEADER = (
-    "The USER/ASSISTANT turns below, up to and including the \"**Key instructions**\" turn, are a "
-    "worked few-shot example of how to act and the rules to follow. They are not part of the current "
-    "conversation. The real task follows after them.\n\n"
+    "Below is a verbatim transcript of an earlier session between you (ASSISTANT) and the environment "
+    "(USER). It is real: every ASSISTANT turn is code you wrote, and every USER turn after the first is "
+    "the actual output the REPL returned for that code. Study how you worked in it. The new session, "
+    "after the transcript, works exactly the same way: you write the ASSISTANT turns, and the USER turns "
+    "are real outputs.\n\n"
+    "<previous_session>\n\n"
+)
+RULES_INTRO = (
+    "\n\n</previous_session>\n\n"
+    "The transcript above is over. The next user message starts a NEW session with a new task.\n\n"
+    "Rules for the new session. They apply to every step you take from now on:\n\n"
+)
+CLOSING = (
+    "\n\nContinue the new session exactly as you did in the transcript: one code block per turn, read each "
+    "real output before deciding the next step, follow every rule above, and call complete_task only when "
+    "done.\n"
 )
 
 
 FRONTMATTER = (
     "---\n"
     f"name: {SKILL_NAME}\n"
-    "description: AppWorld ReAct policy and few-shot example (cap-evolve system-prompt capability)\n"
+    "description: AppWorld ReAct policy - a worked example session, then the rules for the new session\n"
     "---\n"
 )
 
 
-def build(stock_text: str, app_descriptions: str = APP_SLOT) -> str:
-    """SKILL.md from the stock prompt; the default keeps the app list a placeholder (the committed seed)."""
-    # Everything before the client's final task turn: the demo and the key instructions.
+def stock_parts(stock_text: str, app_descriptions: str = APP_SLOT) -> tuple[str, str]:
+    """``(demo, rules)`` of the stock prompt, byte for byte: the demo turns up to the Key instructions turn,
+    and that turn's text without its "USER:" marker. The client's final task turn is not part of either."""
     cut = stock_text.rfind(FINAL_TURN)
     if cut < 0:
         raise ValueError("final task turn not found in the stock prompt")
-    body = stock_text[:cut].rstrip("\n") + "\n"
-
+    body = stock_text[:cut].rstrip("\n")
     if body.count(APP_SLOT) != 1:
         raise ValueError("expected exactly one {{ app_descriptions }} slot")
     body = body.replace(APP_SLOT, app_descriptions)
+    k = body.rfind(RULES_TURN)
+    if k < 0:
+        raise ValueError("Key instructions turn not found in the stock prompt")
+    return body[:k].rstrip("\n"), body[k + len("USER:\n"):]
 
-    return FRONTMATTER + HEADER + body
+
+def build(stock_text: str, app_descriptions: str = APP_SLOT) -> str:
+    """SKILL.md from the stock prompt; the default keeps the app list a placeholder (the committed seed)."""
+    demo, rules = stock_parts(stock_text, app_descriptions)
+    return FRONTMATTER + HEADER + demo + RULES_INTRO + rules + CLOSING
 
 
 def render(skill_text: str, app_descriptions: str) -> str:

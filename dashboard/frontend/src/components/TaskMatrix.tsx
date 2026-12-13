@@ -487,7 +487,11 @@ export function SealedTestMatrix({ summary }: { summary: RunSummaryDetail }) {
       <div className="flex flex-col gap-4 p-3.5">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-medium">Sealed test — per task</h3>
-          <span className="text-[11px] text-muted">scored once, on data the optimizer never saw</span>
+          <span className="text-[11px] text-muted">
+            {summary.test_reuse_count
+              ? `already scored by ${summary.test_reuse_count} other run(s) — not a first, clean held-out score`
+              : 'scored once, on data the optimizer never saw'}
+          </span>
         </div>
         <div className="scroll-x">
           <table className="border-separate border-spacing-[2px] text-[11px]">
