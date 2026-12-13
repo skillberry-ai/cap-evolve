@@ -166,13 +166,23 @@ def _as01(rec: dict | None, rng: tuple | None = None) -> float | None:
 
 def diagnostic_metric(per_judge: dict, name: str) -> dict | None:
     """A DIAGNOSTIC_JUDGES verdict as a non-primary metric (a check as 1.0/0.0), or None when
-    the judge gave no value. Reported for evaluation only: never in the reward or feedback."""
+    the judge gave no value. Reported for evaluation only: never in the reward or feedback.
+    ``optimizer_hidden`` asks cap-evolve to strip it from the rollout copies it hands the
+    optimizer (``trajectories/``), so the run dir keeps it for the dashboard and reports."""
     v = (per_judge.get(name) or {}).get("value")
     if isinstance(v, bool):
         v = 1.0 if v else 0.0
     if not isinstance(v, (int, float)):
         return None
-    return {"name": name, "value": float(v), "direction": "higher", "primary": False}
+    return {"name": name, "value": float(v), "direction": "higher", "primary": False,
+            "optimizer_hidden": True}
+
+
+def optimizer_visible_judges(per_judge: dict) -> dict:
+    """``per_judge`` without DIAGNOSTIC_JUDGES, for ``Score.raw``: the rollout files land in the
+    optimizer's ``trajectories/`` verbatim, so a diagnostic verdict or rationale stored there
+    would reach it. The full verdicts stay in the harness's own ``_reward/judges.json``."""
+    return {k: v for k, v in per_judge.items() if k not in DIAGNOSTIC_JUDGES}
 
 
 def compose_reward(per_judge: dict, quality_judge: str, annotations: dict,
@@ -438,7 +448,8 @@ class Adapter(CapabilityAdapter):
         return Score(task_id=task.id, reward=reward,
                      feedback=format_feedback(per_judge, quality_judge, annotations, comp, ranges),
                      trial_rewards=[reward], metrics=metrics,
-                     raw={"per_judge": per_judge, "components": comp, "harness_reward": payload.get("reward"),
+                     raw={"per_judge": optimizer_visible_judges(per_judge), "components": comp,
+                          "harness_reward": payload.get("reward"),
                           **({"errored": True} if unmeasured else {})})
 
     # ---- making the candidate live -----------------------------------------

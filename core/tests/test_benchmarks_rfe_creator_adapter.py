@@ -200,7 +200,8 @@ def test_diagnostic_check_never_reaches_the_optimizer_feedback(name, verdict):
 def test_diagnostic_judges_are_still_reported_as_metrics(name, verdict, want):
     assert name in A.DIAGNOSTIC_JUDGES
     metric = A.diagnostic_metric(_all_pass(**{name: verdict}), name)
-    assert metric == {"name": name, "value": want, "direction": "higher", "primary": False}
+    assert metric == {"name": name, "value": want, "direction": "higher", "primary": False,
+                      "optimizer_hidden": True}
 
 
 def test_a_diagnostic_with_no_value_reports_no_metric():
@@ -219,3 +220,25 @@ def test_policy_constants():
     # pipeline_flow keeps both its gate and its per-check penalty
     assert "pipeline_flow" in A.GATE_CHECKS
     assert (A.GATE_FACTOR, A.OTHER_CHECK_FACTOR) == (0.5, 0.95)
+
+
+def test_score_raw_carries_no_diagnostic_verdict_or_rationale():
+    # Score.raw is copied verbatim into the optimizer's trajectories/: no diagnostic judge there
+    pj = _all_pass(first_review_expectation=False, architecture_context_used=False)
+    for name in A.DIAGNOSTIC_JUDGES:
+        pj[name]["rationale"] = "SECRET-DIAGNOSTIC-RATIONALE"
+    visible = A.optimizer_visible_judges(pj)
+    assert not set(visible) & set(A.DIAGNOSTIC_JUDGES)
+    assert "SECRET-DIAGNOSTIC-RATIONALE" not in json.dumps(visible)
+    assert set(visible) == set(pj) - set(A.DIAGNOSTIC_JUDGES)
+
+
+def test_score_builds_with_hidden_diagnostic_metrics():
+    # the Score contract accepts the extra key: one primary metric equal to the reward
+    from cap_evolve import Score
+    pj = _all_pass()
+    reward, _ = _reward(pj)
+    metrics = [{"name": "reward", "value": reward, "direction": "higher", "primary": True}]
+    metrics += [m for m in (A.diagnostic_metric(pj, k) for k in A.DIAGNOSTIC_JUDGES) if m]
+    sc = Score(task_id="t", reward=reward, feedback="", n=1, metrics=metrics)
+    assert {m["name"] for m in sc.metrics if m.get("optimizer_hidden")} == set(A.DIAGNOSTIC_JUDGES)
