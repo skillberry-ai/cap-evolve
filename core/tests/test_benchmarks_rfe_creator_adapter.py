@@ -26,21 +26,35 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 ADAPTER = REPO / "benchmarks" / "rfe_creator" / "template" / "adapter.py"
 
-try:
-    import yaml  # noqa: F401
-except ImportError:  # pragma: no cover - depends on the environment
-    _stub = types.ModuleType("yaml")
-    _stub.safe_load = lambda s: json.loads(s.read() if hasattr(s, "read") else s)
-    _stub.safe_dump = lambda obj, *a, **k: json.dumps(obj)
-    _stub.YAMLError = ValueError
-    sys.modules["yaml"] = _stub
+def _yaml_stub() -> types.ModuleType:
+    stub = types.ModuleType("yaml")
+    stub.safe_load = lambda s: json.loads(s.read() if hasattr(s, "read") else s)
+    stub.safe_dump = lambda obj, *a, **k: json.dumps(obj)
+    stub.YAMLError = ValueError
+    return stub
 
 
 def _load_adapter():
-    spec = importlib.util.spec_from_file_location("rfe_creator_adapter_under_test", ADAPTER)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """Import the adapter; without PyYAML, against the JSON stand-in for the import only.
+
+    The stand-in is removed from ``sys.modules`` again as soon as the adapter is loaded
+    (the adapter keeps its own reference). Left installed, it would be the ``yaml`` every
+    later test in the same session imports, and modules that fall back to their own parser
+    when PyYAML is absent (``cap_evolve.specfile``) would get the stand-in instead."""
+    try:
+        import yaml  # noqa: F401
+        stubbed = False
+    except ImportError:  # pragma: no cover - depends on the environment
+        sys.modules["yaml"] = _yaml_stub()
+        stubbed = True
+    try:
+        spec = importlib.util.spec_from_file_location("rfe_creator_adapter_under_test", ADAPTER)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        if stubbed:
+            sys.modules.pop("yaml", None)
 
 
 A = _load_adapter()
@@ -242,3 +256,13 @@ def test_score_builds_with_hidden_diagnostic_metrics():
     metrics += [m for m in (A.diagnostic_metric(pj, k) for k in A.DIAGNOSTIC_JUDGES) if m]
     sc = Score(task_id="t", reward=reward, feedback="", n=1, metrics=metrics)
     assert {m["name"] for m in sc.metrics if m.get("optimizer_hidden")} == set(A.DIAGNOSTIC_JUDGES)
+
+
+def test_the_yaml_stand_in_does_not_leak_into_other_tests():
+    # without PyYAML the stand-in exists only while the adapter is imported
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        assert "yaml" not in sys.modules
+    else:
+        assert getattr(sys.modules["yaml"], "__file__", None), "the real PyYAML, not a stand-in"
