@@ -60,8 +60,8 @@ def _check_intervention(rep, project_dir: Path) -> None:
     if not spec_path.exists():
         return
     try:
-        spec = read_yaml(spec_path.read_text(encoding="utf-8")) or {}
-    except Exception:  # a broken spec is reported by other checks
+        spec = read_yaml(spec_path.read_text(encoding="utf-8"), strict=True) or {}
+    except Exception:  # a broken spec is reported by _check_spec_syntax
         return
     try:
         rt = _intervention.declared(spec)
@@ -71,6 +71,44 @@ def _check_intervention(rep, project_dir: Path) -> None:
     if rt != _intervention.DIRECT:
         rep.notes.append(f"intervention: {rt} (candidate delivered out-of-process; "
                          "readiness is checked at run time, not here)")
+
+
+def _check_split_counts(rep, adapter, project_dir: Path) -> None:
+    """Note the task count per split, and warn (non-blocking) when the optimizer
+    instructions claim a different task count (#868). Best-effort, never raises."""
+    try:
+        from .specfile import (format_split_counts, instructions_task_count_warning,
+                               read_yaml, split_counts)
+        cfg = project_dir / "capevolve.yaml"
+        spec = (read_yaml(cfg.read_text(encoding="utf-8")) or {}) if cfg.exists() else {}
+        counts = split_counts(spec, project_dir, lambda: [t.id for t in adapter.tasks("all")])
+        if not counts:
+            return
+        rep.notes.append(format_split_counts(counts))
+        warn = instructions_task_count_warning(spec, project_dir, counts)
+        if warn:
+            rep.notes.append("WARNING: " + warn)
+    except (Exception, SystemExit):  # noqa: BLE001
+        pass
+
+
+def _check_spec_syntax(rep, project_dir: Path) -> None:
+    """A spec with a YAML syntax error is a hard problem (file + line in the message).
+
+    It must never pass: the spec holds the spending limit (``max_usd``), and a
+    misread spec would run with the wrong values.
+    """
+    from .specfile import SpecError, read_yaml
+
+    spec_path = Path(project_dir) / "capevolve.yaml"
+    if not spec_path.exists():
+        return
+    try:
+        read_yaml(spec_path.read_text(encoding="utf-8"), source=str(spec_path), strict=True)
+    except SpecError as e:
+        rep.problems.append(str(e))
+    except Exception as e:  # noqa: BLE001
+        rep.problems.append(f"{spec_path} is unreadable: {e!r}")
 
 
 def load_adapter(project_dir: Path) -> CapabilityAdapter:
@@ -132,6 +170,7 @@ def _check_consuming_model(rep: "CheckReport", adapter, project_dir: Path) -> No
 
 def run_check(project_dir: Path, *, tolerance: float = 1e-6) -> CheckReport:
     rep = CheckReport()
+    _check_spec_syntax(rep, Path(project_dir))
     try:
         adapter = load_adapter(Path(project_dir))
     except Exception as e:  # noqa: BLE001
@@ -167,6 +206,7 @@ def run_check(project_dir: Path, *, tolerance: float = 1e-6) -> CheckReport:
     if [t.id for t in t1] != [t.id for t in t2]:
         rep.problems.append("tasks('val') is not stable across calls (must be deterministic)")
     rep.notes.append(f"tasks('val') -> {len(t1)} task(s)")
+    _check_split_counts(rep, adapter, Path(project_dir))
 
     # 3. deterministic scorer (probe with a fixed synthetic rollout)
     probe_task = t1[0]

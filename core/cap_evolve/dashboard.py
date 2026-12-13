@@ -231,6 +231,18 @@ def _read_json(path: Path | None) -> dict:
     return {}
 
 
+def _read_record(run_dir, root: Path, name: str) -> dict:
+    """A run record (``baseline.json`` / ``final.json``) with any sealed per-task results merged back (a train-feedback
+    hill-climb run keeps them in its sealed dir). Both files are read through ``_safe_subpath``: the run dir comes from the caller."""
+    from .rundir import merge_sealed_record
+    d = _read_json(_safe_subpath(root, name))
+    if not d.pop("sealed_per_task", False):
+        return d
+    sealed = getattr(run_dir, "sealed_dir", None)
+    private = _read_json(_safe_subpath(Path(sealed), name)) if sealed else {}
+    return merge_sealed_record(d, private) if private else d
+
+
 def _per_task_from_rollouts(run_dir, tag: str, split: str = "val"):
     """(per_task_reward, feedback, per_task_cost_usd) for ``tag`` rebuilt from persisted rollouts.
 
@@ -241,7 +253,8 @@ def _per_task_from_rollouts(run_dir, tag: str, split: str = "val"):
     """
     try:
         from . import harness
-        sr = harness.split_result_from_rollouts(run_dir, tag, split)
+        # warn=False: a viewer must not write a spec_unreadable event into the run
+        sr = harness.split_result_from_rollouts(run_dir, tag, split, warn=False)
     except Exception:  # noqa: BLE001 — degrade: a missing/odd rollout shouldn't crash the report
         return {}, {}, {}
     rows = sr.to_dict().get("per_task", [])
@@ -566,28 +579,51 @@ def _is_control_event(ev: dict) -> bool:
                 or str(ev.get("tag") or "").startswith(_CONTROL_TAG_PREFIX))
 
 
-def _algorithm_from_spec(root: Path) -> str | None:
-    """``algorithm_skill`` from the sibling project spec, or None.
+def _run_spec(root: Path) -> dict:
+    """The spec THIS run started with, as a dict (``{}`` when none is readable).
+
+    One way to find a run's spec for the whole dashboard: ``specfile.spec_for_run`` reads
+    the file named by the ``spec_resolved``/``run_config`` event. Only when the run logged
+    no such spec (an older run dir) does it fall back to the sibling
+    ``<base>/project/capevolve.yaml`` (or a ``capevolve.yaml`` under the run dir itself).
+    A viewer must not write into the run, so ``warn=False``.
+    """
+    try:
+        from types import SimpleNamespace
+        from . import specfile
+        run = SimpleNamespace(events_path=root / "events.jsonl")
+        spec = specfile.spec_for_run(run, _find_project_dir(root), warn=False)
+        return spec if isinstance(spec, dict) else {}
+    except Exception:  # noqa: BLE001 - a viewer never crashes on a bad spec
+        return {}
+
+
+def _spec_value(root: Path, key: str, spec: dict | None = None) -> str | None:
+    """``key`` from the run's own spec as a non-empty string, or None.
+
+    Reads only the spec the run really started with (see ``_run_spec``): if that spec
+    lacks the key, the answer is None and the caller applies the key's default. It never
+    falls through to another spec, such as the project's ``capevolve.yaml``. Pass ``spec``
+    to reuse an already-read spec.
+    """
+    if spec is None:
+        spec = _run_spec(root)
+    val = spec.get(key)
+    if val is None or isinstance(val, (dict, list)):
+        return None
+    val = str(val).strip()
+    return val or None
+
+
+def _algorithm_from_spec(root: Path, spec: dict | None = None) -> str | None:
+    """``algorithm_skill`` from the run's own spec, or None.
 
     A run dir does not record which algorithm produced it, so a free-form agent run
-    (which emits no algorithm-specific event) has no marker in its log. The project
-    spec that launched it sits next to the run dir (``<base>/project/capevolve.yaml``)
-    and is real evidence — read, never guessed. Flat ``key: value`` only, matching the
-    zero-dependency reader the rest of the codebase uses.
+    (which emits no algorithm-specific event) has no marker in its log. The spec the run
+    started with (``spec_resolved``/``run_config`` event) is real evidence. Only a run with
+    no logged spec falls back to ``<base>/project/capevolve.yaml``. Read, never guessed.
     """
-    for spec in (_safe_subpath(root.parent, "project", "capevolve.yaml"),
-                 _safe_subpath(root, "capevolve.yaml")):
-        if spec is None or not spec.is_file():
-            continue
-        try:
-            for line in spec.read_text(encoding="utf-8").splitlines():
-                if line.startswith("algorithm_skill:"):
-                    val = line.split(":", 1)[1].split("#", 1)[0].strip().strip("'\"")
-                    if val:
-                        return val
-        except OSError:
-            continue
-    return None
+    return _spec_value(root, "algorithm_skill", spec)
 
 #: How long the event log may be silent before a non-finalized run stops counting as
 #: running. A real iteration can take tens of minutes (see run_wide: 25-min optimizer
@@ -670,7 +706,8 @@ def _objectives_from_run(run_dir, root: Path) -> list[dict] | None:
     field silently read the wrong (generic) file.
     """
     from . import specfile
-    spec = specfile.spec_for_run(run_dir, _find_project_dir(root))
+    # warn=False: a viewer must not write a spec_unreadable event into the run
+    spec = specfile.spec_for_run(run_dir, _find_project_dir(root), warn=False)
     objs = spec.get("objectives")
     if isinstance(objs, list) and objs:
         parsed = [{"name": o["name"], "direction": o.get("direction", "maximize")}
@@ -682,21 +719,13 @@ def _objectives_from_run(run_dir, root: Path) -> list[dict] | None:
     return None
 
 
-def _orchestration_mode(root: Path) -> str | None:
-    """``orchestration_mode`` from the sibling project spec (``agent`` / ``deterministic``)."""
-    for spec in (_safe_subpath(root.parent, "project", "capevolve.yaml"),
-                 _safe_subpath(root, "capevolve.yaml")):
-        if spec is None or not spec.is_file():
-            continue
-        try:
-            for line in spec.read_text(encoding="utf-8").splitlines():
-                if line.startswith("orchestration_mode:"):
-                    val = line.split(":", 1)[1].split("#", 1)[0].strip().strip("'\"")
-                    if val:
-                        return val
-        except OSError:
-            continue
-    return None
+def _orchestration_mode(root: Path, spec: dict | None = None) -> str | None:
+    """``orchestration_mode`` (``agent`` / ``deterministic``) from the run's own spec.
+
+    None when that spec does not set it (the default, deterministic, then applies). The
+    project's ``capevolve.yaml`` is consulted only when the run logged no spec at all.
+    """
+    return _spec_value(root, "orchestration_mode", spec)
 
 
 def _paid_calls(spent, evaluations: list) -> int:
@@ -1217,15 +1246,28 @@ def _read_config(run_dir) -> dict:
     from . import specfile
     spec_file = specfile.resolve_spec_path(run_dir, project_dir)
     spec = {}
+    spec_error = None
     if spec_file is not None:
+        # A bad spec must never crash the reducer or hide the run (same rule as
+        # ``specfile.spec_for_run``): show the run with an empty spec and record why.
         try:
-            spec = specfile.read_yaml(spec_file.read_text(encoding="utf-8")) or {}
-        except OSError:
+            spec = specfile.read_yaml(spec_file.read_text(encoding="utf-8"),
+                                      source=str(spec_file), strict=True) or {}
+        except OSError as e:
+            spec = {}
+            spec_error = f"could not read {spec_file}: {e}"
+        except Exception as e:  # noqa: BLE001 - SpecError or any other parse failure
+            spec = {}
+            spec_error = str(e)
+        if not isinstance(spec, dict):
+            spec_error = spec_error or f"{spec_file} is not a YAML mapping"
             spec = {}
     groups: dict[str, list] = {}
     # `intervention` absent means direct, so render that rather than nothing: two runs of one
     # capability can differ only in how it was delivered.
-    for k, v in {"intervention": "direct", **spec}.items():
+    # When the spec could not be read, show no rows at all: a default `direct` row would
+    # look like the spec's value when the real spec may say otherwise.
+    for k, v in ({} if spec_error else {"intervention": "direct", **spec}).items():
         groups.setdefault(_CONFIG_KEY_GROUPS.get(k, "Other"), []).append({"key": k, "value": v})
     spec_groups = [{"group": g, "items": groups[g]} for g in _CONFIG_GROUP_ORDER if g in groups]
 
@@ -1239,7 +1281,7 @@ def _read_config(run_dir) -> dict:
 
     skip = {"PROJECT.md"} | ({spec_file.name} if spec_file is not None else {"capevolve.yaml"})
     files = _read_project_files(project_dir, skip)
-    if not spec_groups and not project_md and not files:
+    if not spec_groups and not project_md and not files and not spec_error:
         return {}
     return {
         "project_dir": str(project_dir),
@@ -1247,6 +1289,10 @@ def _read_config(run_dir) -> dict:
         # --spec nor project/capevolve.yaml). The section says so and still lists the
         # artifacts that ARE there, instead of disappearing without explanation.
         "spec_missing": spec_file is None,
+        # The spec file exists but could not be read/parsed (e.g. a YAML syntax error):
+        # the message names the file and line, so the panel can say so instead of
+        # showing a quietly empty spec. ``None`` when the spec read fine.
+        "spec_error": spec_error,
         "spec_groups": spec_groups,
         "project_md": project_md,
         "files": files,
@@ -1453,8 +1499,8 @@ def reduce_run(run_dir) -> dict:
         if e.get("kind") == "opt_cost_attribution":
             for _cid, _usd in (e.get("by_candidate") or {}).items():
                 opt_usd_attributed[_cid] = opt_usd_attributed.get(_cid, 0.0) + float(_usd)
-    baseline = _read_json(_safe_subpath(root, "baseline.json"))
-    final = _read_json(_safe_subpath(root, "final.json"))
+    baseline = _read_record(run_dir, root, "baseline.json")
+    final = _read_record(run_dir, root, "final.json")
 
     per_task_file = _val_per_task_file(root)
 
@@ -1467,6 +1513,7 @@ def reduce_run(run_dir) -> dict:
     tasks = [pt["task_id"] for pt in base_val_obj.get("per_task", [])]
 
     kinds = {str(e.get("kind") or "") for e in events}
+    run_spec = _run_spec(root)  # read once; shared by the algorithm and status lookups
     # An algorithm-specific event kind is the strongest evidence; the project spec that
     # launched the run is the fallback (a free-form agent run emits no marker). Both are
     # read from the run's own artifacts — never inferred from the run name.
@@ -1486,7 +1533,7 @@ def reduce_run(run_dir) -> dict:
     # ``run_config`` event), never an override of an algorithm already known from
     # ``run_config``/events.
     if algorithm is None:
-        from_spec = _algorithm_from_spec(root)
+        from_spec = _algorithm_from_spec(root, run_spec)
         if from_spec:
             algorithm, algorithm_source = from_spec, "capevolve.yaml"
         elif has_wiki:
@@ -2014,6 +2061,17 @@ def reduce_run(run_dir) -> dict:
         sealed = run_dir.read_splits().test_used
     except Exception:  # noqa: BLE001
         sealed = bool(final)
+    _ov = final.get("test_rescore_override")
+    _ov = _ov if isinstance(_ov, dict) and _ov.get("used") else None
+    try:
+        _ov_count = int((_ov or {}).get("count") or 1)
+    except (TypeError, ValueError):
+        _ov_count = 1
+
+    try:
+        _reuse_n = int(final.get("test_reuse_count") or 0)
+    except (TypeError, ValueError):
+        _reuse_n = 0
 
     # --- per-iteration cost/time (optimizer vs runner), intake row ------
     # Time is ALWAYS available (optimizer_seconds + runner seconds per step);
@@ -2787,7 +2845,7 @@ def reduce_run(run_dir) -> dict:
     heartbeat = _read_json(_safe_subpath(root, "host/heartbeat.json")) or None
     status, status_reason = _derive_status(
         events=events, now=now, budget=(run_dir.budget if sp is not None else None),
-        spent=sp, agent_mode=(_orchestration_mode(root) == "agent"),
+        spent=sp, agent_mode=(_orchestration_mode(root, run_spec) == "agent"),
         has_candidates=len(nodes) > 1, has_baseline=baseline_val is not None,
         heartbeat=heartbeat, run_dir=run_dir)
     ts = [float(e["t"]) for e in events if isinstance(e.get("t"), (int, float))]
@@ -2862,6 +2920,8 @@ def reduce_run(run_dir) -> dict:
                                 else final.get("test_baseline_reward"),
         "test_delta": final.get("test_delta"),
         "test_sealed": sealed,
+        **({"test_rescore_override": {"used": True, "count": _ov_count}} if _ov else {}),
+        **({"test_reuse_count": _reuse_n} if _reuse_n > 0 else {}),
         # Sealed-test per-task rewards for the best candidate and for the seed, so the
         # test split can be shown the same way the val TaskMatrix already shows val
         # (#575): per finalize()'s payload, ``test`` is the best candidate's SplitResult
@@ -3471,8 +3531,8 @@ function dsecs(v){v=Math.max(0,Math.round(v||0));if(v<60)return v+'s';
        (S.test_delta!=null||S.test_baseline_reward!=null)
          ?((S.test_delta!=null?(S.test_delta>0?'+':'')+S.test_delta.toFixed(3)+' vs seed ':'')+
            (S.test_baseline_reward!=null?fmt(S.test_baseline_reward):'')+
-           (S.test_sealed?' · sealed once':''))
-         :(S.test_sealed?'sealed once':'not finalized')),
+           (S.test_sealed?(S.test_rescore_override?' · re-scored '+S.test_rescore_override.count+' time(s)':(S.test_reuse_count?'':' · sealed once'))+(S.test_reuse_count?' · already scored by '+S.test_reuse_count+' other run(s)':''):''))
+         :(S.test_sealed?(S.test_rescore_override?'re-scored '+S.test_rescore_override.count+' time(s)':(S.test_reuse_count?'':'sealed once'))+(S.test_reuse_count?(S.test_rescore_override?' · ':'')+'already scored by '+S.test_reuse_count+' other run(s)':''):'not finalized')),
     kp('candidates',c.total-(c.seed||0),'',
        `${c.accepted} accept · ${c.rejected} reject · ${c.indecisive||0} indecisive · ${c.failed} no-measure`),
     kp('frontier',S.frontier,'','gated leaves with no accepted child'),
@@ -3527,7 +3587,12 @@ function dsecs(v){v=Math.max(0,Math.round(v||0));if(v<60)return v+'s';
   if(sp)s.append($('p',{class:'muted num',style:'margin:10px 0 0',
     text:`splits · train ${sp.train??'—'} · val ${sp.val??'—'} · test ${sp.test??'—'}`+
          (sp.seed!=null?` · seed ${sp.seed}`:'')+
-         '   —   val decides selection; test is scored exactly once and never optimized against.'}));
+         ((S.test_rescore_override||S.test_reuse_count)
+           ?'   —   val decides selection; '+
+             (S.test_rescore_override?'WARNING: the test split was re-scored '+S.test_rescore_override.count+' time(s) (seal override), so it is not a single clean held-out score.':'')+
+             (S.test_rescore_override&&S.test_reuse_count?' ':'')+
+             (S.test_reuse_count?'WARNING: this test split was already scored by '+S.test_reuse_count+' other run(s), so it is not a first, clean held-out score.':'')
+           :'   —   val decides selection; test is scored exactly once and never optimized against.')}));
 })();
 
 /* ---------- 1c. Phases timeline ---------- */
@@ -4034,6 +4099,10 @@ function dsecs(v){v=Math.max(0,Math.round(v||0));if(v<60)return v+'s';
   if(CFG.spec_missing)s.append($('div',{class:'banner',style:'margin:0 0 12px',
     text:'No capevolve.yaml found in this project dir, so there is no parsed spec to show. '+
          'Everything else the project contains is listed below.'}));
+  // The spec exists but could not be read (e.g. a YAML syntax error): say why, with the
+  // file and line, instead of showing a quietly empty spec.
+  if(CFG.spec_error)s.append($('div',{class:'banner bad',style:'margin:0 0 12px',
+    text:'The spec could not be read, so no spec values are shown: '+CFG.spec_error}));
   const h3=(t)=>$('h2',{style:'margin:16px 0 6px;text-transform:none;letter-spacing:0;'+
     'font-size:13px;color:var(--text)',text:t});
   (CFG.spec_groups||[]).forEach(g=>{

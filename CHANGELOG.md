@@ -8,7 +8,38 @@ All notable changes to cap-evolve are documented here. The format follows
 [0.1.0]: https://github.com/skillberry-ai/cap-evolve/releases/tag/v0.1.0
 
 ## [Unreleased]
+### Added
+- `agent-harness` capability (`skills/capabilities/agent-harness`): optimizes the harness around the model
+  (loop and stopping rules, context compaction, cross-run memory, tool-error retries, sampling, sub-agents) through
+  `harness.json`, `memory/lessons.jsonl` and `hooks/*.py`. Memory is written by the optimizer from train/val traces
+  and is read-only during scored rollouts; `validate()` fails `memory.write_during_eval: true` and lessons from the
+  test split.
 ### Changed
+- **Behaviour change for hill-climb runs whose split has distinct `train` and `val` ids:** the proposer now
+  learns from TRAIN and the gate still decides on VAL. Before, plain hill-climb (no `hc2` / P2 / `split_mode:
+  pooled`) used val for both: the proposer's trajectories, failure lists, focus order, LEDGER broke/fixed lists
+  and `prior_iterations/` were val, and train was only scored for the seed at baseline and at finalize. New
+  spec key `hc_feedback_split` (`train` | `val` | `auto`, default `auto`; env `CAPEVOLVE_HC_FEEDBACK_SPLIT`
+  wins), resolved once per run from the frozen splits and logged as an `hc_feedback_split` event: `auto` is
+  `train` when train and val differ as sets, `val` when they are the same set; a run started before the key
+  existed (iterations spent, nothing frozen) stays `val`. Under `train` the proposer is given the val verdict and
+  aggregates: val task ids and per-task val results are not in the run tree and not in anything handed to the
+  proposer (prompt, work-dir files, `rejected.jsonl`/`history.jsonl`, events, `graph.jsonl`; reasons name counts,
+  a bare numeric id in free text is left as is). They go to the sealed dir outside the run tree (as for pooled
+  mode: by default `<project>.sealed/<run>`, a sibling of the project dir; `CAPEVOLVE_SEALED_DIR` overrides): val
+  rollouts and evidence-ledger rows, the val id list (`splits.json` keeps train/test; `read_splits` merges it
+  back), the per-task val results of `baseline.json` and `final.json` (they keep the aggregates;
+  `RunDir.read_baseline`/`read_record` merge them back, and an old-layout record is migrated once), per-step
+  broke/fixed lists with the raw gate reason (`steps.jsonl`), quarantine ids. The sealed dir's path is in
+  `state.json`, so an unsandboxed proposer that deliberately follows it can still read it (as in pooled mode);
+  read isolation (a work-dir-only sandbox or a read-deny hook) is separate hardening. The report phase's
+  `report.md`/`dashboard.html`, written after the search for the operator, may show per-task val results. Each accepted champion is run once on train
+  (tagged with its candidate id) so LEDGER compares its train results with its parent's; a rejected candidate is
+  never run on train. Cost: |train| x num_trials extra rollouts per accepted candidate, charged to
+  `max_metric_calls` and always reserved first (`champion_train_unfunded` stops the loop instead of
+  overspending); finalize then reuses the champion's train rollouts. `hc_feedback_split: val` restores the old
+  behaviour. Not used under P2 / pooled / HC-2 (they have F/C), where an explicit `train` is a logged no-op.
+  Under P2 the cyclic/hardest-first focus order now also comes from the proposer's split (F) instead of val.
 - The vendored SpreadsheetBench harness moved from `third_party/spreadsheetbench` to
   `benchmarks/spreadsheetbench/harness`, next to the adapter that uses it. CI sets
   `SPREADSHEETBENCH_HARNESS_DIR` to the new path; a local run that set it to the old path must update it.
@@ -25,6 +56,23 @@ All notable changes to cap-evolve are documented here. The format follows
 - Kept from #880: the diversity gate compares ADDED lines, a P2 job gets one in-thread retry, tau2 native-sim result files are named by
   process, thread and a random suffix.
 ### Fixed
+- The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
+  target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
+  - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the
+    candidate's whole skills tree through `helpers.kernel_bootstrap`, as the target does (`skills.<skill>.<script>`,
+    from text, in file-name order, no file on disk), and a `call` fixture runs on that module. Before, a sibling
+    import with a `sys.path.insert(dirname(__file__))` fallback passed the gate and failed every rollout (a
+    hill-climb run spent a full 360-rollout evaluation on one: `No module named 'targets'`), while a relative
+    sibling import the target can load was refused. A changed helper that breaks an unchanged sibling is now
+    refused too. Other helper files and `cli` fixtures still run from the file.
+  - The surface check now applies the adapter's `skills_tree_problems` (no symlink, no gold-looking file name such
+    as `answers.py`, only text file types, no two files importing as one module). Before, an HC-2 candidate with a
+    helper named `answers.py` passed the gate and all its rung-1 rollouts were refused.
+  Deleting a skill script that an unchanged sibling imports is refused as well. New `helpers.skills_loader`: `kernel`
+  (default; the documented contract for a skill surface, "preloaded as `skills.<skill>.<script>`") or `file`, for a
+  target that runs skill scripts as files (then neither applies). It only matters for a candidate with a `skills/`
+  tree: in this repo that is SpreadsheetBench; tau2's helper surface is `tools.py`. The optimizer's self-check uses
+  the same config, so it reports the same findings.
 - Under `promotion_rule: P2` the proposer now reads the CURRENT champion's own feedback-split (F) trials. Before, it
   read the seed's F trajectories in every iteration: P2 tags a candidate's F trials `<round>__<cid>__<stage>`,
   and the trajectory copier only looked for the bare `<cid>` tag, so it fell back to the seed. The same lookup

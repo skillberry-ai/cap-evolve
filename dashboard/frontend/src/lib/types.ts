@@ -479,6 +479,9 @@ export interface RunSummaryDetail {
   test_reward: number | null
   test_stderr?: number | null
   test_sealed?: boolean
+  test_rescore_override?: { used: boolean; count: number }
+  /** Number of OTHER runs that already scored this same test split; present only when > 0. */
+  test_reuse_count?: number
   /** The SEED's score on the same sealed test split, and best − seed on test. A sealed
    *  test number means nothing without it: `test_delta === 0` is the normal reading for
    *  a run whose best candidate is the seed. */
@@ -572,6 +575,9 @@ export interface RunSummaryDetail {
   config?: {
     project_dir: string
     spec_missing: boolean
+    /** The spec file exists but could not be read or parsed (e.g. a YAML syntax error):
+     *  the message names the file and line. `null` (or absent, older runs) when it read fine. */
+    spec_error?: string | null
     spec_groups: { group: string; items: { key: string; value: unknown }[] }[]
     project_md: string | null
     files: { path: string; size: number; preview: string | null; truncated: boolean; binary: boolean }[]
