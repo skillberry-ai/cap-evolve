@@ -3,9 +3,10 @@
 The judges are rfe-creator's own (its eval.yaml / eval-initiative.yaml); the adapter only
 turns their verdicts into one reward: ``gate x check penalty x quality``. Pinned here:
 the quality judge is normalized over the range the config DECLARES (the 1-5 holistic judge
-through the convex SCORE_MAP, a 0-10 per-criterion judge linearly), rfe-creator's newer
-checks (first_review_expectation, evidence_fidelity) are key checks, and the diagnostic
-self_score_calibration judge stays out of the reward and the optimizer's feedback.
+through the convex SCORE_MAP, a 0-10 per-criterion judge linearly), evidence_fidelity is a
+key check, and the diagnostic judges (self_score_calibration, first_review_expectation,
+architecture_context_used) stay out of the reward and the optimizer's feedback while still
+being reported as metrics.
 
 `core[dev]` ships no PyYAML and a test that skips for a missing dep is worse than none, so
 when `yaml` is absent a JSON-backed stand-in is installed before the adapter is imported
@@ -74,12 +75,12 @@ def test_quality_uses_declared_ranges():
     assert old["quality"] == pytest.approx(1.0)
 
 
-def test_new_rfe_creator_checks_are_key_penalties():
+def test_evidence_fidelity_is_a_key_penalty_and_first_review_is_not():
     pj = {"rfe_quality": {"value": 10}, "revision_quality": {"value": 5},
           "evidence_fidelity": {"value": False}, "first_review_expectation": {"value": False}}
     reward, comp = A.compose_reward(pj, "rfe_quality", {}, A.judge_ranges(NEW_CFG))
-    assert sorted(comp["failed_checks"]) == ["evidence_fidelity", "first_review_expectation"]
-    assert reward == pytest.approx(0.85 * 0.85)
+    assert comp["failed_checks"] == ["evidence_fidelity"]
+    assert reward == pytest.approx(0.85)
 
 
 def test_older_configs_without_the_new_checks_are_unaffected():
@@ -108,3 +109,113 @@ def test_feedback_labels_use_the_declared_range_and_show_sampling():
     assert "### rfe_quality — 8/10 (judge sampled 3x)" in fb
     assert "### evidence_fidelity — PASS (judge sampled 3x)" in fb
     assert fb.count("### evidence_fidelity") == 1
+
+
+# ---- the reward policy: which judges may steer the search ---------------------------------
+
+# Every judge rfe-creator's configs define (eval.yaml / eval-initiative.yaml), all passing.
+ALL_CHECKS = ("files_exist", "frontmatter_valid", "run_report_exists", "recommendation_consistency",
+              "revision_flag_consistency", "needs_attention_expectation", "classification_signal",
+              "revision_coverage", "first_review_expectation", "pipeline_flow",
+              "architecture_context_used", "evidence_fidelity")
+ANNOTATED = {"expected_classification": "none", "expected_needs_attention": False,
+             "tags": ["revision-expected"]}
+
+
+def _all_pass(**overrides):
+    pj = {c: {"value": True, "rationale": f"{c} ok"} for c in ALL_CHECKS}
+    pj.update({"rfe_quality": {"value": 8, "rationale": "q"},
+               "revision_quality": {"value": 5, "rationale": "r"},
+               "self_score_calibration": {"value": 5, "rationale": "c"}})
+    for name, value in overrides.items():
+        pj[name] = {"value": value, "rationale": f"{name} RATIONALE"}
+    return pj
+
+
+def _reward(pj, annotations=None):
+    return A.compose_reward(pj, "rfe_quality", annotations or {}, A.judge_ranges(NEW_CFG))
+
+
+@pytest.mark.parametrize("overrides, annotations, want", [
+    ({}, None, 0.85),
+    ({"evidence_fidelity": False}, None, 0.85 * 0.85),
+    ({"first_review_expectation": False}, None, 0.85),
+    ({"architecture_context_used": False}, None, 0.85),
+    ({"pipeline_flow": False}, None, 0.85 * 0.5 * 0.95),
+    ({"files_exist": False}, None, 0.85 * 0.5 * 0.95),
+    ({"recommendation_consistency": False}, None, 0.85 * 0.95),
+    ({"classification_signal": False}, ANNOTATED, 0.85 * 0.85),
+    ({"classification_signal": False}, None, 0.85),   # not annotated: not applicable
+    ({"evidence_fidelity": False, "first_review_expectation": False}, None, 0.85 * 0.85),
+    ({"pipeline_flow": False, "evidence_fidelity": False}, None, 0.85 * 0.5 * 0.95 * 0.85),
+    ({"pipeline_flow": False, "files_exist": False}, None, 0.85 * 0.5 * 0.95 * 0.95),
+    ({"first_review_expectation": False, "architecture_context_used": False}, None, 0.85),
+    ({"pipeline_flow": False, "first_review_expectation": False,
+      "architecture_context_used": False}, None, 0.85 * 0.5 * 0.95),
+    ({"self_score_calibration": 0}, None, 0.85),
+])
+def test_reward_scenarios(overrides, annotations, want):
+    reward, _ = _reward(_all_pass(**overrides), annotations)
+    assert reward == pytest.approx(want)
+
+
+@pytest.mark.parametrize("name", ["first_review_expectation", "architecture_context_used"])
+@pytest.mark.parametrize("annotations", [None, ANNOTATED])
+def test_diagnostic_check_cannot_move_the_reward(name, annotations):
+    base, comp_base = _reward(_all_pass(), annotations)
+    for verdict in (False, True):
+        reward, comp = _reward(_all_pass(**{name: verdict}), annotations)
+        assert reward == base and comp == comp_base
+    # errored, or absent from the config: still the same reward
+    errored = _all_pass()
+    errored[name] = {"value": None, "error": "judge API error"}
+    assert _reward(errored, annotations) == (base, comp_base)
+    absent = _all_pass()
+    del absent[name]
+    assert _reward(absent, annotations) == (base, comp_base)
+    # ... including on top of a failure that does count
+    with_gate = _all_pass(pipeline_flow=False)
+    assert _reward({**with_gate, name: {"value": False}}, annotations)[0] == _reward(
+        {**with_gate, name: {"value": True}}, annotations)[0]
+
+
+@pytest.mark.parametrize("name", ["first_review_expectation", "architecture_context_used"])
+@pytest.mark.parametrize("verdict", [True, False])
+def test_diagnostic_check_never_reaches_the_optimizer_feedback(name, verdict):
+    pj = _all_pass(**{name: verdict})
+    pj[name]["rationale"] = "SECRET-DIAGNOSTIC-RATIONALE"
+    reward, comp = _reward(pj, ANNOTATED)
+    fb = A.format_feedback(pj, "rfe_quality", ANNOTATED, comp, A.judge_ranges(NEW_CFG))
+    assert name not in fb and "SECRET-DIAGNOSTIC-RATIONALE" not in fb
+    assert name not in comp["failed_checks"]
+    # the feedback still carries the judges that do count
+    assert "### evidence_fidelity — PASS" in fb and "### pipeline_flow — PASS" in fb
+
+
+@pytest.mark.parametrize("name, verdict, want", [
+    ("first_review_expectation", True, 1.0), ("first_review_expectation", False, 0.0),
+    ("architecture_context_used", True, 1.0), ("architecture_context_used", False, 0.0),
+    ("self_score_calibration", 4, 4.0),
+])
+def test_diagnostic_judges_are_still_reported_as_metrics(name, verdict, want):
+    assert name in A.DIAGNOSTIC_JUDGES
+    metric = A.diagnostic_metric(_all_pass(**{name: verdict}), name)
+    assert metric == {"name": name, "value": want, "direction": "higher", "primary": False}
+
+
+def test_a_diagnostic_with_no_value_reports_no_metric():
+    pj = _all_pass()
+    pj["first_review_expectation"] = {"value": None, "error": "x"}
+    assert A.diagnostic_metric(pj, "first_review_expectation") is None
+    assert A.diagnostic_metric(pj, "not_a_judge") is None
+
+
+def test_policy_constants():
+    # evidence_fidelity steers, the provisional / process checks do not
+    assert "evidence_fidelity" in A.KEY_CHECKS and "evidence_fidelity" in A.BEHAVIOR_CHECKS
+    for name in ("first_review_expectation", "architecture_context_used"):
+        assert name not in A.KEY_CHECKS and name not in A.BEHAVIOR_CHECKS
+        assert name not in A.applicable_checks(ANNOTATED)
+    # pipeline_flow keeps both its gate and its per-check penalty
+    assert "pipeline_flow" in A.GATE_CHECKS
+    assert (A.GATE_FACTOR, A.OTHER_CHECK_FACTOR) == (0.5, 0.95)

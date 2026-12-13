@@ -105,14 +105,18 @@ SKILL_NAMES = ("rfe-speedrun", "rfe-create", "rfe-review", "rfe-auto-fix", "rfe-
 GATE_CHECKS = ("files_exist", "frontmatter_valid", "run_report_exists", "pipeline_flow")
 # Behavior checks. Those in CONDITIONAL count only on a case they actually test.
 BEHAVIOR_CHECKS = ("recommendation_consistency", "revision_flag_consistency",
-                   "architecture_context_used", "classification_signal",
-                   "needs_attention_expectation", "revision_coverage",
-                   "first_review_expectation", "evidence_fidelity")
+                   "classification_signal", "needs_attention_expectation", "revision_coverage",
+                   "evidence_fidelity")
 # Judges reported as metrics only: never in the reward, never in the optimizer's feedback.
 # self_score_calibration (whether the pipeline's own review scores are accurate) is kept
 # out on purpose: when the quality judge graded it, optimized candidates lowered their own
 # scores, which left review tables inconsistent and triggered needless splits (full-v2).
-DIAGNOSTIC_JUDGES = ("self_score_calibration",)
+# first_review_expectation is provisional in rfe-creator (no threshold, not yet shown to
+# track real quality gains), so it must not steer the search before that is established.
+# architecture_context_used is a process check on transcript capture, which a rollout's
+# runner may not record, so it reflects the runner as much as the candidate.
+DIAGNOSTIC_JUDGES = ("self_score_calibration", "first_review_expectation",
+                     "architecture_context_used")
 # A 1-5 judge score -> 0-1, convex so the top step (4 -> 5) is worth the most: most cases
 # already score 4-5, and a linear 0.75 -> 1.0 step hides that gap in trial noise.
 SCORE_MAP = {5: 1.0, 4: 0.6, 3: 0.3, 2: 0.1, 1: 0.0}
@@ -120,23 +124,23 @@ QUALITY_WEIGHTS = {"quality": 3.0, "revision_quality": 1.0}   # "quality" = the 
 # Per failed check, the reward is multiplied by the factor: the rare behavior failures the
 # cases are built to test cost more than the always-applicable consistency checks.
 KEY_CHECKS = ("classification_signal", "needs_attention_expectation", "revision_coverage",
-              "first_review_expectation", "evidence_fidelity")
+              "evidence_fidelity")
 KEY_CHECK_FACTOR, OTHER_CHECK_FACTOR = 0.85, 0.95
 GATE_FACTOR = 0.5   # a broken pipeline halves the reward instead of zeroing it, so the case still ranks
 
 
 def applicable_checks(annotations: dict) -> list[str]:
     """The behavior checks that TEST this case (the rest pass it vacuously)."""
-    out = ["recommendation_consistency", "revision_flag_consistency", "architecture_context_used"]
+    out = ["recommendation_consistency", "revision_flag_consistency"]
     if annotations.get("expected_classification") is not None:
         out.append("classification_signal")
     if annotations.get("expected_needs_attention") is not None:
         out.append("needs_attention_expectation")
     if "revision-expected" in (annotations.get("tags") or []):
         out.append("revision_coverage")
-    # Newer rfe-creator configs: each passes vacuously where it does not apply (a pass never
-    # changes the product), so both always count when the config defines them.
-    out += ["first_review_expectation", "evidence_fidelity"]
+    # Newer rfe-creator configs: evidence_fidelity passes vacuously where it does not apply
+    # (a pass never changes the product), so it always counts when the config defines it.
+    out += ["evidence_fidelity"]
     return out
 
 
@@ -158,6 +162,17 @@ def _as01(rec: dict | None, rng: tuple | None = None) -> float | None:
     if rng and tuple(rng) != (1.0, 5.0) and rng[1] > rng[0]:
         return max(0.0, min(1.0, (float(v) - rng[0]) / (rng[1] - rng[0])))
     return SCORE_MAP[max(1, min(5, round(float(v))))]
+
+
+def diagnostic_metric(per_judge: dict, name: str) -> dict | None:
+    """A DIAGNOSTIC_JUDGES verdict as a non-primary metric (a check as 1.0/0.0), or None when
+    the judge gave no value. Reported for evaluation only: never in the reward or feedback."""
+    v = (per_judge.get(name) or {}).get("value")
+    if isinstance(v, bool):
+        v = 1.0 if v else 0.0
+    if not isinstance(v, (int, float)):
+        return None
+    return {"name": name, "value": float(v), "direction": "higher", "primary": False}
 
 
 def compose_reward(per_judge: dict, quality_judge: str, annotations: dict,
@@ -417,9 +432,9 @@ class Adapter(CapabilityAdapter):
             if comp[k] is not None:
                 metrics.append({"name": k, "value": float(comp[k]), "direction": "higher", "primary": False})
         for k in DIAGNOSTIC_JUDGES:
-            v = (per_judge.get(k) or {}).get("value")
-            if isinstance(v, (int, float)) and not isinstance(v, bool):
-                metrics.append({"name": k, "value": float(v), "direction": "higher", "primary": False})
+            metric = diagnostic_metric(per_judge, k)
+            if metric is not None:
+                metrics.append(metric)
         return Score(task_id=task.id, reward=reward,
                      feedback=format_feedback(per_judge, quality_judge, annotations, comp, ranges),
                      trial_rewards=[reward], metrics=metrics,
