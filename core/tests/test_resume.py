@@ -212,7 +212,7 @@ def test_baseline_materializes_guidance_for_every_declared_capability(tmp_path):
     assert (run_dir / "guidance" / "diagnose" / "SKILL.md").exists()
 
 
-# ---- --resume with a --run-ts that does not exist -------------------------
+# ---- shared project setup for the --resume tests -------------------------
 
 def _baseline_project(tmp_path):
     project = tmp_path / ".capevolve" / "project"
@@ -221,7 +221,6 @@ def _baseline_project(tmp_path):
     seed = tmp_path / "seed_capability"
     shutil.copytree(EXAMPLE / "capability", seed)
     return project, seed
-
 
 
 # ---- --resume on a FINALIZED run: test is sealed, no more search ----------
@@ -249,6 +248,8 @@ def _snapshot(run_dir):
         "state": json.loads((run_dir / "state.json").read_text()),
         "final": (run_dir / "final.json").read_text(),
         "test_rollouts": sorted(p.name for p in (run_dir / "rollouts" / "test").iterdir()),
+        "intake_events": sum(1 for l in (run_dir / "events.jsonl").read_text().splitlines()
+                             if l.strip() and json.loads(l).get("kind") == "intake"),
         "steps": sum(1 for l in (run_dir / "events.jsonl").read_text().splitlines()
                      if l.strip() and json.loads(l).get("kind") == "step"),
     }
@@ -294,6 +295,21 @@ def test_cli_resume_on_finalized_run_with_tighter_budget_leaves_state_unchanged(
                    "--run-ts", "fin3", "--resume", "--max-iterations", "1", "--max-usd", "0.01"])
     assert rc == 0, capsys.readouterr()
     assert _snapshot(run_dir)["state"] == before["state"]
+
+
+def test_cli_resume_on_finalized_run_does_not_re_add_intake_spend(tmp_path, capsys):
+    from cap_evolve import cli
+    project, spec, run_dir = _finalized_cli_run(tmp_path, capsys, ts="fin4")
+    (project / "intake.json").write_text(json.dumps({"usd": 1.5, "tokens": 10, "seconds": 2.0}),
+                                         encoding="utf-8")
+    before = _snapshot(run_dir)
+    for _ in range(2):
+        rc = cli.main(["run", "--spec", str(spec), "--project", str(project), "--dashboard", "off",
+                       "--run-ts", "fin4", "--resume"])
+        assert rc == 0, capsys.readouterr()
+    after = _snapshot(run_dir)
+    assert after["state"] == before["state"]
+    assert after["intake_events"] == before["intake_events"]
 
 
 @pytest.mark.parametrize("old,flag,new,grows", [

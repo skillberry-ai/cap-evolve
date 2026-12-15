@@ -639,7 +639,7 @@ def _budget_growth(budget, args) -> list[str]:
         old = getattr(budget, key, 0) or 0
         if old and (not new or new > old):
             flag = "--" + key.replace("_", "-")
-            grow.append(f"{flag} {new} > {old}" if new else f"{flag} 0 (no limit) over {old}")
+            grow.append(f"{flag} {new} > {old}" if new else f"{flag} 0 over {old}")
     return grow
 
 
@@ -1045,9 +1045,10 @@ def _cmd_run(argv):
     # Record the intake phase's spend + summary into the run, if the intake phase
     # wrote <project>/intake.json. Best-effort: a missing/malformed file is ignored so
     # it never breaks the run. (run_dir is workdir-relative; resolve under workdir.)
+    # Skipped for a finalized resume: update_spent ADDS, so it would re-count the same spend.
     try:
         intake_path = proj_abs / "intake.json"
-        if intake_path.exists():
+        if intake_path.exists() and not finalized_resume:
             data = json.loads(intake_path.read_text(encoding="utf-8")) or {}
             from .rundir import RunDir as _RunDir
             rd = _RunDir.open(workdir / run_dir)
