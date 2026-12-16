@@ -32,6 +32,13 @@
 #                      when run-optimizer gets --usd-budget. Optimizers without one
 #                      (e.g. ibm-bob) are bounded by budget_flag / the cumulative
 #                      max_optimizer_usd instead.
+#   extra_dir_flag   : OPTIONAL. flag(s) with a {dir} placeholder that make one extra folder
+#                      writable for a CLI whose shell may write only under its cwd (e.g.
+#                      codex --sandbox workspace-write → "--add-dir {dir}"). Rendered once
+#                      per --extra-dir run-optimizer gets, and only then: agent-optimize's
+#                      host passes its run dir (the agent works in <run>/work, its loop
+#                      writes <run>/); the per-iteration algorithms pass nothing. Omit for a
+#                      CLI whose shell is not confined to its cwd.
 #   offline          : "true" only for `mock` (never shells a network CLI).
 #   skills_dir        : OPTIONAL. Relative path under the optimizer workdir where
 #                      THIS agent natively auto-discovers SKILL.md packages (no flag).
@@ -119,6 +126,7 @@ codex:
   auth_notes: "codex login, or OPENAI_API_KEY."
   json_flag: "--json"
   budget_flag: ""
+  extra_dir_flag: "--add-dir {dir}"   # workspace-write lets the shell write only its cwd
   offline: "false"
   skills_dir: ".agents/skills"
   instructions_file: "AGENTS.md"

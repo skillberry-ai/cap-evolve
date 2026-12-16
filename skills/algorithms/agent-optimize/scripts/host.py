@@ -1193,6 +1193,9 @@ def main(argv=None) -> int:
     # runs: the staged CLAUDE.md pointer, INSTRUCTIONS.md, memory files, guidance and skills
     # then belong to this run alone, and no run's always-on pointer sits above another run's
     # working folder (Claude Code also loads CLAUDE.md from every ancestor of its cwd).
+    # The run folder is then one level ABOVE the cwd, and the loop scripts write it: for a
+    # host whose shell may write only under its cwd (codex), the runner call below passes it
+    # as --extra-dir (see _agent_workdir).
     workdir = _agent_workdir(run_dir)
     _drop_shared_pointer(run_dir)
     ctx, context = _stage_context(run_dir=run_dir, project=project, workdir=workdir,
@@ -1277,7 +1280,12 @@ def main(argv=None) -> int:
            # was blocked on could be narrowed to "something that hit the Bash ceiling" and no
            # further. This lands beside driver_prompt.md, so the run dir holds both what the
            # host asked for and what the agent actually did.
-           "--transcript", str(prompt_path.parent / "transcript.jsonl")]
+           "--transcript", str(prompt_path.parent / "transcript.jsonl"),
+           # The agent works in <run>/work, but its loop scripts (round.py, commit.py,
+           # measure.py) write <run>/ itself. A CLI whose shell may write only under its cwd
+           # (codex --sandbox workspace-write) needs <run>/ made writable too; run-optimizer
+           # renders this into the row's extra_dir_flag and ignores it for rows without one.
+           "--extra-dir", str(Path(run_dir).resolve())]
     if args.model:
         cmd += ["--model", args.model]
     if args.budget:
@@ -1599,6 +1607,14 @@ def _agent_workdir(run_dir: Path) -> Path:
     ``INSTRUCTIONS.md``, the memory files, ``guidance/``, the native skills dir, ``trajectories/``).
     It is NOT the run folder itself, whose top level holds the run's own ``INSIGHTS.md``,
     ``JOURNAL.md`` etc. that the agent's working copies are folded INTO.
+
+    The run folder itself is ABOVE it, and the loop scripts the agent runs (``round.py``,
+    ``commit.py``, ``measure.py``, ``act.py``) write there: ``state.json``, ``candidates/``,
+    ``rollouts/``, ``history.jsonl``, ``rejected.jsonl``. A host whose shell may write only
+    under its cwd (codex ``--sandbox workspace-write``) therefore needs the run folder made
+    writable too: the host passes it to run-optimizer as ``--extra-dir``, which renders the
+    row's ``extra_dir_flag`` (codex: ``--add-dir <run dir>``). Rows without that flag are
+    unchanged.
 
     The project is not inside it, and need not be: the agent only reads the project, and every
     loop script takes it as ``--project``. (The old cwd, the common parent of the run dir and
