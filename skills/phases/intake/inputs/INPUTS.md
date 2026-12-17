@@ -110,7 +110,7 @@ path, how to obtain it, and the alternatives. Never invent a NEEDED input.
   `algorithm_skill`/`optimizer_skill` (`harness.OptimizerContext` threads it through
   every algorithm's `run.py` via `--memory-skill`; resolved off `MEMORY_SKILLS` in
   `core/cap_evolve/harness.py`). Two options today:
-  - `md-files` (default) — `harness.py`'s built-in LEDGER/JOURNAL/PROCESS/INSIGHTS/
+  - `md-files` (default) — `harness.py`'s built-in LEDGER/JOURNAL/PROCESS/RUNMAP/
     META_INSIGHTS/FRAMEWORK_IMPROVEMENTS scheme, append-only prose read fresh each
     iteration.
   - `wiki` — the weakness-graph format extracted from the deprecated `evograph`

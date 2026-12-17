@@ -1,6 +1,6 @@
 """The memory_skill plug-in interface (#400, #404): md-files stays the unchanged
 default, and selecting wiki drives a real end-to-end run through the extracted
-weakness-graph format instead of LEDGER/JOURNAL/INSIGHTS."""
+weakness-graph format instead of LEDGER/JOURNAL/RUNMAP."""
 
 import shutil
 import sys
