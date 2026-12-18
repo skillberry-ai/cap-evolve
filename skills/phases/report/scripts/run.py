@@ -92,8 +92,14 @@ def main(argv=None) -> int:
     # Search picks the candidate that scores best on val, so best_val is biased upward by
     # exactly the selection performed. test has no such bias, so the difference measures how
     # much the run overfit val.
+    # final.json's test number belongs to the candidate that was best WHEN finalize ran. If the
+    # state's best moved on since (e.g. more search after finalize), that number is not the
+    # current best's, and pairing them (or calling their difference overfitting) is wrong.
+    test_id = final.get("best_id") if finalized else None
+    test_is_other = bool(test_id) and test_id != run_dir.best_id
     gap = (round(best_val - test_reward, 6)
-           if isinstance(best_val, (int, float)) and isinstance(test_reward, (int, float))
+           if not test_is_other and isinstance(best_val, (int, float))
+           and isinstance(test_reward, (int, float))
            else None)
 
     override = final.get("test_rescore_override")
@@ -129,6 +135,8 @@ def main(argv=None) -> int:
         "baseline_val_stderr": base_val_obj.get("stderr"),
         "best_val": best_val,
         "test_reward": test_reward,
+        "test_candidate_id": test_id,
+        "test_is_best": (not test_is_other) if finalized else None,
         "test_stderr": test.get("stderr"),
         "test_baseline_reward": test_baseline_reward,
         "test_baseline_stderr": test_baseline.get("stderr"),
@@ -164,6 +172,14 @@ def main(argv=None) -> int:
     elif no_holdout:
         md += ["> **No holdout** (train == val == test). The test number below is a *fit* "
                "metric, not an estimate of generalization.", ""]
+    if test_is_other:
+        md += [f"> **Test score is not the best candidate's.** The held-out test number below "
+               f"belongs to `{test_id}` (the best when the run was finalized), not to the current "
+               f"best `{run_dir.best_id}`, which was never scored on test (the test split is "
+               f"sealed). Start a new run to get an honest test number for `{run_dir.best_id}`.",
+               ""]
+    test_label = (f"Held-out test (`{test_id}`, NOT the current best)" if test_is_other
+                  else "Held-out test (optimized skills)")
     if override:
         md += ["> **WARNING: the sealed test split was re-scored.** The test number below is "
                "not a single clean look at held-out data.", ""]
@@ -176,12 +192,12 @@ def main(argv=None) -> int:
         f"- Best candidate: `{run_dir.best_id}`",
         f"- Baseline val: {_pm(base_val, base_val_obj.get('stderr'))}",
         f"- Best val: {_pm(best_val, best_stderr)}",
-        f"- **Held-out test (optimized skills): {_pm(test_reward, test.get('stderr'))}**"
+        f"- **{test_label}: {_pm(test_reward, test.get('stderr'))}**"
         + (f"  ({pk_str})" if pk else ""),
     ]
     # When the best candidate IS the seed (no accepted gain), baseline_id == best_id and
     # baseline == optimized — label accordingly rather than implying a separate comparison.
-    best_is_seed = baseline_id is not None and baseline_id == run_dir.best_id
+    best_is_seed = baseline_id is not None and baseline_id == (test_id or run_dir.best_id)
     if test_baseline_reward is not None and not best_is_seed:
         baseline_label = f"baseline `{baseline_id}` skills" if baseline_id else "baseline skills"
         md.append(f"- Held-out test ({baseline_label}): "
@@ -202,6 +218,9 @@ def main(argv=None) -> int:
             if best_is_seed else
             "Test was scored exactly once on the sealed split."
         )
+    if test_is_other:
+        sealed_note = (f"Test was scored exactly once on the sealed split, for `{test_id}`. "
+                       f"The current best `{run_dir.best_id}` has no test score.")
     if gap is not None:
         md.append(f"- Val→test gap: {gap:+} — selection optimism on val; this gap IS the overfitting")
     md.append(f"- Iterations: {run_dir.spent.iterations}")
