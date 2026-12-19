@@ -169,3 +169,57 @@ def test_small_val_gate_rejects_on_paired_se(tmp_path):
     # so the gate holds the line — no accept on noise.
     assert result["accepts"] == 0
     assert result["best_val"] == base.reward
+
+
+def test_resume_never_overwrites_an_earlier_candidate(tmp_path):
+    """Run 1 stops at max_iterations=1 after accepting a good edit; run 2 resumes
+    with a bigger budget and makes a bad (rejected) edit. The resumed step must get a
+    NEW id, so the best candidate's files stay as they were and no earlier folder is
+    replaced (before the fix the resumed step reused ``so_e01s01`` and overwrote it)."""
+    from cap_evolve import RunDir, harness, skillopt
+    from cap_evolve.skillcheck import make_mock_optimizer
+    adapter, run_dir, base = _fresh(tmp_path, "resume", max_iterations=1)
+    kw = dict(epochs=2, batch_size=2, accumulation=1, edit_budget=4, min_edit_budget=2,
+              gate_kwargs={"mode": "significant", "k_se": 1.0}, slow_update=False, store=None)
+
+    r1 = skillopt.skillopt_loop(adapter, run_dir=run_dir, optimizer=make_mock_optimizer(bump=8),
+                                current_val=base, **kw)
+    assert r1["accepts"] == 1
+    best_id = run_dir.best_id
+    assert best_id == "so_e01s01"
+    cands = run_dir.candidates
+    before_names = {p.name for p in cands.iterdir() if p.is_dir()}
+    best_files = {p.relative_to(cands / best_id): p.read_bytes()
+                  for p in (cands / best_id).rglob("*") if p.is_file()}
+    assert best_files
+
+    # Resume: reopen the run, raise the budget, and make a bad edit.
+    run_dir = RunDir.open(run_dir.root)
+    run_dir.update_budget(max_iterations=2)
+    cur = harness.resume_val(run_dir, run_dir.best_id)
+    r2 = skillopt.skillopt_loop(adapter, run_dir=run_dir, optimizer=make_mock_optimizer(bump=-8),
+                                current_val=cur, **kw)
+    assert len(r2["steps"]) == 1
+    step = r2["steps"][0]
+    assert step["accepted"] is False
+    # (b) the resumed step got an id never used before
+    assert step["candidate_id"] not in before_names
+    assert step["candidate_id"] == "so_e01s02"
+    # (a) the best is unchanged — both the pointer and its files
+    assert run_dir.best_id == best_id
+    after_files = {p.relative_to(cands / best_id): p.read_bytes()
+                   for p in (cands / best_id).rglob("*") if p.is_file()}
+    assert after_files == best_files
+    # (c) every earlier candidate folder is still there
+    after_names = {p.name for p in cands.iterdir() if p.is_dir()}
+    assert before_names <= after_names
+
+
+def test_unused_id_never_returns_an_existing_folder(tmp_path):
+    from cap_evolve import skillopt
+    _, run_dir, _ = _fresh(tmp_path, "uid")
+    (run_dir.candidates / "so_e01s01").mkdir(parents=True)
+    assert skillopt._unused_id(run_dir, "so_e02s01") == "so_e02s01"
+    assert skillopt._unused_id(run_dir, "so_e01s01") == "so_e01s01_r2"
+    (run_dir.candidates / "so_e01s01_r2").mkdir()
+    assert skillopt._unused_id(run_dir, "so_e01s01") == "so_e01s01_r3"
