@@ -1,126 +1,261 @@
 [
   {
-    "id": "case-001-model-signature-verification-at-serving",
+    "id": "rfe-case-001-model-signature-verification-at-serving",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-002-autoscaling-support-for-elastic-ray-clus",
+    "id": "rfe-case-002-autoscaling-support-for-elastic-ray-clus",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-003-experiment-tracking-integration-for-ml-w",
+    "id": "rfe-case-003-experiment-tracking-integration-for-ml-w",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-004-command-line-interface-cli-for-ray-clust",
+    "id": "rfe-case-004-command-line-interface-cli-for-ray-clust",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-005-responses-api-observability-integration",
+    "id": "rfe-case-005-responses-api-observability-integration",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-006-reliable-multi-turn-stateful-tool-callin",
+    "id": "rfe-case-006-reliable-multi-turn-stateful-tool-callin",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-007-allow-project-and-workbench-environment",
+    "id": "rfe-case-007-allow-project-and-workbench-environment",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-008-add-in-ability-to-registerdeploy-an-exte",
+    "id": "rfe-case-008-add-in-ability-to-registerdeploy-an-exte",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-009-notebook-image-preview-for-nvidia-rubin",
+    "id": "rfe-case-009-notebook-image-preview-for-nvidia-rubin",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-010-llamastack-support-for-claude-code-agent",
+    "id": "rfe-case-010-llamastack-support-for-claude-code-agent",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-011-mlflow-prompt-template-integration-in-ge",
+    "id": "rfe-case-011-mlflow-prompt-template-integration-in-ge",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-012-mlflow-observability-bridge-for-rhoai-mo",
+    "id": "rfe-case-012-mlflow-observability-bridge-for-rhoai-mo",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-013-update-universal-workbench-image-with-rl",
+    "id": "rfe-case-013-update-universal-workbench-image-with-rl",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-014-maintain-rayjobs-via-the-codeflare-sdk",
+    "id": "rfe-case-014-maintain-rayjobs-via-the-codeflare-sdk",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-015-ga-readiness-for-the-responses-api",
+    "id": "rfe-case-015-ga-readiness-for-the-responses-api",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-016-red-hat-openshift-ai-rhoai-operator-rena",
+    "id": "rfe-case-016-red-hat-openshift-ai-rhoai-operator-rena",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-017-clone-rename-llama-stack-to-remove-meta",
+    "id": "rfe-case-017-clone-rename-llama-stack-to-remove-meta",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-018-autogluon-as-a-supported-model-serving-r",
+    "id": "rfe-case-018-autogluon-as-a-supported-model-serving-r",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-019-add-mlflow-integration-for-experiment-tr",
+    "id": "rfe-case-019-add-mlflow-integration-for-experiment-tr",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-020-mlflow-experiment-tracking-integration-f",
+    "id": "rfe-case-020-mlflow-experiment-tracking-integration-f",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-021-model-registry-version-compare",
+    "id": "rfe-case-021-model-registry-version-compare",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-022-sticky-session-routing-redis-llm-d",
+    "id": "rfe-case-022-sticky-session-routing-redis-llm-d",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-023-align-kfp-sdk-with-pipeline-server",
+    "id": "rfe-case-023-align-kfp-sdk-with-pipeline-server",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-024-make-guardrails-enterprise-ready",
+    "id": "rfe-case-024-make-guardrails-enterprise-ready",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   },
   {
-    "id": "case-025-pipeline-run-diagnostics-bundle-qe",
+    "id": "rfe-case-025-pipeline-run-diagnostics-bundle-qe",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "rfe-case-026-serving-runtime-digest-pinning-steps",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "rfe-case-027-gpu-governance-programme-filed-as-rfe",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "rfe-case-028-disconnected-model-import-boundary",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "rfe-case-029-tool-call-parsing-under-a-foreign-title",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-001-outreach-initiatives",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-002-collect-early-feedback",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-003-global-search-ui-api",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-004-common-samples-pattern",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-005-notifications-platform",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-006-homepage-customization",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-007-gpu-utilization-observability",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-008-shift-left-platform-testing",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-009-model-registry-federation",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-010-pipeline-visualization-common",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-011-add-workflows-api-sdk",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-012-ambient-capabilities-second-set",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-013-scaleup-test-matrix-dynamic",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-014-shift-left-model-serving-testing",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-015-ai-first-initiative-adoption",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-016-developer-portal",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-017-workbench-idle-culling",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-018-pipeline-artifact-retention",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-019-serving-cold-start-baseline",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-020-cluster-health-digest",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-021-model-card-generation-vendor-lock",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-022-signature-status-badge-filed-as-initiative",
+    "tag": "repr",
+    "agent": "aws/claude-haiku-4-5"
+  },
+  {
+    "id": "initiative-case-023-registry-federation-boundary",
     "tag": "repr",
     "agent": "aws/claude-haiku-4-5"
   }

@@ -194,10 +194,13 @@ Runs come in several **tiers** (a first-class dimension in the workflow, same wo
     the traces means that fix regressed.
 
   **`rfe-creator` runner prerequisites:**
-  - `ci_setup.sh` clones `opendatahub-io/rfe-creator` + `opendatahub-io/agent-eval-harness`
-    (public, unlicensed — see `ci/benchmarks/rfe-creator/utils/fetch_data.sh`) and installs
-    `agent-eval-harness` editable into the shared venv. Neither is vendored, so an air-gapped
-    runner needs its own mirror.
+  - `ci_setup.sh` runs `ci/benchmarks/rfe-creator/utils/fetch_data.sh`, which clones
+    `fullsend-ai/rfe-creator` + `fullsend-ai/agent-eval-harness` (rfe-creator is public but
+    unlicensed), bootstraps rfe-creator for both pipeline types (the assess-rfe rubric and the
+    architecture context, all from public GitHub repos), and installs `agent-eval-harness`
+    editable into the shared venv. Neither is vendored, so an air-gapped runner needs its own
+    mirror of `fullsend-ai/rfe-creator`, `fullsend-ai/agent-eval-harness`,
+    `fullsend-ai/assess-rfe` and `opendatahub-io/architecture-context`.
   - Same gateway/entitlement preflight as every other bench (whichever provider's secret pair
     the selected model's prefix resolves to — see "Populate the full tier" above); no extra
     credentials (the eval runs `--dry-run`, no Jira).
