@@ -351,11 +351,12 @@ def _known_agents() -> list[str]:
 def _editable_files(run_dir: Path, project: Path, spec: dict) -> list[str]:
     """The capability's real files, relative — the surface the agent may actually edit.
 
-    ``capabilities`` names which capability skills' ``validate()`` runs; it does NOT restrict
-    what may be written. Handing the agent only those names is what leaves most of the
-    surface untouched: in one measured run a spec declaring both a prompt capability and a
-    tool-code capability produced 2 of 2 candidates that edited only the prompt file, while
-    the tool code sat writable and unopened in the same candidate dir.
+    A file only an UNSELECTED capability owns (``cap_evolve.capability_scope``) is left out:
+    under ``[system-prompt]`` the ``tools/`` files are read-only, and the capability brief says
+    so. Every other file is listed, because handing the agent only the capability names leaves
+    most of the surface untouched: in one measured run a spec declaring both a prompt capability
+    and a tool-code capability produced 2 of 2 candidates that edited only the prompt file,
+    while the tool code sat writable and unopened in the same candidate dir.
 
     Read from the materialized seed candidate (what the agent copies and edits) rather than
     from the project's capability_path, so this is the same file set it will really see.
@@ -374,7 +375,9 @@ def _editable_files(run_dir: Path, project: Path, spec: dict) -> list[str]:
         and not any(part in skip_dirs for part in p.parts)
         and p.suffix not in {".pyc", ".pyo"}
     ]
-    return files
+    from cap_evolve import capability_scope
+    scope = capability_scope.resolve(spec.get("capabilities") or [])
+    return [f for f in files if scope.classify(f) != "out"]
 
 
 #: Suffixes that make a capability file CODE rather than prose. Drives whether the briefing
@@ -521,7 +524,7 @@ def _shared_blocks(ctx, run_dir: Path, context: dict) -> str:
     absent. Reusing them is the fix; writing better prose here would not have been.
     """
     parts = []
-    brief = ctx.capability_brief()
+    brief = ctx.capability_brief(root=Path(run_dir) / "candidates" / "seed")
     if brief:
         parts.append(brief)
         if context.get("staged"):

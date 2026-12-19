@@ -1,6 +1,7 @@
 component: capability
 name: skill-package
 summary: Optimize a WHOLE Agent Skill package — SKILL.md, references, and bundled scripts — under the skill-creator authoring rules.
+owns: ["**"]   # the package is the whole candidate: all editable when selected, claims nothing when not
 entry: scripts/run.py
 abstract: scripts/abstract.py
 check: scripts/check.py

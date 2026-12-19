@@ -679,6 +679,11 @@ def gepa_loop(
                 _save()
                 continue
 
+        # A change to a file only an UNSELECTED capability owns is logged, never undone (the
+        # same record ``harness.run_step`` keeps): the child is measured as produced.
+        from . import capability_scope
+        capability_scope.log_violations(run_dir, cid, ctx.capabilities, parent_dir, workdir)
+
         # The helper gate (cap_evolve.helper_gate), before the child's first rollout: refused helper scripts are
         # INDECISIVE like a tampered child (no reward, never in the pool), with the reason in the event log.
         from . import helper_gate
