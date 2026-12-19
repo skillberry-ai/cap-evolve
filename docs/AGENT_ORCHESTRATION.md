@@ -123,7 +123,10 @@ It renders a driver briefing from the spec + handoff (paths, `num_trials`, `gate
 through the existing **`optimizers/run-optimizer`** runner — so the registry row, `{model}`
 substitution, budget-flag mapping, cost capture and CLI-present hard-fail are the same ones the
 deterministic path uses, not a second copy. `--agent` accepts any row in
-`skills/optimizers/registry.yaml`.
+`skills/optimizers/registry.yaml`. The agent works in the run's own `<run>/work`, while the
+loop scripts it runs write `<run>/` itself, so the host also passes the run dir as
+`--extra-dir`. For a CLI whose shell may write only under its cwd, the row's `extra_dir_flag`
+makes that folder writable (codex: `--add-dir {dir}`); other rows ignore it.
 
 It also stages the **same optimizer read-context every deterministic algorithm receives**, via
 `harness.OptimizerContext.inject()`: each declared capability's skill as `./guidance/<cap>/` *and*

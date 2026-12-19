@@ -1,6 +1,6 @@
 """Pooled mode: every artifact derived from the hidden confirm stratum C lives OUTSIDE every tree a
 proposer can read. Both optimizers can read the project and the run dir: the agent-optimize conductor's
-cwd is the common parent of the run dir and the project, and a hill-climb proposer runs in
+cwd is ``<run>/work`` and it reads the project by path, and a hill-climb proposer runs in
 ``<run>/work/<cid>``. The tests walk those roots after a full pooled run and assert that no C task id
 appears in any file NAME or file CONTENT."""
 

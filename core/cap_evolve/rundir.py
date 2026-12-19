@@ -677,7 +677,7 @@ class RunDir:
         """Where everything derived from the hidden confirm stratum C lives (None: not sealed).
 
         Deliberately OUTSIDE the run dir and the project: both optimizers can read the whole run tree
-        (the agent-optimize host's cwd is the common parent of the run dir and the project; a
+        (the agent-optimize host's cwd is ``<run>/work`` and it reads the project by path; a
         hill-climb proposer runs in ``<run>/work/<cid>``)."""
         try:
             v = self._read_state().get("sealed_dir")
