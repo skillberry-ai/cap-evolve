@@ -908,17 +908,41 @@ class Adapter(CapabilityAdapter):
         facts = cls._user_profile_facts(meta)
         lines: list[str] = [f"Task reward: {reward:.3f}."]
 
-        # DB check (final environment state matches expectation).
-        db_check = reward_info.get("db_check")
-        if db_check is not None and not db_check.get("db_match", True):
-            lines.append(
-                "Database state does NOT match the expected final state — a "
-                "required write (book/update/cancel) was missing, wrong, or extra. "
-                "See the per-action detail below for the specific wrong argument."
-            )
+        # tau2 multiplies only the components in `reward_basis`; at the pinned tau2 every airline
+        # task is scored on DB + COMMUNICATE. The ACTION check compares arguments exactly, so it also fails on
+        # harmless extra keys, and when ACTION is not in the basis it cannot change the score.
+        # Such failures are therefore not defects: skipped on a passing trial, labeled as
+        # diagnostic on a failing one. With no basis recorded, actions are treated as counting.
+        basis = [str(getattr(b, "value", b)).upper()
+                 for b in (reward_info.get("reward_basis")
+                           or list((reward_info.get("reward_breakdown") or {}).keys()))]
+        actions_count = not basis or "ACTION" in basis
 
-        # Action checks: localize each failed action at the ARGUMENT level.
+        # A premature termination (e.g. MAX_STEPS) leaves every check null; tau2 records the
+        # reason in reward_info["info"]["note"], and it is the only stated cause of that zero.
+        # Keyed on the checks being absent, since some tau2 versions keep the task's
+        # reward_basis on these trials.
+        note = (reward_info.get("info") or {}).get("note") if isinstance(
+            reward_info.get("info"), dict) else None
+        graded = any(reward_info.get(k) for k in (
+            "db_check", "action_checks", "communicate_checks", "nl_assertions", "env_assertions"))
+        if note and not graded:
+            lines.append(
+                f"The rollout was not graded: {str(note).rstrip('.')}. Every graded check is "
+                "therefore null, so "
+                "this zero says nothing specific about the policy or the tools. If it recurs on "
+                "one task, that task needs more steps or a shorter path, not a different edit."
+            )
+            return " ".join(lines)
+
+        db_check = reward_info.get("db_check")
+        db_mismatch = db_check is not None and not db_check.get("db_match", True)
+
+        # Action checks: localize each failed action at the ARGUMENT level. Not reported on a
+        # passing trial whose reward does not include ACTION: there is nothing to fix.
         action_checks = reward_info.get("action_checks") or []
+        if not actions_count and reward >= 1.0:
+            action_checks = []
         details: list[str] = []
         for ac in action_checks:
             if ac.get("action_match", True):
@@ -935,8 +959,49 @@ class Adapter(CapabilityAdapter):
                 details.append(cls._localize_action(str(name), list(gold_keys or []), meta, facts))
             except Exception:
                 details.append(f"{name}: not performed correctly (right tool, right arguments)")
+
+        # DB check (final environment state matches expectation). The pointer to per-action
+        # detail appears only when such detail follows. With no mismatched gold action the
+        # divergence is not a wrong argument, so the agent's own writes are listed instead.
+        if db_mismatch:
+            if details:
+                lines.append(
+                    "Database state does NOT match the expected final state — a "
+                    "required write (book/update/cancel) was missing, wrong, or extra. "
+                    "See the per-action detail below for the specific wrong argument."
+                )
+            else:
+                writes = [
+                    f"{n}({', '.join(f'{k}={v!r}' for k, v in sorted(a.items()) if k in ('reservation_id', 'cabin', 'total_baggages', 'nonfree_baggages', 'insurance'))})"
+                    for n, a in cls._iter_agent_tool_calls(meta)
+                    if n in ("book_reservation", "cancel_reservation", "send_certificate",
+                             "update_reservation_flights", "update_reservation_baggages",
+                             "update_reservation_passengers")
+                ]
+                msg = (
+                    "Database state does NOT match the expected final state, but NO gold action "
+                    "mismatched — so this is not a wrong argument value. The divergence is an "
+                    "EXTRA or DUPLICATED write, or a write side effect: every successful update "
+                    "appends a charge to `payment_history`, and re-issuing a corrected write "
+                    "does not undo the first one. "
+                )
+                if writes:
+                    msg += (f"The {len(writes)} write(s) you performed, in order: "
+                            + "; ".join(writes) + ". Check whether one of them should not have "
+                            "happened at all, or happened twice.")
+                else:
+                    msg += "You performed NO writes at all, so a required write is simply missing."
+                lines.append(msg)
+
         if details:
-            lines.append("Action-level defects (your own wrong values): " + "; ".join(details) + ".")
+            if actions_count:
+                lines.append("Action-level defects (your own wrong values): "
+                             + "; ".join(details) + ".")
+            else:
+                lines.append("Action-trace detail (DIAGNOSTIC ONLY - this task is scored on "
+                             + "/".join(basis) + ", so action checks do NOT affect your reward, "
+                             "and they also fail on harmless extra fields; use these only as a "
+                             "clue to the wrong write): " + "; ".join(details) + ".")
 
         # Communicate checks: name the un-stated derivable value when possible.
         communicate_checks = reward_info.get("communicate_checks") or []
@@ -978,7 +1043,7 @@ class Adapter(CapabilityAdapter):
             )
 
         if reward >= 1.0 and len(lines) == 1:
-            lines.append("All checks passed.")
+            lines.append("All reward checks met.")
 
         return " ".join(lines)
 

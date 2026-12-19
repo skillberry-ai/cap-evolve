@@ -276,10 +276,11 @@ def _short(v, n: int = 240) -> str:
     return s if len(s) <= n else s[: n - 3] + "..."
 
 
-def _calls_and_results(messages: list) -> list:
-    """[(call, result_content)] — the n-th tool message after an assistant turn answers its
-    n-th call. Paired BY POSITION, never by id (ids may be empty)."""
-    pairs = []
+def _calls_with_status(messages: list) -> list:
+    """[(call, result_content, errored)] — the n-th tool message after an assistant turn answers
+    its n-th call. Paired BY POSITION, never by id (ids may be empty). ``errored`` is tau2's own
+    ToolMessage.error flag (or an "Error..." result): the tool refused the call."""
+    triples = []
     i = 0
     while i < len(messages):
         m = messages[i]
@@ -288,14 +289,39 @@ def _calls_and_results(messages: list) -> list:
             j = i + 1
             results = []
             while j < len(messages) and messages[j].get("role") == "tool":
-                results.append(messages[j].get("content"))
+                results.append(messages[j])
                 j += 1
             for k, c in enumerate(calls):
-                pairs.append((c, results[k] if k < len(results) else None))
+                r = results[k] if k < len(results) else {}
+                content = r.get("content")
+                errored = r.get("error") is True or (
+                    isinstance(content, str) and content.startswith("Error"))
+                triples.append((c, content, errored))
             i = j
         else:
             i += 1
-    return pairs
+    return triples
+
+
+def _covers(mine, gold) -> bool:
+    """True when the agent's value holds every gold value: dicts may carry EXTRA keys, lists must
+    match element by element, scalars must be equal. tau2's action check compares exactly, so an
+    extra key (e.g. ``origin`` on a flight, ``type`` on a payment) fails it while changing nothing
+    in the database. Reads gold values only to compare; never prints them."""
+    if isinstance(gold, dict):
+        return isinstance(mine, dict) and all(k in mine and _covers(mine[k], v)
+                                              for k, v in gold.items())
+    if isinstance(gold, list):
+        return (isinstance(mine, list) and len(mine) == len(gold)
+                and all(_covers(a, b) for a, b in zip(mine, gold)))
+    return mine == gold
+
+
+def _scored_components(ri: dict) -> list:
+    """The components that make up this trial's reward, in tau2's order (``reward_basis``; falls
+    back to the ``reward_breakdown`` keys). Empty when tau2 recorded neither."""
+    basis = ri.get("reward_basis") or list((ri.get("reward_breakdown") or {}).keys())
+    return [str(getattr(b, "value", b)).upper() for b in basis]
 
 
 def _parse(content):
@@ -328,9 +354,62 @@ def _arg_context(key: str, prof: dict) -> str:
     return ""
 
 
+def _action_lines(ri: dict, pairs_s: list, prof: dict, actions_count: bool) -> list:
+    """Argument-level lines for the failed action checks. Only calls the tool accepted are judged
+    (a refused call changed nothing; the one that went through is the one that counts), unless
+    every call was refused. An argument whose value holds every gold value and only adds keys is
+    not called wrong; a call with only such differences is reported only when actions count."""
+    out: list = []
+    for chk in ri.get("action_checks") or []:
+        if chk.get("action_match"):
+            continue
+        act = chk.get("action") or {}
+        name = act.get("name")
+        ttype = chk.get("tool_type") or "?"
+        keys = act.get("compare_args")
+        if keys is None:
+            keys = list((act.get("arguments") or {}).keys())
+        gold_args = act.get("arguments") or {}
+        made = [(c, err) for c, _, err in pairs_s if c.get("name") == name]
+        if not made:
+            out.append(f"{name} ({ttype}): the required call was never made.")
+            continue
+        judged = [c for c, err in made if not err] or [c for c, _ in made]
+        localized = False
+        extra_only = False
+        for c in judged[:3]:
+            args = c.get("arguments") or {}
+            diffs = []
+            extra = []
+            for k in keys:
+                if k not in args:
+                    diffs.append(f"{k} missing")
+                elif _covers(args.get(k), gold_args.get(k)):
+                    if args.get(k) != gold_args.get(k):
+                        extra.append(k)
+                else:
+                    diffs.append(f"{k}={_short(args.get(k))} is not what the task required"
+                                 + _arg_context(k, prof))
+            if diffs:
+                localized = True
+                out.append(f"{name} ({ttype}): " + "; ".join(diffs))
+            elif extra:
+                extra_only = True
+        if localized:
+            continue
+        if extra_only:
+            if actions_count:
+                out.append(f"{name} ({ttype}): your call held every required value; it only "
+                           "added extra fields, which the exact-match action check rejects.")
+        else:
+            out.append(f"{name} ({ttype}): call did not match the required action.")
+    return out
+
+
 def _feedback(trace: dict, ri: dict, reward: float) -> str:
     messages = trace.get("messages") or []
-    pairs = _calls_and_results(messages)
+    pairs_s = _calls_with_status(messages)
+    pairs = [(c, res) for c, res, _ in pairs_s]
     prof = _profile(pairs)
     lines = [f"reward={reward:.2f}"]
     term = trace.get("termination_reason")
@@ -345,36 +424,6 @@ def _feedback(trace: dict, ri: dict, reward: float) -> str:
         lines.append("DB check FAILED: the final database differs from the expected end state "
                      "(a write was missing, extra, or had a wrong argument).")
 
-    for chk in ri.get("action_checks") or []:
-        if chk.get("action_match"):
-            continue
-        act = chk.get("action") or {}
-        name = act.get("name")
-        ttype = chk.get("tool_type") or "?"
-        keys = act.get("compare_args")
-        if keys is None:
-            keys = list((act.get("arguments") or {}).keys())
-        gold_args = act.get("arguments") or {}
-        made = [c for c, _ in pairs if c.get("name") == name]
-        if not made:
-            lines.append(f"{name} ({ttype}): the required call was never made.")
-            continue
-        localized = False
-        for c in made[:3]:
-            args = c.get("arguments") or {}
-            diffs = []
-            for k in keys:
-                if k not in args:
-                    diffs.append(f"{k} missing")
-                elif args.get(k) != gold_args.get(k):
-                    diffs.append(f"{k}={_short(args.get(k))} is not what the task required"
-                                 + _arg_context(k, prof))
-            if diffs:
-                localized = True
-                lines.append(f"{name} ({ttype}): " + "; ".join(diffs))
-        if not localized:
-            lines.append(f"{name} ({ttype}): call did not match the required action.")
-
     tool_text = [(c.get("name"), res) for c, res in pairs if isinstance(res, str)]
     for i, chk in enumerate(ri.get("communicate_checks") or []):
         if chk.get("met"):
@@ -387,6 +436,22 @@ def _feedback(trace: dict, ri: dict, reward: float) -> str:
         else:
             lines.append(f"communicate: a required piece of information (check #{i + 1}) was "
                          "not stated to the user.")
+    # ACTION checks count toward the reward only when ACTION is in the task's reward_basis (at the
+    # pinned tau2 every airline task is scored on DB + COMMUNICATE). Otherwise a failed action check is a clue at
+    # most: not reported on a passing trial; on a failing one labeled as not counting and placed
+    # last, so the label covers only these lines.
+    scored = _scored_components(ri)
+    actions_count = not scored or "ACTION" in scored
+    action_lines: list = []
+    if actions_count or reward < 1.0:
+        action_lines = _action_lines(ri, pairs_s, prof, actions_count)
+    if action_lines:
+        if not actions_count:
+            lines.append("action checks below do NOT count toward this task's reward (it is scored "
+                         "on " + "/".join(scored) + "); use them only as a clue to a "
+                         "wrong or missing write:")
+        lines.extend(action_lines)
+
     if len(lines) == 1:
-        lines.append("all checks passed." if reward >= 1.0 else "no failing check localized.")
+        lines.append("all reward checks met." if reward >= 1.0 else "no failing check localized.")
     return "\n".join(lines)
