@@ -146,12 +146,12 @@ def test_feedback_solved():
 
 def test_feedback_partial():
     tr = TrialResult(task_id="t1", reward=0.5)
-    assert "Partial" in build_feedback(tr)
+    assert "partly solved" in build_feedback(tr)
 
 
 def test_feedback_zero():
     tr = TrialResult(task_id="t1", reward=0.0)
-    assert "not solved" in build_feedback(tr)
+    assert "did not solve" in build_feedback(tr)
 
 
 def test_feedback_includes_metrics():

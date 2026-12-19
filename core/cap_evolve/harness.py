@@ -4904,7 +4904,8 @@ def _failures_block(always_fail, flaky, errored, run_dir=None, optimizer=None,
     if flaky:
         lines.append(f"## (b) {len(flaky)} FLAKY task(s) — pass sometimes; make the good "
                      "behavior consistent (full traces in ./trajectories/):")
-        lines.append("(reward is the mean over trials — the honest signal; listed lowest reward first.)")
+        lines.append("(reward is the mean over trials — the honest signal; listed lowest reward first. "
+                     "Each [trial k reward r] block describes only those trials, not the whole task.)")
         lines += [entry(pt) for pt in shown_fl]
         lines.append("")
     if got.rest:

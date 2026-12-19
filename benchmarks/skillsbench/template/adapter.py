@@ -441,9 +441,12 @@ def _read_transcript(jobs_dir: Path):
 
 
 def _build_feedback(reward: float, ctrf: dict) -> str:
-    """Gold-SAFE, SPECIFIC learning signal from CTRF report."""
+    """Gold-SAFE, SPECIFIC learning signal from CTRF report, for ONE trial.
+
+    The text speaks for this trial ("This trial ...", "Trial reward: ..."): core shows it
+    under the task's mean reward, next to the other trials' text."""
     if reward >= 1.0:
-        return "Task fully solved (all verifier tests passed; reward 1.0)."
+        return "This trial passed all verifier tests (reward 1.0)."
 
     tests = []
     try:
@@ -459,12 +462,12 @@ def _build_feedback(reward: float, ctrf: dict) -> str:
     ]
     if not failed:
         return (
-            f"Task scored {reward:.3f} (not all verifier tests passed). No per-test "
+            f"Trial scored {reward:.3f} (not all verifier tests passed). No per-test "
             "CTRF breakdown was available; inspect ./trajectories/ for the agent "
             "transcript and the produced files."
         )
 
-    lines = [f"Task reward: {reward:.3f}. {len(failed)} verifier test(s) failed:"]
+    lines = [f"Trial reward: {reward:.3f}. {len(failed)} verifier test(s) failed:"]
     for t in failed[:12]:
         name = str(t.get("name") or t.get("test") or "<unnamed test>")
         msg = t.get("message") or t.get("failure") or ""
