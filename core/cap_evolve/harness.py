@@ -2039,11 +2039,12 @@ def _paired_deltas(current_val: SplitResult, cand_val: SplitResult,
 #                 subagents/features used, what to preserve).
 #   RUNMAP.md   — FRAMEWORK-owned manifest of every prior iteration's working dir, with
 #                 each prior PROCESS.md + capability diff copied into ./prior_iterations/.
-#   INSIGHTS.md / META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — OPTIMIZER-owned,
-#                 append-only across the WHOLE run like JOURNAL.md, but a SUMMARY layer
-#                 above it (verified findings / process meta-learning / cross-run
-#                 framework feedback) so a future iteration need not re-read the whole
-#                 journal. See the comment near ``_INSIGHTS_MARK``.
+#   META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — OPTIMIZER-owned, append-only
+#                 across the WHOLE run like JOURNAL.md (process meta-learning / cross-run
+#                 framework feedback). See the comment near ``_META_INSIGHTS_MARK``.
+# The short summary of the journal is FRAMEWORK-written: ``_journal_index`` builds one
+# line per iteration from the RESULT stamps and puts it at the top of the optimizer's
+# copy of JOURNAL.md, so every summarized lesson is backed by a measurement.
 # Rule: FACTS are deterministic + framework-owned; JUDGMENT and PROCESS are agent-owned.
 
 _JOURNAL_MARK = "<!-- cap-evolve:journal-append-below — add your Iteration entry under this line; do not edit anything above it -->"
@@ -2053,9 +2054,10 @@ _JOURNAL_SEED = (
     "YOU (the optimizer) own this file. It is the running, accumulating handover across "
     "ALL iterations — accepted AND rejected — and it is NEVER reset. Each iteration you "
     "APPEND one new entry at the bottom (under the marker line); you do NOT edit or "
-    "delete earlier entries. Read the whole journal before proposing, so you build on "
-    "EVERY prior attempt (not just the last accepted one) and never re-test a refuted "
-    "idea.\n\n"
+    "delete earlier entries. Before proposing, read the framework INDEX (one line per prior "
+    "iteration, with its measured RESULT), then the last few entries in full, and any older "
+    "entry the index shows is relevant to your cluster — so you build on EVERY prior attempt "
+    "(not just the last accepted one) and never re-test a refuted idea.\n\n"
     "You CANNOT know your own gate result while you write — the harness scores you AFTER "
     "you stop and stamps a **RESULT** line (outcome + Δ + the tasks you measurably broke/fixed, "
     "plus the ones whose move was too small to resolve) "
@@ -2085,14 +2087,17 @@ _JOURNAL_SEED = (
     "    - Focus next iteration:\n"
 )
 
-#   INSIGHTS.md / META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — OPTIMIZER-owned,
-#   append-only across the WHOLE run like JOURNAL.md, but each is a SUMMARY layer
-#   above it: JOURNAL.md is the per-iteration narrative (verbose, one entry per
-#   candidate); these three are the compressed, verified takeaways a future
-#   iteration (or a human) should read INSTEAD of re-reading the whole journal.
-#   Same accumulate-across-the-run mechanic as JOURNAL.md, no framework RESULT
-#   stamp (that is journal-specific) — see ``_seed_accumulator``/``_fold_accumulator``.
+#   META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — OPTIMIZER-owned, append-only
+#   across the WHOLE run like JOURNAL.md: process meta-learning and cross-run framework
+#   feedback, neither of which a per-iteration journal entry covers. Same
+#   accumulate-across-the-run mechanic as JOURNAL.md, no framework RESULT stamp (that
+#   is journal-specific) — see ``_seed_accumulator``/``_fold_accumulator``.
 
+# INSIGHTS.md is not seeded, folded or advertised by core: its lessons belong in the
+# journal entry, under the RESULT that measures them, and the journal's summary is the
+# framework-written index (``_journal_index``). The template below is the text older run
+# dirs hold in their INSIGHTS.md; the dashboard uses it to flag an untouched one, and the
+# file name stays in every skip/hash-ignore list so those run dirs read the same.
 _INSIGHTS_MARK = "<!-- cap-evolve:insights-append-below -->"
 _INSIGHTS_SEED = (
     "# INSIGHTS — summarized, verified findings (accumulate across the whole run)\n\n"
@@ -2176,7 +2181,6 @@ def _fold_accumulator(workdir: Path, run_dir: RunDir, *, filename: str, seed: st
 
 
 _ACCUMULATORS = (
-    ("INSIGHTS.md", _INSIGHTS_SEED, _INSIGHTS_MARK),
     ("META_INSIGHTS.md", _META_INSIGHTS_SEED, _META_INSIGHTS_MARK),
     ("FRAMEWORK_IMPROVEMENTS.md", _FRAMEWORK_IMPROVEMENTS_SEED, _FRAMEWORK_IMPROVEMENTS_MARK),
 )
@@ -2830,12 +2834,99 @@ def _build_ledger(workdir: Path, run_dir: RunDir) -> None:
     (workdir / "LEDGER.md").write_text(text, encoding="utf-8")
 
 
+_JOURNAL_INDEX_OPEN = "<!-- cap-evolve:journal-index (framework-generated, rebuilt every iteration) -->"
+_JOURNAL_INDEX_CLOSE = "<!-- /cap-evolve:journal-index -->"
+_JOURNAL_INDEX_RE = re.compile(re.escape(_JOURNAL_INDEX_OPEN) + r".*?" + re.escape(_JOURNAL_INDEX_CLOSE)
+                               + r"\n*", re.S)
+#: The machine-readable comment ``_reconcile_journal`` writes under every RESULT line.
+_RESULT_STAMP_RE = re.compile(r"<!-- (\S+): (ACCEPTED|rejected|unresolved) val=(\S+) Δ=(\S+) -->")
+_INDEX_HEADLINE_MAX = 120
+#: How many of the newest entries the index tells the optimizer to read in full.
+_INDEX_READ_LAST = 3
+
+
+def _stamp_count(result_line: str, key: str) -> str | None:
+    """Number of task ids in a RESULT line's ``key={...}`` list: "0" for "—", the list's own
+    text when it is not a list of ids (e.g. "n/a ..."), None when the key is absent."""
+    m = re.search(r"\b" + key + r"=\{([^}]*)\}", result_line)
+    if not m:
+        return None
+    body = m.group(1).strip()
+    if body in ("", "—"):
+        return "0"
+    if body.startswith("n/a"):
+        return "n/a"
+    return str(len([t for t in body.split(",") if t.strip()]))
+
+
+def _journal_index(text: str) -> str:
+    """One line per RESULT-stamped iteration in ``text`` (a run-level journal), oldest first.
+
+    Every line is read off the framework's own RESULT stamp (verdict, val, Δ, fixed/broke
+    counts) plus the headline of the ``## Iteration`` heading the optimizer wrote above it,
+    so the summary carries only measured outcomes. Returns "" when there is no stamped
+    entry yet. Only the optimizer's working copy gets the index (``_seed_journal``); the
+    run-level file stays pure accumulated entries."""
+    stamps = list(_RESULT_STAMP_RE.finditer(text))
+    if not stamps:
+        return ""
+    lines = []
+    prev_end = 0
+    for n, m in enumerate(stamps, 1):
+        cid, verdict, val, delta = m.groups()
+        block = text[prev_end:m.start()]
+        prev_end = m.end()
+        heads = list(re.finditer(r"(?m)^## Iteration\s+\S+\s*(.*)$", block))
+        headline = heads[-1].group(1).strip().lstrip("—–-:").strip() if heads else ""
+        if len(headline) > _INDEX_HEADLINE_MAX:
+            headline = headline[:_INDEX_HEADLINE_MAX - 1].rstrip() + "…"
+        result = ""
+        rpos = block.rfind("**RESULT (framework, measured):**")
+        if rpos >= 0:
+            result = block[rpos:]
+        counts = {k: _stamp_count(result, k) for k in ("fixed", "broke", "regressed")}
+        if counts["fixed"] == "n/a":
+            moved = "per-task moves n/a"
+        else:
+            moved = " · ".join(f"{k} {c}" for k, c in counts.items() if c is not None)
+        parts = [f"{n}. `{cid}`", f"{verdict.upper()} val={val} Δ={delta}"]
+        if moved:
+            parts.append(moved)
+        if headline:
+            parts.append(headline)
+        lines.append(" · ".join(parts))
+    last = len(stamps)
+    first_full = max(1, last - _INDEX_READ_LAST + 1)
+    read = (f"entry {last}" if first_full == last else f"entries {first_full}–{last}")
+    return (f"{_JOURNAL_INDEX_OPEN}\n"
+            "### Index (framework, from the RESULT stamps — one line per iteration, oldest first)\n\n"
+            f"Read this index, then {read} in full. Open an older entry (search for its id) "
+            "when its line touches your cluster, or when it was ACCEPTED and you are about to "
+            "change what it added.\n\n"
+            + "\n".join(lines) + f"\n{_JOURNAL_INDEX_CLOSE}\n")
+
+
+def _with_journal_index(text: str) -> str:
+    """``text`` (a run-level journal, no marker) with a freshly built index placed right
+    before its first entry — after the seed header, so the reading instructions come first.
+    Any index already in ``text`` is dropped first, so the copy never carries two."""
+    text = _JOURNAL_INDEX_RE.sub("", text)
+    index = _journal_index(text)
+    if not index:
+        return text
+    first = re.search(r"(?m)^## ", text)
+    if first is None:
+        return text.rstrip() + "\n\n" + index
+    return text[:first.start()] + index + "\n" + text[first.start():]
+
+
 def _seed_journal(workdir: Path, run_dir: RunDir) -> None:
     """Copy the run-level append-only JOURNAL into the workdir (or seed it on iter 1).
 
     The run-level JOURNAL at ``run_dir.root/JOURNAL.md`` accumulates across ALL
     iterations (accepted and rejected). We copy it into the workdir so the optimizer
-    reads the full handover history; it appends its new entry below ``_JOURNAL_MARK``,
+    reads the full handover history, with a framework index of every RESULT at the top of
+    the entries (``_journal_index``); it appends its new entry below ``_JOURNAL_MARK``,
     and ``_reconcile_journal`` folds that back into the run-level file after the step."""
     run_journal = run_dir.root / "JOURNAL.md"
     if run_journal.exists():
@@ -2849,6 +2940,10 @@ def _seed_journal(workdir: Path, run_dir: RunDir) -> None:
     # transiently here so the optimizer appends its new entry below it; the marker is
     # stripped again when we fold the entry back into the run-level file.
     text = text.replace(_JOURNAL_MARK, "").rstrip()
+    try:
+        text = _with_journal_index(text).rstrip()
+    except Exception as e:  # noqa: BLE001 — the index is a reading aid; the journal must still be seeded
+        run_dir.log_event("optimizer_context_warning", what="JOURNAL.md index", error=str(e)[:300])
     text = text + "\n\n" + _JOURNAL_MARK + "\n"
     (workdir / "JOURNAL.md").write_text(text, encoding="utf-8")
 
@@ -3226,7 +3321,7 @@ def seed_framework_memory(target: Path, run_dir: RunDir) -> list[str]:
 
     The set is exactly what ``_write_instructions_pointer`` and ``_augment_instructions``
     promise: ``LEDGER.md``, ``JOURNAL.md``, ``PROCESS.md``, ``RUNMAP.md`` +
-    ``prior_iterations/<id>/``, and the three accumulators. All of them are pure functions
+    ``prior_iterations/<id>/``, and the two accumulators. All of them are pure functions
     of the run dir's ``step`` events and candidate snapshots, so this is idempotent and
     cheap to call again — which is why it can be the ONE place that guarantees the promise.
 
@@ -3361,8 +3456,8 @@ def _augment_instructions(instructions: str, workdir: Path, run_dir: RunDir) -> 
       - PROCESS.md — optimizer-authored explainability, fresh each iteration;
       - RUNMAP.md + prior_iterations/ — framework manifest + copies of every prior
         iteration's PROCESS.md and capability diff (real prior-work-dir access).
-      - INSIGHTS.md / META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — optimizer-authored,
-        append-only summary layer above JOURNAL.md (see the comment near ``_INSIGHTS_MARK``).
+      - META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — optimizer-authored, append-only
+        process / framework notes (see the comment near ``_META_INSIGHTS_MARK``).
     """
     seed_framework_memory(workdir, run_dir)
 
@@ -3383,20 +3478,19 @@ def _augment_instructions(instructions: str, workdir: Path, run_dir: RunDir) -> 
         "it MEASURABLY broke/fixed, plus the ones whose move was under 2·SE and so resolves "
         "nothing. Never re-introduce a change that broke a task; never redesign an edit "
         "because a task landed in `unresolved`.\n"
-        "- `JOURNAL.md` — HANDOVER (yours, append-only across the whole run): read the whole "
-        "thing, then APPEND your entry for this iteration below the marker line. Do NOT edit "
-        "earlier entries. This is how you avoid repeating refuted ideas and hitting the same "
-        "plateau.\n"
+        "- `JOURNAL.md` — HANDOVER (yours, append-only across the whole run): read its "
+        "framework INDEX (one line per prior iteration with its measured RESULT), the last few "
+        "entries in full and any older entry the index shows is relevant, then APPEND your "
+        "entry for this iteration below the marker line. Put every lesson in that entry — the "
+        "framework stamps the RESULT that confirms or contradicts it right under it. Do NOT "
+        "edit earlier entries. This is how you avoid repeating refuted ideas and hitting the "
+        "same plateau.\n"
         "- `PROCESS.md` — EXPLAINABILITY (yours, REQUIRED this iteration): fill it in as you "
         "work (ranked issues, every edit + class, verify-the-fix, subagents/features used, "
         "what to preserve, what you skipped). It is snapshotted with your candidate.\n"
         "- `RUNMAP.md` + `./prior_iterations/<id>/` — every prior iteration's PROCESS.md + "
         "capability diff, copied in for you. Read the ones targeting your cluster BEFORE "
         "proposing, so you build on prior work instead of repeating it.\n"
-        "- `INSIGHTS.md` — SUMMARIZED, VERIFIED findings (yours, append-only, optional most "
-        "iterations): a distilled 'what worked / what didn't / what's promising' a future "
-        "iteration reads INSTEAD of the whole journal. Add an entry whenever you have a new "
-        "CONFIRMED finding (cite the RESULT that confirmed it).\n"
         "- `META_INSIGHTS.md` — about the SEARCH PROCESS itself (yours, append-only): which "
         "strategies helped or stalled, what to try next. Update AT LEAST once, at the end of "
         "the run.\n"
@@ -3412,7 +3506,7 @@ def _augment_instructions(instructions: str, workdir: Path, run_dir: RunDir) -> 
 
 
 class MdFilesMemory(MemorySkill):
-    """Default memory scheme: LEDGER/JOURNAL/PROCESS/RUNMAP + the three summary
+    """Default memory scheme: LEDGER/JOURNAL/PROCESS/RUNMAP + the two optimizer-owned
     accumulators (see the file-header comment near ``_JOURNAL_MARK``) — exactly the
     behavior every algorithm has always had, now reachable through the plug-in
     interface instead of only via bare module functions."""
@@ -3825,9 +3919,11 @@ _POINTER_FILES = (
      "it measurably broke/fixed, and the ones whose move was too small to resolve. Never "
      "re-introduce a change that broke a task."),
     ("JOURNAL.md",
-     "`./JOURNAL.md` — HANDOVER (yours, append-only across the whole run): read it, then "
-     "APPEND your entry for this iteration below the marker line. Do not edit earlier "
-     "entries. Each entry carries the framework's RESULT stamp under it."),
+     "`./JOURNAL.md` — HANDOVER (yours, append-only across the whole run): read its "
+     "framework INDEX (one line per prior iteration with its measured RESULT), the last few "
+     "entries in full and any older entry the index shows is relevant, then APPEND your "
+     "entry for this iteration below the marker line. Do not edit earlier entries. Each "
+     "entry carries the framework's RESULT stamp under it."),
     ("PROCESS.md",
      "`./PROCESS.md` — EXPLAINABILITY (yours, REQUIRED this iteration): fill it in as you "
      "work. It is snapshotted with your candidate."),
@@ -3835,10 +3931,6 @@ _POINTER_FILES = (
      "`./RUNMAP.md` + `./prior_iterations/<id>/` — every prior iteration's PROCESS.md, "
      "capability `diff.patch` and its own `trajectories/`, copied in for you. Read the ones "
      "targeting your cluster BEFORE proposing, so you build on prior work instead of repeating it."),
-    ("INSIGHTS.md",
-     "`./INSIGHTS.md` — SUMMARIZED, VERIFIED findings (yours, append-only): the distilled "
-     "'what worked / what didn't / what's promising' a future iteration reads instead of "
-     "the whole journal."),
     ("META_INSIGHTS.md",
      "`./META_INSIGHTS.md` — about the SEARCH PROCESS itself (yours, append-only): which "
      "strategies helped or stalled, what to try next. Update at least once."),
