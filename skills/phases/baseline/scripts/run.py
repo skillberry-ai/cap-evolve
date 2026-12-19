@@ -16,6 +16,8 @@ import _bootstrap  # noqa: F401
 
 from cap_evolve import Budget, RunDir, harness
 from cap_evolve.check import load_adapter, run_check
+from cap_evolve.rundir import (baseline_already_ran, existing_run_error, missing_resume_error,
+                               reuse_baseline_error)
 
 
 def _refuse_degenerate_split(splits, run_dir) -> bool:
@@ -99,6 +101,33 @@ def main(argv=None) -> int:
         print(json.dumps({"step": "baseline", "error": "check failed",
                           "report": rep.to_dict()}, indent=2), file=sys.stderr)
         return 1
+
+    # --resume with a named run that does not exist must not quietly start a fresh run
+    # (new split, paid baseline). Same check `cap-evolve run --resume` makes; repeated
+    # here because this script can be called on its own.
+    if args.resume and args.run_ts:
+        resume_err = missing_resume_error(Path(args.base), args.run_ts)
+        if resume_err:
+            print(json.dumps({"step": "resume", "error": resume_err}), file=sys.stderr)
+            return 1
+
+    # A fresh run on a --run-ts that already exists: stop with a plain message rather
+    # than letting RunDir.create raise FileExistsError.
+    if not args.resume:
+        exists_err = existing_run_error(Path(args.base), args.run_ts)
+        if exists_err:
+            print(json.dumps({"step": "baseline", "error": exists_err}), file=sys.stderr)
+            return 1
+
+    # --reuse-baseline must name a real prior run dir; check it before RunDir.create so a
+    # bad path leaves no empty run_* behind (one `--resume` and the dashboard would pick up).
+    # Skipped when resuming a run whose baseline already ran: that path returns early
+    # below and never reads the prior run dir, which may be cleaned up by now.
+    if args.reuse_baseline and not (args.resume and baseline_already_ran(Path(args.base), args.run_ts)):
+        reuse_err = reuse_baseline_error(Path(args.reuse_baseline))
+        if reuse_err:
+            print(json.dumps({"step": "baseline", "error": reuse_err}), file=sys.stderr)
+            return 1
 
     Path(args.base).mkdir(parents=True, exist_ok=True)
     budget = Budget(max_iterations=args.max_iterations, stall=args.stall,

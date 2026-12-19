@@ -20,7 +20,7 @@ Subcommands:
     cap-evolve diff    <cand> [--vs X|--best] [--stat|--files] [--unified N]
                        what a candidate actually changed, from its snapshot
     cap-evolve version
-    cap-evolve splits  --ids ... [--seed N] [--ratios a,b,c]
+    cap-evolve splits  --ids ... [--seed N] [--ratios a,b,c]  (use --ratios=-1,1,1 for a value starting with -)
     cap-evolve check   [project_dir | --project DIR]
     cap-evolve run     [--spec FILE]  (defaults to <project>/capevolve.yaml)
                        [--resume [--run-ts TS]]  resume an interrupted run in place
@@ -274,12 +274,19 @@ def _cmd_tail(argv):
     return 0
 
 
-def _resolve_run_dir(run_dir: str | None, base: str):
+def _resolve_run_dir(run_dir: str | None, base: str, *, must_exist: bool = False):
     """(root, exit_code) — the run dir to attach to. Mirrors ``_cmd_tail``'s rules:
     explicit path wins, else the newest ``run_*`` under ``--base``; exit 1 when the
-    base has no runs, 2 when the named path can never become a run dir."""
+    base has no runs, 2 when the named path can never become a run dir.
+
+    ``must_exist`` is for commands that only read finished data (diff, replay):
+    a named path that is not an existing directory is an error right away, instead
+    of being accepted as a run that may start later (right for tail/watch)."""
     if run_dir:
         root = Path(run_dir)
+        if must_exist and not root.is_dir():
+            print(f"no such run dir: {root}", file=sys.stderr)
+            return None, 2
         if not root.exists() and not root.parent.is_dir():
             print(f"no such run dir: {root}", file=sys.stderr)
             return None, 2
@@ -357,7 +364,12 @@ def _cmd_replay(argv):
     if bool(args.demo) == bool(args.run_dir):
         p.error("pass exactly one of run_dir or --demo")
 
-    src = tui.DEMO_DIR if args.demo else Path(args.run_dir)
+    if args.demo:
+        src = tui.DEMO_DIR
+    else:
+        src, code = _resolve_run_dir(args.run_dir, ".capevolve", must_exist=True)
+        if src is None:
+            return code
     if not (src / "events.jsonl").exists():
         print(f"no events.jsonl under {src}", file=sys.stderr)
         return 2
@@ -500,7 +512,18 @@ def _resolve_spec(spec: str | None, project: str,
     else:
         path = (proj / spec).resolve()
         legacy = Path(spec).resolve()
-        if not path.exists() and legacy.exists() and _is_inside(legacy, proj):
+        if not path.exists() and legacy.exists():
+            if not _is_inside(legacy, proj):
+                # The file is there, relative to the cwd, but in another project: say
+                # so, instead of "no spec at <project path>" (which reads as missing).
+                return None, {
+                    "step": "spec",
+                    "error": (f"no spec at {path}; {legacy} exists but is outside --project "
+                              f"({proj}): refusing to optimize one project's capability "
+                              "against another's spec"),
+                    "spec": str(legacy), "project": str(proj),
+                    "fix": f"cap-evolve {command} --project {legacy.parent}   "
+                           "# or pass the project's own spec"}
             path = legacy
     if not path.exists():
         return None, {"step": "spec", "error": f"no spec at {path}",
@@ -689,6 +712,8 @@ def _cmd_run(argv):
     spec_path, spec = found
 
     # CLI budget flags override the spec (None = "not passed", leave spec value).
+    # from_flags: which keys a flag set, so a bad value names the flag, not the yaml.
+    from_flags: dict[str, str] = {}
     for flag, key in (("max_iterations", "max_iterations"), ("max_metric_calls", "max_metric_calls"),
                       ("max_usd", "max_usd"), ("max_optimizer_usd", "max_optimizer_usd"),
                       ("stall", "stall"), ("stop_at_reward", "stop_at_reward"),
@@ -696,10 +721,20 @@ def _cmd_run(argv):
         v = getattr(args, flag)
         if v is not None:
             spec[key] = v
+            from_flags[key] = "--" + flag.replace("_", "-")
+    # The steps run with cwd set to the project's grandparent (see `workdir` below), so
+    # a relative path must be made absolute HERE: the --reuse-baseline flag against the
+    # user's own cwd, a `reuse_baseline:` value from the yaml against that work dir
+    # (like the other spec paths, e.g. split_ids_file).
     if args.reuse_baseline is not None:
-        spec["reuse_baseline"] = args.reuse_baseline
+        spec["reuse_baseline"] = str(Path(str(args.reuse_baseline)).expanduser().resolve())
+    elif spec.get("reuse_baseline"):
+        _yaml_reuse = Path(str(spec["reuse_baseline"])).expanduser()
+        if not _yaml_reuse.is_absolute():
+            _yaml_reuse = Path(args.project).resolve().parent.parent / _yaml_reuse
+        spec["reuse_baseline"] = str(_yaml_reuse.resolve())
 
-    if _report_bad_numbers(spec):
+    if _report_bad_numbers(spec, from_flags):
         return 1
 
     if args.dry_run:
@@ -894,6 +929,10 @@ def _cmd_run(argv):
     # to reopen — the explicit --run-ts, else the latest run_* under the base — and feed
     # its ts to baseline so RunDir.create(exist_ok=True) reopens it in place.
     from .rundir import RunDir as _RunDir
+    from .rundir import baseline_already_ran as _baseline_already_ran
+    from .rundir import existing_run_error as _existing_run_error
+    from .rundir import missing_resume_error as _missing_resume_error
+    from .rundir import reuse_baseline_error as _reuse_baseline_error
     resume_ts = args.run_ts
     if args.resume and not resume_ts:
         try:
@@ -902,6 +941,39 @@ def _cmd_run(argv):
         except FileNotFoundError:
             print(json.dumps({"step": "resume", "error": (
                 f"--resume: no run_* found under {proj_abs.parent}; pass --run-ts to name one")}))
+            return 1
+    elif args.resume:
+        # Without this, a mistyped --run-ts would quietly start a brand-new run (new
+        # split, paid baseline, full budget) instead of continuing the named one.
+        resume_err = _missing_resume_error(proj_abs.parent, resume_ts)
+        if resume_err:
+            print(json.dumps({"step": "resume", "error": resume_err}))
+            if _stderr_is_usable():
+                print(resume_err, file=sys.stderr)
+            return 1
+    elif resume_ts:
+        # A fresh run on a --run-ts that already exists would crash in baseline's
+        # RunDir.create (FileExistsError traceback), and --follow would first attach
+        # to the old run's events. Stop here with a plain message instead.
+        exists_err = _existing_run_error(proj_abs.parent, resume_ts)
+        if exists_err:
+            print(json.dumps({"step": "run_ts", "error": exists_err}))
+            if _stderr_is_usable():
+                print(exists_err, file=sys.stderr)
+            return 1
+
+    # --reuse-baseline must name a real prior run dir. Checked before the baseline step,
+    # so a bad path fails with a plain message and leaves no empty run_* dir behind (one
+    # that `run --resume` and the dashboard would pick up). Skipped when resuming a run
+    # whose baseline already ran: baseline then returns early and never reads it, so a
+    # cleaned-up prior run dir must not block the resume.
+    if spec.get("reuse_baseline") and not (
+            args.resume and _baseline_already_ran(proj_abs.parent, resume_ts)):
+        reuse_err = _reuse_baseline_error(Path(spec["reuse_baseline"]))
+        if reuse_err:
+            print(json.dumps({"step": "baseline", "error": reuse_err}))
+            if _stderr_is_usable():
+                print(reuse_err, file=sys.stderr)
             return 1
 
     # --follow: start tailing events.jsonl now, BEFORE baseline creates the run dir, so
@@ -1256,7 +1328,15 @@ def _cmd_dashboard(argv):
     if args.export:
         from . import dashboard
         from .rundir import RunDir
-        out = dashboard.write_dashboard(RunDir.open(Path(args.export)))
+        export_dir = Path(args.export)
+        try:
+            rd = RunDir.open(export_dir)
+        except FileNotFoundError:
+            print(f"no run state at {export_dir}", file=sys.stderr)
+            print("hint: pass a run_* dir (one with a state.json), e.g. from "
+                  "`cap-evolve tail`", file=sys.stderr)
+            return 2
+        out = dashboard.write_dashboard(rd)
         print(json.dumps({"dashboard_html": str(out)}))
         return 0
 
@@ -1472,16 +1552,29 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
     return out
 
 
-def _report_bad_numbers(spec: dict) -> bool:
+def _report_bad_numbers(spec: dict, from_flags: dict[str, str] | None = None) -> bool:
     """Print a clean error for non-numeric/negative spec budget or split keys.
 
-    Returns True when something was wrong (the caller then exits 1).
+    ``from_flags`` maps a key to the command-line flag that set it (``max_usd`` ->
+    ``--max-usd``): then the message names the flag, not capevolve.yaml, since editing
+    the yaml would not fix it. Returns True when something was wrong (the caller then
+    exits 1).
     """
     from .specfile import numeric_spec_errors
     errs = numeric_spec_errors(spec)
     if not errs:
         return False
-    print(json.dumps({"error": "bad numbers in spec", "problems": errs}))
+    for e in errs:
+        flag = (from_flags or {}).get(e["key"])
+        if flag:
+            e["error"] = flag + e["error"][len(e["key"]):]
+            e["flag"] = flag
+            example = e["fix"].rsplit(": ", 1)[-1]
+            e["fix"] = (f"pass {flag} {example}, or leave {flag} out to use "
+                        f"{e['key']} from capevolve.yaml")
+    print(json.dumps({"error": ("bad numbers in command-line flags"
+                                if all(e.get("flag") for e in errs) else "bad numbers in spec"),
+                      "problems": errs}))
     for e in errs:
         print(f"{e['error']}\n  → {e['fix']}", file=sys.stderr)
     return True
@@ -1502,9 +1595,14 @@ def _cmd_estimate(argv):
     p.add_argument("--price-in", type=float, default=None, help="optimizer/runner input $/MTok")
     p.add_argument("--price-out", type=float, default=None, help="optimizer/runner output $/MTok")
     args = p.parse_args(argv)
+    if (args.price_in is None) != (args.price_out is None):
+        p.error("--price-in and --price-out must be given together "
+                "(both are needed to price a run)")
     for flag, val in (("--price-in", args.price_in), ("--price-out", args.price_out)):
         if val is not None and not math.isfinite(val):
             p.error(f"{flag} must be a finite number (got {val})")
+        if val is not None and val < 0:
+            p.error(f"{flag} must not be negative (got {val})")
     found = _read_spec_or_report(args.spec, args.project, "estimate")
     if found is None:
         return 1
@@ -1858,7 +1956,7 @@ def _cmd_init(argv) -> int:
     p.add_argument("--optimizer", default=None, help="optimizer name (mock for zero-API)")
     p.add_argument("--capability-path", default=None, help="dir holding the artifact to optimize")
     p.add_argument("--yes", "-y", action="store_true", help="accept defaults, ask nothing")
-    p.add_argument("--force", action="store_true", help="overwrite an existing spec")
+    p.add_argument("--force", action="store_true", help="overwrite an existing capevolve.yaml (other files are kept)")
     p.add_argument("--no-color", action="store_true")
     args = p.parse_args(argv)
 
@@ -1903,7 +2001,9 @@ def _cmd_init(argv) -> int:
     project.mkdir(parents=True, exist_ok=True)
     for item in sorted(template.iterdir()):
         dst = project / item.name
-        if dst.exists() and not args.force:
+        # --force resets only the spec; the adapter, PROJECT.md and the optimizer
+        # instructions are the user's work and are never overwritten.
+        if dst.exists() and not (args.force and item.name == "capevolve.yaml"):
             continue
         if item.is_dir():
             _shutil.copytree(item, dst, dirs_exist_ok=True)
@@ -2000,7 +2100,7 @@ def _cmd_diff(argv) -> int:
     p.add_argument("--no-color", action="store_true")
     args = p.parse_args(argv)
 
-    root, code = _resolve_run_dir(args.run_dir, args.base)
+    root, code = _resolve_run_dir(args.run_dir, args.base, must_exist=True)
     if root is None:
         return code
     if not args.best and not args.candidate:

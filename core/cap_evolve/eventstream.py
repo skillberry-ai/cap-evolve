@@ -113,7 +113,9 @@ def read_new_events(path: Path, offset: int) -> tuple[list[dict], int]:
             continue
         try:
             obj = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
+            # JSONDecodeError, and also UnicodeDecodeError: json.loads on bytes sniffs
+            # the encoding, so a non-UTF-8 line or an odd-length NUL run fails there.
             dropped += 1
             continue
         if isinstance(obj, dict):
