@@ -61,8 +61,8 @@ def main(argv=None) -> int:
 
     if args.n_trials <= 1:
         # Loud and auditable rather than a silently falsely-confident number: with one
-        # trial every per-task stderr is 0, so the combined SE is between-task only and
-        # pass^k is undefined beyond k=1. Same posture as gate._warn_se_zero.
+        # trial every per-task stderr is 0, so the combined SE falls back to the spread of
+        # the per-task means (stats.combined_stderr) and pass^k is undefined beyond k=1. Same posture as gate._warn_se_zero.
         print("evaluate: --n-trials=1 — within-task variance is unmeasured (per-task "
               "stderr=0) and pass^k is only defined at k=1. Honest only for a "
               "deterministic target; pass --n-trials 3+ for a stochastic one.",

@@ -1,10 +1,10 @@
 """Contract: evaluate aggregates split × trials HONESTLY — it scores exactly the
 tasks in the requested split, runs n_trials per task, reports a mean over the VALID
-trials of the SCORED tasks, and reports a non-zero SE when the tasks disagree.
+trials of the SCORED tasks, and reports a trial-noise SE (> 0 when trials disagree; when every task agrees with itself it keeps a floor from the between-task SE).
 
 The last two are the properties the skill exists for: an infra-errored trial must
 leave the mean (so a crash is missing data, not a capability failure of 0.0), and
-the SE must actually be measured (an SE of 0 degenerates the significance gate).
+a noisy task must give a measured SE (an SE of 0 there degenerates the significance gate).
 """
 
 from __future__ import annotations
@@ -18,8 +18,7 @@ import _bootstrap  # noqa: F401
 from cap_evolve import Rollout, Score, Task, harness
 from cap_evolve.skillcheck import Checker, import_run, temp_run_dir
 
-# 8 ids at a 50/25/25 split give a val of 2 — enough for a between-task SE to exist
-# at all (stats.combined_stderr defines it as 0 below 2 tasks).
+# 8 ids at a 50/25/25 split give a val of 2 tasks (a split with several tasks to compare).
 _IDS = ("a", "b", "c", "d", "e", "f", "g", "h")
 
 
@@ -44,7 +43,7 @@ class _Adapter:
 
 
 class _SplitAdapter(_Adapter):
-    """Tasks disagree (reward keyed off the task id), so the between-task SE is > 0."""
+    """Tasks disagree (reward keyed off the task id) but each is perfectly repeatable (SE keeps the between-task floor)."""
 
     def score(self, task, rollout):
         return Score(task_id=task.id, reward=1.0 if task.id in ("a", "c", "e", "g") else 0.0)
@@ -103,14 +102,23 @@ def main() -> int:
         c.check((rd.rollouts / "val" / f"{dead}__flaky__t0.json").exists(),
                 "errored rollout file not kept for forensics")
 
-        # A measured SE: tasks that disagree must produce stderr > 0, otherwise the
-        # significance gate has no bar and silently degenerates to strict.
+        # The SE is the trial-noise SE of a fixed task set. Tasks that disagree but
+        # are each repeatable over 2 trials have no measured trial noise, but the SE
+        # keeps a floor: the between-task SE (never 0 just because trials agreed).
         spread = harness.evaluate_candidate(_SplitAdapter(), cand, run_dir=rd, split="val",
                                             n_trials=2, base_seed=0, tag="spread")
         c.check(spread.stderr > 0.0,
-                f"stderr is {spread.stderr} on a split whose tasks disagree "
-                f"({[pt['reward'] for pt in spread.per_task]}) — the gate bar would be 0",
-                note=f"between-task SE is measured (stderr={spread.stderr:.4f})")
+                f"stderr is {spread.stderr} on repeatable tasks "
+                f"({[pt['reward'] for pt in spread.per_task]}) — expected > 0 "
+                "(the between-task SE floor)",
+                note=f"repeatable tasks that disagree keep the between-task SE floor "
+                     f"(stderr={spread.stderr:.4f})")
+        # A noisy task (reward flips between trials) must give an SE > 0.
+        noisy = harness.evaluate_candidate(_Adapter(), cand, run_dir=rd, split="val",
+                                           n_trials=2, base_seed=0, tag="noisy")
+        c.check(noisy.stderr > 0.0,
+                f"stderr is {noisy.stderr} on tasks whose trials disagree — the gate bar would be 0",
+                note=f"trial noise is measured (stderr={noisy.stderr:.4f})")
 
     return c.emit()
 

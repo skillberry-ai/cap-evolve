@@ -42,7 +42,7 @@ construction*, and the rules below are enforced in code, not just documented.
    decision.
 
 4. **Variance is measured, not assumed.** With `num_trials > 1`, each task gets a
-   mean and stderr; `combined_stderr` mixes between-task and within-task error;
+   mean and stderr; `combined_stderr` is the trial-noise SE over the fixed task set (each task's own trial SE, combined; it is not added to the between-task spread);
    `pass_k` reports the probability all k i.i.d. trials succeed (tau-bench style).
    A `k` greater than the trial count is **undefined, not zero**: `aggregate_scores`
    omits it from `pass_k` / `pass_at_k` entirely (so the default `num_trials: 1`
