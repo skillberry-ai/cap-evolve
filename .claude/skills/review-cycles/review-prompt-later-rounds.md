@@ -79,3 +79,18 @@ Start "What I checked" with these lines, with real values:
 ```
 
 If N is 0, show the `git log` command and its empty output.
+
+## If the target is an issue
+
+An issue has no reviews list and no PR commits. Your last review is the newest
+**issue comment** whose first line starts with the marker: use
+`repos/{{REPO}}/issues/{{PR}}/comments` in step 1 and step 3, and skip the
+`pulls/...` lists. "New commits" in step 2 are the default-branch commits since
+LAST_SHA: check whether one of them already fixes the issue. Then re-check your
+reproduction and your fix design against everything new.
+
+## Evidence in later rounds
+
+Re-run the experiments that support each open finding on the new head, and put the
+new numbers next to the old ones (round R-1 → round R). A finding that the new head
+fixes needs the experiment that showed it, re-run and now passing.
