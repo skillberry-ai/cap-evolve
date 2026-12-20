@@ -140,9 +140,12 @@ which pushes them to the branch `review-assets/<pr|issue><N>-r<1|2>` and prints
 the Markdown. The branches stay after merge, so the review images keep working.
 
 **Trust.** Reviewers run code with the user's model key in their environment.
-So they run a PR's code (and real-model runs) only when the `gh` user wrote the
-PR, or when `OFFLOAD_TRUST_PR=1`. For anyone else's PR they read the head and run
-only the base. An issue review runs the default branch, which is trusted.
+So they are told to run a PR's code (and real-model runs) only when the `gh`
+user wrote the PR, or when `OFFLOAD_TRUST_PR=1`. For anyone else's PR they are
+told to read the head and run only the base. An issue review runs the default
+branch. This is a rule in the prompt, not a sandbox: the reviewer still has the
+key and full tool permissions, so do not review an untrusted fork PR on a
+machine whose key or files must not leak.
 
 **Issues.** For an issue, the reviewers review the default branch: they
 reproduce the report, find the root cause, and propose a fix design and the test

@@ -19,7 +19,8 @@ r=${2:?$usage}
 shift 2
 [[ $target =~ ^(pr|issue)[0-9]+$ && $r =~ ^[12]$ && $# -gt 0 ]] || { echo "$usage" >&2; exit 1; }
 for f; do
-  [ -f "$f" ] || { echo "no file $f" >&2; exit 1; }
+  # Not a symlink: a link named x.png could push any file the reviewer can read.
+  { [ -f "$f" ] && [ ! -L "$f" ]; } || { echo "no regular file $f" >&2; exit 1; }
   case $(basename "$f" | tr A-Z a-z) in
     .*) echo "$f: a hidden file is not evidence" >&2; exit 1 ;;
     *.png|*.jpg|*.jpeg|*.gif|*.svg|*.webp|*.webm|*.mp4|*.mov|*.txt|*.md|*.json|*.csv) ;;

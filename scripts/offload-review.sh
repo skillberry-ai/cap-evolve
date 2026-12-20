@@ -343,7 +343,7 @@ attempt() {
     mode=fresh resume=0
     budget=${OFFLOAD_EXPERIMENT_BUDGET_USD:-3}
     if [ "$trusted" = 0 ]; then
-      live="Experiments: this PR is by another person and the user did not trust it. Do NOT run any code from the PR head: no pip install, pytest, script, or build from this worktree. You MAY run code from the base commit (a base worktree outside the tree), and property checks on functions you copy out by hand after reading them. Real-model runs are NOT approved. Say in \"What I ran\" that the head was read, not run."
+      live="Experiments: this PR is by another person and the user did not trust it. Do NOT run any code from the PR head: no pip install, pytest, script, or build from this worktree. You MAY run code from the base commit (a base worktree outside the tree), and property checks on functions you copy out by hand after reading them. Real-model runs are NOT approved. Say in \"What I ran\" that the head was read, not run. Not running the head is expected here: it is not a reason for Verdict: blocking."
     elif [ "${OFFLOAD_REAL_RUNS:-1}" = 0 ]; then
       live="Experiments: run the local zero-API ones (tests, toy runs, property and formal checks, screenshots). Real-model runs are NOT approved."
     else
@@ -517,7 +517,8 @@ done
 for r in "${todo[@]}"; do
   for b in "${chain[@]}"; do
     f=$(wt_of "$b" "$r")/.review-evidence/spend.txt
-    [ -s "$f" ] && awk -v r="$r" '{s += $1} END {printf "Reviewer %s logged $%.2f of real-model spend.\n", r, s}' "$f"
+    # gsub: a reviewer may write "$0.50". The file keeps every round's lines, so this is the total.
+    [ -s "$f" ] && awk -v r="$r" '{gsub(/\$/, "", $1); s += $1} END {printf "Reviewer %s logged $%.2f of real-model spend (all rounds).\n", r, s}' "$f"
   done
 done
 if [ "$rc" -eq 0 ] && [ "$dry_run" = 1 ]; then
