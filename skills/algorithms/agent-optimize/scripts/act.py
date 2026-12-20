@@ -153,7 +153,7 @@ class Ctx:
     def node(self, tag, status, **extra):
         return graph.append_node(self.run_dir, node_id=tag, parents=None, status=status, **extra)
 
-    def decision(self, verb, tag, near=(), **evidence):
+    def decision(self, verb, tag, near=(), rationale=None, **evidence):
         """Log the decision; ``followed_digest`` = the last digest suggested this verb on ``tag``
         (or on one of ``near``, e.g. the cluster a proposal targets)."""
         followed = False
@@ -164,7 +164,7 @@ class Ctx:
         except (OSError, ValueError, KeyError):
             pass
         schema_v2.emit(self.run_dir, "decision", id=tag, decision=DECISION[verb],
-                       evidence=evidence, followed_digest=followed,
+                       evidence=evidence, followed_digest=followed, rationale=rationale,
                        optimizer_usd=round(self.run_dir.spent.optimizer_usd, 4))
         return followed
 
@@ -412,8 +412,9 @@ def probe(a, ctx):
     P = digest.pair(run_dir, tag, parent, val_ids)
     st = digest.stats(P)
     cost = round(sum(r.get("cost") or 0.0 for r in eval_index.rows(run_dir) if r["cap_hash"] == h), 4)
+    covered = [t for t, n in zip(val_ids, P.nc) if n > 0]   # cumulative, not just this probe's ids
     ctx.node(tag, "proposed", stage="probed", eval_state="full" if st["cov"] == st["T"] else "partial",
-             coverage={"split": "val", "task_ids": ids, "n_tasks": len(ids), "n_val_tasks": st["T"],
+             coverage={"split": "val", "task_ids": covered, "n_tasks": len(covered), "n_val_tasks": st["T"],
                        "full": st["cov"] == st["T"]},
              post={"mean": st["mean"], "se": st["se"], "p_beat_parent": digest.p_beat(P)},
              cost_ledger={"eval_agent_usd": cost})
@@ -931,6 +932,16 @@ def _keep_rescore_mark(ctx, out):
     mark = prev.get("test_rescore_override")
     if isinstance(mark, dict) and mark.get("used"):
         out["test_rescore_override"] = mark
+def write_dashboard_safe(run_dir) -> None:
+    """Write <run>/dashboard.html after the seal; a failure is logged and never fails the seal."""
+    try:
+        from cap_evolve import dashboard
+        dashboard.write_dashboard(run_dir)
+    except Exception as e:  # noqa: BLE001
+        try:
+            run_dir.log_event("dashboard_write_failed", error=f"{type(e).__name__}: {e}"[:300])
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def finalize(a, ctx):
@@ -1007,7 +1018,9 @@ def finalize(a, ctx):
         out["final"] = flat or so[-500:]
     _keep_rescore_mark(ctx, out)
     (ctx.root / "final.json").write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
-    ctx.decision("finalize", champ, verdict=(out.get("confirm") or {}).get("verdict_vs_seed"))
+    ctx.decision("finalize", champ, rationale=(a.reason or None),
+                 verdict=(out.get("confirm") or {}).get("verdict_vs_seed"))
+    write_dashboard_safe(run_dir)
     return 0, out
 
 
@@ -1050,6 +1063,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--confirm-fresh-only", action="store_true",
                    help="(default whenever cost_gating is on) gate the confirmation on the FRESH trials only; "
                         "the pooled verdict is recorded as secondary")
+    s.add_argument("--reason", metavar="TEXT", help="why you are stopping (shown as the stop rationale)")
     s.add_argument("--seal-anyway", metavar="REASON", help="seal test although the confirm gate did not accept (recorded)")
     s.add_argument("--over-budget", metavar="REASON")
     return p
