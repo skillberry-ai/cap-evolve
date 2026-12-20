@@ -51,7 +51,7 @@ turn into a property.
 
 ```bash
 pip install -q hypothesis
-hypothesis write cap_evolve.stats.combined_stderr > .review-evidence/test_ghost.py  # a draft to edit
+hypothesis write cap_evolve.stats.combined_stderr > .review-evidence/test_props.py  # a draft to edit
 python -m pytest .review-evidence/test_props.py -q --hypothesis-show-statistics
 ```
 

@@ -42,6 +42,7 @@ What each reviewer does is in `review-prompt.md` (the idea, experiments, format)
 | Try the prompts, post nothing | "dry-run the review of PR 1030" | `scripts/offload-review.sh 1030 --dry-run` |
 | Pick the reviewer tool | "review PR 1030 with claude" | `scripts/offload-review.sh 1030 --backend claude` |
 | No real-model spend | | `OFFLOAD_REAL_RUNS=0 scripts/offload-review.sh 1030` |
+| Let reviewers run another person's PR code | | `OFFLOAD_TRUST_PR=1 scripts/offload-review.sh 1030` |
 | Bigger experiment budget | | `OFFLOAD_EXPERIMENT_BUDGET_USD=10 scripts/offload-review.sh 1030` |
 | Clean up after merge | "clean up the review of PR 1030" | `scripts/offload-review.sh 1030 --cleanup` |
 
@@ -90,8 +91,9 @@ by its own background task, so it cannot wait for the reviewers.
 - `code-review` is still fine for a quick check of your own diff before you commit.
 - **A PR by another person:** run the rounds, then report both verdicts to the
   user. Do not fix the findings (step 6) unless the user asks you to. Ask the
-  user before the first round whether to post or to `--dry-run`: a review on
-  someone else's PR is public.
+  user before the first round whether to post or to `--dry-run` (a review on
+  someone else's PR is public), and whether to trust its code
+  (`OFFLOAD_TRUST_PR=1` lets the reviewers run it).
 
 ## Before you start
 
@@ -131,9 +133,16 @@ runs are on by default, capped at `OFFLOAD_EXPERIMENT_BUDGET_USD` (default 3) pe
 reviewer, through the gateway the reviewer's environment already has (for the
 `claude` backend, the `env` of the user's `~/.claude/settings.json`). Set
 `OFFLOAD_REAL_RUNS=0` to turn them off. Reviewers never dispatch CI workflows.
+Each reviewer logs its real-run spend in `.review-evidence/spend.txt`, and the
+script prints the total; the budget is a rule in the prompt, not a hard cap.
 Reviewers publish images and videos with `scripts/offload-review/publish-evidence.sh`,
 which pushes them to the branch `review-assets/<pr|issue><N>-r<1|2>` and prints
-the Markdown; `--cleanup` deletes those branches.
+the Markdown. The branches stay after merge, so the review images keep working.
+
+**Trust.** Reviewers run code with the user's model key in their environment.
+So they run a PR's code (and real-model runs) only when the `gh` user wrote the
+PR, or when `OFFLOAD_TRUST_PR=1`. For anyone else's PR they read the head and run
+only the base. An issue review runs the default branch, which is trusted.
 
 **Issues.** For an issue, the reviewers review the default branch: they
 reproduce the report, find the root cause, and propose a fix design and the test

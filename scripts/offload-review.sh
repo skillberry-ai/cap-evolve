@@ -15,6 +15,8 @@
 # Each reviewer runs experiments of its own (tests, zero-API runs, property-based and formal checks,
 # screenshots) in .review-evidence/ in its worktree. Real-model runs are allowed up to
 # $OFFLOAD_EXPERIMENT_BUDGET_USD per reviewer (default 3); OFFLOAD_REAL_RUNS=0 turns them off.
+# The reviewers run a PR's code only when the gh user wrote the PR or OFFLOAD_TRUST_PR=1: the
+# reviewer has the user's model key in its environment. Otherwise they read the head and run base.
 #
 # --dry-run writes each review to .review.md and posts nothing. It always runs round 1 on the
 # current head, so you can iterate on the prompts without noise on the PR or issue.
@@ -139,13 +141,7 @@ if [ "$cleanup" = 1 ]; then
     echo "Removed $wt"
   done
   rm -f "/tmp/offload-review-pr$pr-rules.md"
-  # The evidence branches publish-evidence.sh pushed for this PR or issue.
-  for r in 1 2; do
-    ref=review-assets/$kind$pr-r$r
-    if git -C "$main" ls-remote --exit-code -q origin "refs/heads/$ref" >/dev/null 2>&1; then
-      git -C "$main" push -q origin --delete "$ref" && echo "Deleted branch $ref"
-    fi
-  done
+  # The review-assets/ branches stay: the posted reviews link to their images.
   exit 0
 fi
 
@@ -155,10 +151,16 @@ review_timeout=${OFFLOAD_REVIEW_TIMEOUT:-3600}
 [[ $review_timeout =~ ^[0-9]+$ ]] || { echo "OFFLOAD_REVIEW_TIMEOUT must be whole seconds, not '$review_timeout'" >&2; exit 1; }
 
 if [ "$kind" = pr ]; then
-  pr_json=$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName)
+  pr_json=$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName,author)
   sha=$(jq -r .headRefOid <<<"$pr_json")
   base_ref=$(jq -r .baseRefName <<<"$pr_json")
+  # Reviewers run code with the user's model key in their environment, so they run a PR's code
+  # only when the user wrote it, or said to (OFFLOAD_TRUST_PR=1). An issue runs the default branch.
+  trusted=0
+  [ "$(jq -r .author.login <<<"$pr_json")" = "$me" ] && trusted=1
+  [ "${OFFLOAD_TRUST_PR:-0}" = 1 ] && trusted=1
 else
+  trusted=1
   # An issue has no head: review the default branch as it is now.
   base_ref=$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)
   sha=$(gh api "repos/$repo/commits/$base_ref" --jq .sha)
@@ -239,9 +241,10 @@ ensure_wt() {
     sleep 0.1
   done
   if [ -d "$wt" ]; then
-    # -ffdx: also drop ignored files and any nested worktree an earlier round's experiments left
-    # (a single -f keeps a nested repo, and a stale base copy then breaks tests that scan the tree).
-    git -C "$wt" checkout -q --detach "$sha" && git -C "$wt" clean -qffdx -e .glm-cc/ -e .claude-review-session \
+    # -ffdx: also drop ignored files and any nested worktree (a single -f keeps a nested repo, and a
+    # stale base copy then breaks tests that scan the tree). .review-evidence/ stays: a later round
+    # re-runs its experiments and compares the numbers.
+    git -C "$wt" checkout -q --detach "$sha" && git -C "$wt" clean -qffdx -e .glm-cc/ -e .claude-review-session -e .review-evidence/ \
       && git -C "$main" worktree prune || rc=1
   else
     git -C "$main" worktree add -q --detach "$wt" "$sha" || rc=1
@@ -338,10 +341,13 @@ attempt() {
     wt=$(wt_of "$b" "$r")
     cd "$wt" || exit 1
     mode=fresh resume=0
-    if [ "${OFFLOAD_REAL_RUNS:-1}" = 0 ]; then
+    budget=${OFFLOAD_EXPERIMENT_BUDGET_USD:-3}
+    if [ "$trusted" = 0 ]; then
+      live="Experiments: this PR is by another person and the user did not trust it. Do NOT run any code from the PR head: no pip install, pytest, script, or build from this worktree. You MAY run code from the base commit (a base worktree outside the tree), and property checks on functions you copy out by hand after reading them. Real-model runs are NOT approved. Say in \"What I ran\" that the head was read, not run."
+    elif [ "${OFFLOAD_REAL_RUNS:-1}" = 0 ]; then
       live="Experiments: run the local zero-API ones (tests, toy runs, property and formal checks, screenshots). Real-model runs are NOT approved."
     else
-      live="Experiments: run the local zero-API ones first. Real-model runs ARE approved, up to \$${OFFLOAD_EXPERIMENT_BUDGET_USD:-3} of model spend for this reviewer, through the gateway your own environment already has. Never print a key."
+      live="Experiments: run the local zero-API ones first. Real-model runs ARE approved, up to \$$budget of model spend for this reviewer, through the gateway your own environment already has. After each real run, append one line '<usd> <what>' to .review-evidence/spend.txt, and start no new real run once the sum reaches \$$budget. Never print a key."
     fi
     if [ "$round" -gt 1 ]; then
       if backend_has_session 2>>review.log; then
@@ -507,6 +513,13 @@ for r in "${todo[@]}"; do
   if [ -n "$b" ]; then used+=("reviewer $r: $b"); else echo "Reviewer $r did not post its review" >&2; rc=1; fi
 done
 
+# Model spend the reviewers logged for their real runs (the budget is in the prompt, not enforced).
+for r in "${todo[@]}"; do
+  for b in "${chain[@]}"; do
+    f=$(wt_of "$b" "$r")/.review-evidence/spend.txt
+    [ -s "$f" ] && awk -v r="$r" '{s += $1} END {printf "Reviewer %s logged $%.2f of real-model spend.\n", r, s}' "$f"
+  done
+done
 if [ "$rc" -eq 0 ] && [ "$dry_run" = 1 ]; then
   echo "Dry run: both reviews are written, not posted (${used[*]}). Read them in $main/.claude/worktrees/review-$kind$pr-*/.review.md"
 elif [ "$rc" -eq 0 ]; then
