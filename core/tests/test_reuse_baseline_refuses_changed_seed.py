@@ -81,3 +81,37 @@ def test_missing_prior_folder_is_a_clean_message(tmp_path):
     assert "Traceback" not in r.stderr and "Traceback" not in r.stdout
     assert len(r.stderr.strip().splitlines()) == 1
     assert not (tmp_path / "new" / "run_new" / "baseline.json").exists()
+
+
+def _mode_run(tmp_path, proj, seed, base, ts, mode, *extra):
+    spec = tmp_path / f"spec_{ts}.yaml"
+    spec.write_text(f"split_mode: {mode}\npromotion_rule: P2\n" if mode == "pooled" else "split_mode: legacy\n")
+    return _run(tmp_path, proj, seed, base, "--run-ts", ts, "--spec", str(spec), *extra)
+
+
+def _prior_mode(tmp_path, mode):
+    proj, seed = _project(tmp_path)
+    r = _mode_run(tmp_path, proj, seed, tmp_path / "prior_base", "prior", mode)
+    assert r.returncode == 0, r.stderr
+    return proj, seed, tmp_path / "prior_base" / "run_prior"
+
+
+def test_split_mode_changes_and_pooled_reuse_are_refused(tmp_path):
+    import pytest  # noqa: F401
+    for i, (prior_mode, now_mode, msg) in enumerate([
+            ("pooled", "legacy", "split_mode is legacy now but the prior baseline was pooled"),
+            ("legacy", "pooled", "split_mode is pooled now but the prior baseline was legacy"),
+            ("pooled", "pooled", "does not support pooled runs")]):
+        d = tmp_path / f"c{i}"
+        d.mkdir()
+        proj, seed, prior = _prior_mode(d, prior_mode)
+        r = _mode_run(d, proj, seed, d / "new", "new", now_mode, "--reuse-baseline", str(prior))
+        assert r.returncode == 2, (prior_mode, now_mode, r.stderr)
+        assert msg in r.stderr
+        assert not (d / "new" / "run_new" / "baseline.json").exists()
+
+
+def test_legacy_to_legacy_reuse_still_works(tmp_path):
+    proj, seed, prior = _prior_mode(tmp_path, "legacy")
+    r = _mode_run(tmp_path, proj, seed, tmp_path / "new", "new", "legacy", "--reuse-baseline", str(prior))
+    assert r.returncode == 0, r.stderr

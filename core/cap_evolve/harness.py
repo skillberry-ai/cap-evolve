@@ -1212,14 +1212,34 @@ def _carry_eval_surface(prior: Path, run_dir: RunDir) -> None:
         encoding="utf-8")
     print(f"WARNING: reused baseline: {reason}", file=sys.stderr)
 def reuse_baseline_mismatches(prior_run_dir: Path, capability_dir: Path, *, n_trials: int,
-                              split_seed: int | None = None) -> list[str]:
+                              split_seed: int | None = None, split_mode: str | None = None) -> list[str]:
     """What differs between the current run's inputs and a prior run's baseline (empty list = safe to reuse).
 
     Compares the seed capability folder with the prior ``candidates/seed`` (by content hash), the trial
-    count with the one the prior baseline was scored with, and (when given) the split seed.
+    count with the one the prior baseline was scored with, and (when given) the split seed and split mode.
+    Reusing a pooled run is refused: the copy would lose the feedback/confirm partition.
     """
     prior = Path(prior_run_dir)
     out: list[str] = []
+    prior_pooled = False
+    try:
+        prior_pooled = json.loads((prior / "baseline.json").read_text(encoding="utf-8")).get("split") == "feedback"
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    try:
+        prior_pooled = prior_pooled or bool(
+            json.loads((prior / "splits.json").read_text(encoding="utf-8")).get("pooled"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    if split_mode is not None:
+        now_pooled = split_mode == "pooled"
+        if now_pooled != prior_pooled:
+            out.append(f"split_mode is {'pooled' if now_pooled else 'legacy'} now but the prior baseline was "
+                       f"{'pooled' if prior_pooled else 'legacy'}")
+        elif prior_pooled:
+            out.append("--reuse-baseline does not support pooled runs yet")
+    elif prior_pooled:
+        out.append("--reuse-baseline does not support pooled runs yet")
     prior_seed = prior / "candidates" / "seed"
     if prior_seed.is_dir() and Path(capability_dir).is_dir():
         if hash_candidate_dir(prior_seed) != hash_candidate_dir(Path(capability_dir)):

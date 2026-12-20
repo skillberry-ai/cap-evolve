@@ -198,9 +198,11 @@ def main(argv=None) -> int:
             cap_now = Path(args.capability)
             if not cap_now.exists() and (Path(args.project) / args.capability).exists():
                 cap_now = Path(args.project) / args.capability
+            from cap_evolve import gatecfg
             changed = harness.reuse_baseline_mismatches(
                 prior, cap_now, n_trials=args.n_trials,
-                split_seed=None if args.split_ids else args.seed)
+                split_seed=None if args.split_ids else args.seed,
+                split_mode=gatecfg.GateConfig.for_run(run_dir).split_mode)
             if changed:
                 run_dir.log_event("baseline_reuse_refused", prior=str(prior), changed=changed)
                 print("error: refusing --reuse-baseline: " + "; ".join(changed)
