@@ -3815,6 +3815,34 @@ def _inject_native_skills(run_dir: RunDir, workdir: Path, caps, repo_root: Path,
 
 _NATIVE_POINTER_MARK = "<!-- cap-evolve:native-skills -->"
 
+#: Every always-on instructions file name an optimizer row in ``skills/optimizers/registry.yaml``
+#: declares (``instructions_file``). Also in ``_SNAPSHOT_IGNORE``.
+_INSTRUCTIONS_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+
+
+def remove_instructions_pointer(path: Path) -> str:
+    """Remove cap-evolve's pointer block from an always-on instructions file, keep the rest.
+
+    Returns ``""`` (no file, or no block), ``"removed"`` (block removed, other text kept) or
+    ``"deleted"`` (nothing else was in the file, so the file is gone). The block runs from
+    ``_NATIVE_POINTER_MARK`` to the end of the file: ``_write_instructions_pointer`` always
+    appends it last and has never written an end marker. Used to retire the pointer an older
+    agent-optimize host left in the folder shared by every run of a project."""
+    path = Path(path)
+    if not path.is_file():
+        return ""
+    text = path.read_text(encoding="utf-8")
+    start = text.find(_NATIVE_POINTER_MARK)
+    if start < 0:
+        return ""
+    rest = text[:start].rstrip()
+    if not rest:
+        path.unlink()
+        return "deleted"
+    path.write_text(rest + "\n", encoding="utf-8")
+    return "removed"
+
+
 
 #: The cross-iteration files the pointer describes, in the order it lists them, each with
 #: the one-line brief the optimizer needs. Only entries whose file actually exists in the

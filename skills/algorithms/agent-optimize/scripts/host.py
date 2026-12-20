@@ -1154,6 +1154,7 @@ def main(argv=None) -> int:
     rounds = int(spec.get("max_iterations", 0) or 0) or 10
 
     if args.seal_only:
+        _keep_lessons_files(_agent_workdir(run_dir), run_dir)
         out = _seal(run_dir, project, spec, timeout=args.timeout)
         # This is the rescue path an operator reaches for on a run that died mid-loop, so it
         # is the path most likely to be sitting on an abandoned round. Reporting it only on
@@ -1188,11 +1189,22 @@ def main(argv=None) -> int:
     if not args.prompt_only:
         _save_launch_args(run_dir, list(argv if argv is not None else sys.argv[1:]))
 
-    # The agent needs write access to BOTH the run dir and the project; their common parent
-    # is the natural workdir, and it is where the staged guidance + native skills land.
-    workdir = _common_parent(run_dir, project)
+    # The agent's working folder is inside ITS run, never a folder shared with other
+    # runs: the staged CLAUDE.md pointer, INSTRUCTIONS.md, memory files, guidance and skills
+    # then belong to this run alone, and no run's always-on pointer sits above another run's
+    # working folder (Claude Code also loads CLAUDE.md from every ancestor of its cwd).
+    # The run folder is then one level ABOVE the cwd, and the loop scripts write it: for a
+    # host whose shell may write only under its cwd (codex), the runner call below passes it
+    # as --extra-dir (see _agent_workdir).
+    workdir = _agent_workdir(run_dir)
+    _drop_shared_pointer(run_dir)
     ctx, context = _stage_context(run_dir=run_dir, project=project, workdir=workdir,
                                   spec=spec, agent=args.agent)
+    # Save the agent's lessons on EVERY way out (a crash or an interrupt too), not only after
+    # the seal. Idempotent: folding twice adds nothing.
+    import atexit
+
+    atexit.register(_keep_lessons_files, workdir, run_dir)
 
     prompt_dir = run_dir / "host"
     prompt_dir.mkdir(parents=True, exist_ok=True)
@@ -1268,7 +1280,12 @@ def main(argv=None) -> int:
            # was blocked on could be narrowed to "something that hit the Bash ceiling" and no
            # further. This lands beside driver_prompt.md, so the run dir holds both what the
            # host asked for and what the agent actually did.
-           "--transcript", str(prompt_path.parent / "transcript.jsonl")]
+           "--transcript", str(prompt_path.parent / "transcript.jsonl"),
+           # The agent works in <run>/work, but its loop scripts (round.py, commit.py,
+           # measure.py) write <run>/ itself. A CLI whose shell may write only under its cwd
+           # (codex --sandbox workspace-write) needs <run>/ made writable too; run-optimizer
+           # renders this into the row's extra_dir_flag and ignores it for rows without one.
+           "--extra-dir", str(Path(run_dir).resolve())]
     if args.model:
         cmd += ["--model", args.model]
     if args.budget:
@@ -1411,7 +1428,9 @@ def main(argv=None) -> int:
             continue
         break
 
+    _keep_lessons_files(workdir, run_dir)
     seal = _seal(run_dir, project, spec, timeout=args.timeout)
+    _keep_lessons_files(workdir, run_dir)
 
     # AFTER the seal on purpose. The abandoned round's evals were still running when the agent
     # exited — on run 32814848187 its table landed 14 minutes later, during measure.py — so a
@@ -1580,11 +1599,98 @@ def main(argv=None) -> int:
     return 0 if seal["sealed"] else 1
 
 
-def _common_parent(a: Path, b: Path) -> Path:
+def _agent_workdir(run_dir: Path) -> Path:
+    """The agent's working folder: ``<run>/work``, inside its own run.
+
+    It holds every candidate folder (``work/<TAG>``, which the agent edits, and a headless agent
+    may edit freely only under its cwd) next to the files staged for the agent (``CLAUDE.md``,
+    ``INSTRUCTIONS.md``, the memory files, ``guidance/``, the native skills dir, ``trajectories/``).
+    It is NOT the run folder itself, whose top level holds the run's own ``INSIGHTS.md``,
+    ``JOURNAL.md`` etc. that the agent's working copies are folded INTO.
+
+    The run folder itself is ABOVE it, and the loop scripts the agent runs (``round.py``,
+    ``commit.py``, ``measure.py``, ``act.py``) write there: ``state.json``, ``candidates/``,
+    ``rollouts/``, ``history.jsonl``, ``rejected.jsonl``. A host whose shell may write only
+    under its cwd (codex ``--sandbox workspace-write``) therefore needs the run folder made
+    writable too: the host passes it to run-optimizer as ``--extra-dir``, which renders the
+    row's ``extra_dir_flag`` (codex: ``--add-dir <run dir>``). Rows without that flag are
+    unchanged.
+
+    The project is not inside it, and need not be: the agent only reads the project, and every
+    loop script takes it as ``--project``. (The old cwd, the common parent of the run dir and
+    the project, was one folder shared by every run of a project.)"""
+    work = Path(run_dir) / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    return work
+
+
+def _drop_shared_pointer(run_dir: Path) -> None:
+    """Remove the always-on pointer an older version wrote into the folder ABOVE the run.
+
+    Older versions ran the agent in the common parent of the run dir and the project, i.e. the
+    base folder next to ``project/`` and every ``run_*``, and wrote the pointer block into its
+    ``CLAUDE.md``/``AGENTS.md``/``GEMINI.md`` once, naming that first run. Claude Code loads
+    ``CLAUDE.md`` from every ancestor of its cwd, so that stale block would still reach this
+    run's agent, and every hill-climb iteration in the same base. Only cap-evolve's block is
+    removed; any other text in the file is kept. Best-effort, logged, never fatal."""
+    from cap_evolve import RunDir, harness
+
+    base = Path(run_dir).resolve().parent
+    for name in harness._INSTRUCTIONS_FILES:
+        path = base / name
+        try:
+            outcome = harness.remove_instructions_pointer(path)
+        except Exception as exc:  # noqa: BLE001
+            outcome, err = None, str(exc)[:300]
+        else:
+            err = None
+        if not (outcome or err):
+            continue
+        try:
+            rd = RunDir.open(Path(run_dir))
+            if err:
+                rd.log_event("optimizer_context_warning", what=f"shared pointer {path}",
+                             error=err)
+            else:
+                rd.log_event("shared_pointer_removed", path=str(path), outcome=outcome)
+        except Exception:  # noqa: BLE001 — the cleanup is the point, the event a nicety
+            pass
+
+
+def _keep_lessons_files(workdir: Path, run_dir: Path) -> None:
+    """Fold the agent's lessons into the run folder: from the working folder AND every candidate.
+
+    The agent writes ``INSIGHTS.md``/``META_INSIGHTS.md``/``FRAMEWORK_IMPROVEMENTS.md`` below
+    their append marker, in the working folder or in a candidate's ``work/<TAG>/``. A
+    candidate's copy is folded when it is committed, but lessons written after the last commit
+    (an agent that promotes and then writes its end-of-run summary) were never saved. With
+    ``dag_parallel`` several candidates can be in progress at once, so every candidate folder
+    is read, not only the champion's or the last one's. ``_fold_accumulator`` skips what the run
+    copy already has, so this is idempotent and safe to call on every exit path. A failure is
+    logged as an ``optimizer_context_warning`` event, not swallowed."""
+    from cap_evolve import RunDir, harness
+
     try:
-        return Path(os.path.commonpath([str(a), str(b)]))
-    except ValueError:
-        return a.parent
+        rd = RunDir.open(Path(run_dir))
+    except Exception as exc:  # noqa: BLE001
+        print(f"warning: could not save lessons files: {exc}", file=sys.stderr)
+        return
+    work = Path(workdir)
+    names = [name for name, _seed, _mark in harness._ACCUMULATORS]
+    sources = [work] + sorted(
+        (d for d in (work.iterdir() if work.is_dir() else [])
+         if d.is_dir() and any((d / n).is_file() for n in names)),
+        key=lambda d: d.name)
+    for src in sources:
+        for filename, seed, mark in harness._ACCUMULATORS:
+            try:
+                harness._fold_accumulator(src, rd, filename=filename, seed=seed, mark=mark)
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    rd.log_event("optimizer_context_warning", what=f"{src.name}/{filename}",
+                                 error=str(exc)[:300])
+                except Exception:  # noqa: BLE001
+                    print(f"warning: could not save {filename}: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

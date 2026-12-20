@@ -398,6 +398,23 @@ def build_command(template: str, *, workdir: str, prompt: str, prompt_text: str,
     return out
 
 
+def extra_dir_args(row: dict, dirs) -> list[str]:
+    """The row's ``extra_dir_flag`` rendered once per dir in ``dirs`` (``{dir}`` → its absolute
+    path), or ``[]`` when there are no dirs, the row has no such flag, or the row is offline.
+
+    For a CLI whose shell may write only under its cwd (codex ``--sandbox workspace-write``):
+    agent-optimize's agent works in ``<run>/work`` while its loop scripts write ``<run>/``, so
+    the host passes the run dir here. Every other caller passes no dirs, so its command is
+    unchanged."""
+    flag = str(row.get("extra_dir_flag", "")).strip()
+    if not dirs or not flag or str(row.get("offline", "")).lower() == "true":
+        return []
+    out: list[str] = []
+    for d in dirs:
+        out += [t.replace("{dir}", str(Path(d).resolve())) for t in shlex.split(flag)]
+    return out
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="run-optimizer")
     p.add_argument("--name", default=os.environ.get("CAPEVOLVE_OPTIMIZER", "mock"),
@@ -425,6 +442,10 @@ def main(argv=None) -> int:
                         "When the registry row has a transcript_flag it is used instead of "
                         "json_flag, so the record contains every turn and tool call rather "
                         "than only the final result object")
+    p.add_argument("--extra-dir", action="append", default=[],
+                   help="a folder outside --workdir the agent's sandbox must be able to write; "
+                        "rendered into the row's extra_dir_flag (repeatable; ignored for a row "
+                        "without one)")
     p.add_argument("--list", action="store_true", help="list known optimizers and exit")
     args = p.parse_args(argv)
 
@@ -505,6 +526,10 @@ def main(argv=None) -> int:
     usd_budget_flag = str(row.get("usd_budget_flag", "")).strip()
     if args.usd_budget is not None and usd_budget_flag and str(row.get("offline", "")).lower() != "true":
         cmd += shlex.split(usd_budget_flag.replace("{usd}", f"{float(args.usd_budget):g}"))
+
+    # Extra writable folders (row's extra_dir_flag), e.g. codex → "--add-dir <dir>".
+    if cmd:
+        cmd += extra_dir_args(row, args.extra_dir)
 
     if not cmd:
         print(json.dumps({"optimizer": name, "error":

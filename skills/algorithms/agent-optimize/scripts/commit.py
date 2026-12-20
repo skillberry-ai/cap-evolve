@@ -1095,7 +1095,7 @@ def main(argv=None) -> int:
         first_t, last_t = _decision_times(run_dir)
         since = (first_t if optimizer_cost.mode() == "session" else last_t) or first_t or 0.0
         harvested = optimizer_cost.harvest(
-            run_dir, [run_dir.root.parent.parent, Path.cwd()], since)
+            run_dir, [Path(run_dir.root) / "work", run_dir.root.parent.parent, Path.cwd()], since)
         if harvested is None:
             no_transcript_warning = optimizer_cost.NO_TRANSCRIPT_MSG
             print(f"WARNING: {no_transcript_warning}", file=sys.stderr)
