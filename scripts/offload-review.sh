@@ -15,6 +15,9 @@
 # Each reviewer runs experiments of its own (tests, zero-API runs, property-based and formal checks,
 # screenshots) in .review-evidence/ in its worktree. Real-model runs are allowed up to
 # $OFFLOAD_EXPERIMENT_BUDGET_USD per reviewer (default 3); OFFLOAD_REAL_RUNS=0 turns them off.
+# OFFLOAD_FORMAL=required makes the formal tiers a must: F1 on each changed pure function, and a Lean 4
+# proof (F4) of at least one invariant the change touches. The default, auto, leaves the tier choice
+# to the reviewer (formal-verification.md).
 # The reviewers run a PR's code only when the gh user wrote the PR or OFFLOAD_TRUST_PR=1: the
 # reviewer has the user's model key in its environment. Otherwise they read the head and run base.
 #
@@ -424,6 +427,12 @@ $(cat "$rules")"
       echo "  | Reviewer $r ($b, user of @$me) | $label | offload-review skill, @$me's session | $mode | $r of 2 | $round of $max_rounds | \`${sha:0:12}\` | **<verdict>** |"
       echo "- $post"
       echo "- $live"
+      if [ "${OFFLOAD_FORMAL:-auto}" = required ]; then
+        echo "- Formal checks are REQUIRED in this review. Run F1 (Hypothesis) on each changed pure function, and"
+        echo "  prove at least one invariant the change touches in Lean 4 (F4), on an abstract model. Add F3 (Z3)"
+        echo "  or F5 (TLA+) when they fit. Lean: export PATH=\$HOME/.elan/bin:\$PATH; lean --version. If you"
+        echo "  cannot install or run Lean, say why under Formal checks and use Verdict: blocking."
+      fi
     } > .review-prompt.md
 
     # The backend is about to run, so a session it leaves may be the one that failed. Before this

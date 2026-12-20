@@ -43,6 +43,7 @@ What each reviewer does is in `review-prompt.md` (the idea, experiments, format)
 | Pick the reviewer tool | "review PR 1030 with claude" | `scripts/offload-review.sh 1030 --backend claude` |
 | No real-model spend | | `OFFLOAD_REAL_RUNS=0 scripts/offload-review.sh 1030` |
 | Let reviewers run another person's PR code | | `OFFLOAD_TRUST_PR=1 scripts/offload-review.sh 1030` |
+| Require formal checks (Hypothesis + a Lean 4 proof) | "review PR 1030 with formal verification" | `OFFLOAD_FORMAL=required scripts/offload-review.sh 1030` |
 | Bigger experiment budget | | `OFFLOAD_EXPERIMENT_BUDGET_USD=10 scripts/offload-review.sh 1030` |
 | Clean up after merge | "clean up the review of PR 1030" | `scripts/offload-review.sh 1030 --cleanup` |
 

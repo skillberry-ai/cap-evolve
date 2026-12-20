@@ -108,8 +108,8 @@ deterministic partition of a list is disjoint and complete", or "the gate is
 monotone in the delta".
 
 ```bash
+export PATH=$HOME/.elan/bin:$PATH; lean --version   # already installed? then skip the next line
 curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain stable
-source ~/.elan/env
 mkdir -p .review-evidence/lean && cd .review-evidence/lean && lake new proof && cd proof
 # write Proof/Basic.lean, then:
 lake build
@@ -162,6 +162,11 @@ TLC explored, and any trace it found. A trace is a finding: turn it into the ste
 person can follow.
 
 ## Report it
+
+Most readers do not read Lean. For each check, write first **one plain sentence**
+that says what was checked and what the result means for the code, then the
+technical line. For example: "We proved that a bigger improvement can never turn
+an accept into a reject (Lean, on whole numbers)."
 
 In "Formal checks", one line per check:
 
