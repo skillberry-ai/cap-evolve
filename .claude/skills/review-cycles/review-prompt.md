@@ -68,19 +68,23 @@ irrelevant, and say why in "What I ran".
 | **T3 properties and formal** | **required** when a changed function is pure (stats, splits, gate rules, formatting, parsing); also for an invariant, a state machine, or concurrency | Follow `.claude/skills/review-cycles/formal-verification.md`. At least F1 (Hypothesis) on head and base. |
 | **T4 end-to-end, zero-API** | the change can affect a run (loop, CLI, adapter, gate, splits, reports) | `bash benchmarks/toy/examples/calc/run.sh`, `bash ci/e2e_all_algorithms.sh`, or `cap-evolve init -y && cap-evolve check` inside `.review-evidence/`. Compare a number from head with the same number from base. |
 | **T5 real model** | the change alters what a real run scores, costs, or feeds to the optimizer, and "This review" approves real runs | One small real run (smoke tier, 1–3 tasks, fixed seed) on head and on base. Report reward, cost, and the provider that served it. Stay inside the budget "This review" gives. |
-| **T6 UI** | `dashboard/**` changed | Build and screenshot each changed tab, light and dark, head and base: `python3 scripts/tools/shoot_dashboard.py --out .review-evidence/shots-head`. For a change in behavior (a click, a filter, a live update), record a short video with Playwright (`record_video_dir`) and convert it: `ffmpeg -i in.webm -vf "fps=8,scale=960:-1" -loop 0 out.gif`. |
+| **T6 UI** | `dashboard/**` changed, or the change or issue affects what the dashboard shows (a run file it reads, a tab, a chart) | Screenshot each affected tab, head and base (for an issue: the broken state on the default branch). Static export: `python3 scripts/tools/shoot_dashboard.py --out .review-evidence/shots-head`. A real run dir from your T4 run: `cap-evolve dashboard --base <run dir> --port 7878 --no-open &` then `python3 scripts/tools/shoot_dashboard.py --live http://127.0.0.1:7878 --run <run name> --out .review-evidence/shots-head`. For a change in behavior (a click, a filter, a live update), record a short video and a GIF: `python3 scripts/tools/record_dashboard.py --out .review-evidence/rec --tabs Candidates,Gate` (same `--live`/`--run` options). Both tools need `pip install playwright && python -m playwright install chromium`. |
 
 ### Base vs head, the recipe
 
 ```bash
 python -m venv .review-evidence/venv && . .review-evidence/venv/bin/activate
 pip install -q -e "./core[dev]" hypothesis pytest-xdist
-git worktree add --detach .review-evidence/base <base sha>   # never git stash: it is shared
+# Base goes OUTSIDE the repo tree: some tests scan the tree, and a copy inside it fails them.
+base=$(mktemp -d)/base && git worktree add --detach "$base" <base sha>   # never git stash: it is shared
 # The whole suite takes about 6 min per side with -n 8. Run both sides at once, in the background:
 python -m pytest core/tests -q -n 8 -p no:cacheprovider -rf > .review-evidence/head.txt 2>&1 &
-(cd .review-evidence/base && PYTHONPATH=core python -m pytest core/tests -q -n 8 -p no:cacheprovider -rf) > .review-evidence/base.txt 2>&1 &
+(cd "$base" && PYTHONPATH=core python -m pytest core/tests -q -n 8 -p no:cacheprovider -rf) > .review-evidence/base.txt 2>&1 &
 wait; diff <(grep ^FAILED .review-evidence/base.txt | sort) <(grep ^FAILED .review-evidence/head.txt | sort)
+git worktree remove --force "$base"   # before you post
 ```
+
+`PYTHONPATH=core` makes the base side import base code, not the head install.
 
 Some tests fail on base on some machines (macOS has BSD `find`/`sed`, no `zstd`).
 Those are not findings. A test that fails on head and not on base **is** a
@@ -121,7 +125,7 @@ labels for each finding: `issue (blocking)`, `issue (non-blocking)`,
 - **Each finding has proof and a fix:** the exact lines, the experiment that
   shows it, and a concrete change (a ```diff block when it is short; `suggestion` blocks do not work in a review body).
 - **A diff is real code, and you say if you tested it.** Apply it in a scratch
-  copy (`git worktree add --detach .review-evidence/fix HEAD`), run the test that
+  copy outside the tree (`fix=$(mktemp -d)/fix && git worktree add --detach "$fix" HEAD`), run the test that
   shows the finding, and write "tested: the test passes with this diff" or
   "untested sketch". Never write a placeholder diff.
 - **A property you name is a property you ran.** If a finding says "a property
@@ -132,6 +136,18 @@ labels for each finding: `issue (blocking)`, `issue (non-blocking)`,
 - **Images and videos:** publish with the command in "This review" and paste the
   Markdown it prints. Show base and head side by side in a table.
 - Short sentences, simple words, active voice (ASD-STE100 style).
+
+## Before you post
+
+Check each line. Fix the review until every line is true:
+
+- [ ] Every row of "Experiments" has a base value and a head value, or says why one cannot exist.
+- [ ] If a changed function is pure, "Formal checks" shows a Hypothesis run (examples run, holds or the counterexample). "Not run" is allowed only with the reason "no changed function is pure".
+- [ ] Every property a finding names was run, and its output is in the proof.
+- [ ] Every diff says "tested" or "untested sketch". No placeholder code.
+- [ ] Everything above "## Findings" fits in about 45 lines.
+- [ ] No `<...>` placeholder from the template is left.
+- [ ] You removed the scratch worktrees you added (`git worktree list`).
 
 ## Review an issue
 

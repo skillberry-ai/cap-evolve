@@ -239,7 +239,10 @@ ensure_wt() {
     sleep 0.1
   done
   if [ -d "$wt" ]; then
-    git -C "$wt" checkout -q --detach "$sha" && git -C "$wt" clean -qfdx -e .glm-cc/ -e .claude-review-session || rc=1
+    # -ffdx: also drop ignored files and any nested worktree an earlier round's experiments left
+    # (a single -f keeps a nested repo, and a stale base copy then breaks tests that scan the tree).
+    git -C "$wt" checkout -q --detach "$sha" && git -C "$wt" clean -qffdx -e .glm-cc/ -e .claude-review-session \
+      && git -C "$main" worktree prune || rc=1
   else
     git -C "$main" worktree add -q --detach "$wt" "$sha" || rc=1
   fi

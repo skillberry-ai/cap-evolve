@@ -15,6 +15,11 @@ specs come from properties you already test (round trips, no crash, invariants).
 Install every tool into your own venv in `.review-evidence/`, never into `core`
 (zero runtime deps).
 
+**F1 is not optional for a changed pure function.** A hand-picked counterexample is
+good proof for a finding; a property run is what shows how far the problem goes
+(which sizes, which inputs) and that a fix closes all of it. Run F1 even when you
+already found the bug by hand.
+
 ## Pick the tier
 
 | Tier | Tool | Use when | Time box |
