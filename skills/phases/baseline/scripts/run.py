@@ -189,6 +189,23 @@ def main(argv=None) -> int:
         # --reuse-baseline: copy a prior run's frozen split + baseline + seed snapshot +
         # seed val rollouts into this fresh run dir and SKIP the (expensive) baseline eval.
         if args.reuse_baseline:
+            prior = Path(args.reuse_baseline)
+            if not (prior / "baseline.json").is_file() or not (prior / "splits.json").is_file():
+                print(f"error: --reuse-baseline {prior} is not a finished run folder "
+                      "(needs baseline.json and splits.json); check the path or drop --reuse-baseline.",
+                      file=sys.stderr)
+                return 2
+            cap_now = Path(args.capability)
+            if not cap_now.exists() and (Path(args.project) / args.capability).exists():
+                cap_now = Path(args.project) / args.capability
+            changed = harness.reuse_baseline_mismatches(
+                prior, cap_now, n_trials=args.n_trials,
+                split_seed=None if args.split_ids else args.seed)
+            if changed:
+                run_dir.log_event("baseline_reuse_refused", prior=str(prior), changed=changed)
+                print("error: refusing --reuse-baseline: " + "; ".join(changed)
+                      + ". Drop --reuse-baseline to re-score the seed.", file=sys.stderr)
+                return 2
             result = harness.reuse_baseline(Path(args.reuse_baseline), run_dir=run_dir)
             splits = run_dir.read_splits()
             print(json.dumps({
