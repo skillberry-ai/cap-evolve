@@ -128,6 +128,8 @@ The proxy's upstream model comes from the same variables the direct approach use
 | `AW_MODEL_URL` | the endpoint (`{{MODEL_SERVER_URL}}` filled from `MODEL_SERVER_URL` / `RITS_URL`) |
 | `AW_KEY_HEADER` | must be `bearer`: the proxy sends a standard `Authorization: Bearer` key, so RITS's custom `RITS_API_KEY` header cannot be served |
 | `AW_KEY_ENV`, `AW_SECRETS_FILE` | the key's variable name, read from the secrets file (only that line); handed to the proxy, never to the episode worker |
+| `AW_REASONING_EFFORT` | the reasoning effort the proxy sends on every model call, as its `SPA_REASONING_EFFORT`. Default `medium`, the direct approach's (`aw_agent.MODEL_CONFIG`), so both approaches reason alike; empty sends none. Needs a Proxy-Agent with that setting; an older one ignores it. |
+| `AW_RETURN_REASONING_CONTENT` | whether the proxy returns the model's reasoning (`reasoning_content`) in its replies, as its `SPA_RETURN_REASONING_CONTENT`. Default `true`, as the gateway does for the direct approach. |
 
 **The proxy's model is always `AW_MODEL_NAME`'s,** so both approaches run the same model. The client
 (AppWorld's agent) calls the proxy's placeholder model `ibm/skillberry-local`; the proxy calls the
