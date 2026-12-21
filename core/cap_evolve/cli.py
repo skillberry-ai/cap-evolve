@@ -1303,7 +1303,33 @@ def _val_size(spec: dict, project: Path) -> int | None:
         return None
 
 
-def _calibrate(project: Path) -> dict | None:
+def _run_optimizer_name(run: Path) -> str | None:
+    """The optimizer an earlier run used: from its state.json, else its ``run_config`` event.
+
+    Never read from today's spec file (a shared spec may have changed since that run).
+    """
+    try:
+        st = json.loads((run / "state.json").read_text(encoding="utf-8"))
+        if isinstance(st, dict) and st.get("optimizer_skill"):
+            return str(st["optimizer_skill"])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        with (run / "events.jsonl").open(encoding="utf-8") as f:
+            for line in f:
+                try:
+                    ev = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if (isinstance(ev, dict) and ev.get("kind") == "run_config"
+                        and ev.get("optimizer")):
+                    return str(ev["optimizer"])
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _calibrate(project: Path, optimizer: str | None = None) -> dict | None:
     """Observed $/metric-call and $/optimizer-call from prior runs' actual spend.
 
     The most accurate source: the agent CLI's own reported ``total_cost_usd`` summed
@@ -1311,7 +1337,7 @@ def _calibrate(project: Path) -> dict | None:
     """
     base = project.parent  # .capevolve/
     runs = sorted(base.glob("run_*")) if base.is_dir() else []
-    tot_mc = tot_runner = tot_iters = tot_opt = 0.0
+    tot_mc = tot_runner = tot_iters_opt = tot_opt = 0.0
     for r in runs:
         sj = r / "state.json"
         if not sj.exists():
@@ -1322,13 +1348,15 @@ def _calibrate(project: Path) -> dict | None:
             continue
         tot_mc += float(sp.get("metric_calls") or 0)
         tot_runner += float(sp.get("usd") or 0.0)
-        tot_iters += float(sp.get("iterations") or 0)
-        tot_opt += float(sp.get("optimizer_usd") or 0.0)
+        # Optimizer $ per call: only earlier runs that used the same optimizer count.
+        if optimizer and _run_optimizer_name(r) == optimizer:
+            tot_iters_opt += float(sp.get("iterations") or 0)
+            tot_opt += float(sp.get("optimizer_usd") or 0.0)
     out: dict = {}
     if tot_mc > 0 and tot_runner > 0:
         out["usd_per_metric_call"] = tot_runner / tot_mc
-    if tot_iters > 0 and tot_opt > 0:
-        out["usd_per_optimizer_call"] = tot_opt / tot_iters
+    if tot_iters_opt > 0 and tot_opt > 0:
+        out["usd_per_optimizer_call"] = tot_opt / tot_iters_opt
     return out or None
 
 
@@ -1387,7 +1415,15 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
     }
 
     # 1) calibrate from real runs (the agent CLI's own reported cost).
-    cal = _calibrate(project)
+    opt_name = str(spec.get("optimizer_skill") or "")
+    sk = _find_skills_dir()
+    opt_row = _optimizer_row(opt_name, sk)
+    agentic = _pricing.is_agentic_optimizer(opt_name, opt_row)
+    cal = _calibrate(project, opt_name)
+    if agentic and not _pricing.is_metered_optimizer(opt_row) and cal:
+        # Not metered: its recorded $ is always 0, so never show a borrowed per-call figure.
+        cal.pop("usd_per_optimizer_call", None)
+        cal = cal or None
     runner_usd = opt_usd = None
     source = None
     if cal:
@@ -1399,10 +1435,6 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         out["calibration"] = {k: round(v, 6) for k, v in cal.items()}
     # An agentic optimizer (claude-code etc.) is ~1000x a single LLM call (#878): never
     # price it from the one-call assumed tokens. Without calibration it is "unknown".
-    opt_name = str(spec.get("optimizer_skill") or "")
-    sk = _find_skills_dir()
-    opt_row = _optimizer_row(opt_name, sk)
-    agentic = _pricing.is_agentic_optimizer(opt_name, opt_row)
     opt_unknown = agentic and opt_usd is None
     # 2) user-supplied $/MTok (flags), applied via assumed tokens/call.
     if runner_usd is None and price_in is not None and price_out is not None:
@@ -1431,7 +1463,7 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
     # optimizer_usd_per_iter caps ONE optimizer call (rows with a usd_budget_flag only):
     # an iteration can make several (hc2: hc2_k x (1 + hc2_retries), plus feedback
     # summaries), so it is not a ceiling on its own.
-    metered = str(opt_row.get("reports_usd", "")).lower() == "true"
+    metered = _pricing.is_metered_optimizer(opt_row)
     max_usd_cap = float(spec.get("max_usd", 0) or 0)
     has_flag = bool(opt_row.get("usd_budget_flag"))
     per_call = float(spec.get("optimizer_usd_per_iter", 0) or 0) if has_flag else 0.0
@@ -1499,6 +1531,9 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
                 if not spec.get("optimizer_max_turns") else \
                 (f" optimizer_max_turns = {spec['optimizer_max_turns']} limits each iteration's work "
                  "but is not a dollar bound.")
+            if spec.get("optimizer_max_turns") and not _pricing.takes_turn_cap(opt_row):
+                turns = (f" optimizer_max_turns = {spec['optimizer_max_turns']} is ignored too "
+                         "(this optimizer has no budget_flag), so it limits nothing.")
             bound_txt = (f"max_optimizer_usd / max_usd are NOT enforced for {opt_name or 'this optimizer'}: "
                          "this CLI does not report cost in USD, so spend is UNBOUNDED." + turns)
             if per_call <= 0 and spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0"):
@@ -1805,6 +1840,18 @@ def _doctor_checks(project: Path) -> list[dict]:
                 str(row.get("install_url") or f"install {binary}"))
         else:
             add("optimizer", "ok", f"{opt} ({binary or 'in-process'})")
+        from . import pricing as _pr
+        _num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+        _usd_set = any(_num(spec.get(k)) and spec.get(k) > 0 for k in ("max_optimizer_usd", "max_usd"))
+        if not _pr.is_metered_optimizer(row) and _usd_set:
+            add("optimizer-caps", "warn",
+                f"{opt} is not metered (its output has no dollar cost): max_optimizer_usd / "
+                "max_usd cannot stop its spend",
+                "bound the run with max_iterations")
+        if spec.get("optimizer_max_turns") and not _pr.takes_turn_cap(row):
+            add("optimizer-caps", "warn",
+                f"{opt} has no turn cap flag: optimizer_max_turns is ignored",
+                "bound the run with max_iterations")
         keys = [k.strip() for k in str(row.get("env_keys") or "").split(",") if k.strip()]
         # In agent mode the coding agent IS the optimizer and no optimizer process is spawned, so
         # its credentials are irrelevant. Warning about them there sends the user to configure a
