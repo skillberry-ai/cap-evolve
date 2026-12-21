@@ -35,7 +35,7 @@ optimizer:
 ```
 
 What `act.py promote` does when this engine is on: `cost_gating` on judges a candidate with the
-`reward_gated` test (`gate_check --mode reward_gated`; its accept threshold is split for 8 looks, but nothing
+`reward_gated` test (`gate_check --mode reward_gated`; its accept threshold is split for `looks` (default 8), but nothing
 counts re-runs, so the 8-look limit is not enforced). With `cost_gating` off it uses the posterior rule
 (`posterior.py`) instead; the legacy loop's `gate_check` falls back to its legacy mode. The posterior rule's
 low false-accept rate (1.6-3.6% in simulation, see issue #764) holds for ONE fixed candidate/champion pair
