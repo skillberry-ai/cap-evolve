@@ -65,6 +65,21 @@ def test_read_new_events_leaves_partial_line(tmp_path):
     assert off == len('{"kind": "baseline"}\n')
 
 
+def test_read_new_events_skips_non_utf8_and_nul_lines(tmp_path):
+    # json.loads on bytes sniffs the encoding, so these raise UnicodeDecodeError, not
+    # JSONDecodeError; they must be skipped like any other bad line, not crash.
+    p = tmp_path / "events.jsonl"
+    _write(p, {"kind": "baseline"})
+    with p.open("ab") as fh:
+        fh.write(b'caf\xe9 {"t":1}\n')
+        fh.write(b"\x00" * 7 + b"\n")
+    _write(p, {"kind": "finalize"})
+    evs, off = eventstream.read_new_events(p, 0)
+    assert evs == [{"kind": "baseline"}, {"kind": "finalize"},
+                   {"kind": "log_corruption", "dropped": 2}]
+    assert off == p.stat().st_size
+
+
 def test_read_new_events_missing_file(tmp_path):
     assert eventstream.read_new_events(tmp_path / "nope.jsonl", 0) == ([], 0)
 
