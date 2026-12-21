@@ -240,15 +240,16 @@ def _read_text(path: Path, max_chars: int = 5000) -> str:
 
 
 def build_feedback(tr: TrialResult) -> str:
-    """Build gold-safe feedback from a TrialResult."""
+    """Build gold-safe feedback for ONE trial. The text speaks for that trial: core shows it
+    under the task's mean reward, next to the other trials' text."""
     parts: list[str] = []
 
     if tr.reward >= 1.0:
-        parts.append("Task fully solved (reward 1.0).")
+        parts.append("This trial fully solved the task (reward 1.0).")
     elif tr.reward > 0.0:
-        parts.append(f"Partial success (reward {tr.reward:.3f}).")
+        parts.append(f"This trial partly solved the task (reward {tr.reward:.3f}).")
     else:
-        parts.append("Task not solved (reward 0.0).")
+        parts.append("This trial did not solve the task (reward 0.0).")
 
     if tr.reward_json:
         metrics = {k: v for k, v in tr.reward_json.items() if k != "reward"}
