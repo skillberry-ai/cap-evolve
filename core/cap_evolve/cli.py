@@ -1862,9 +1862,14 @@ def _cmd_init(argv) -> int:
     p.add_argument("--no-color", action="store_true")
     args = p.parse_args(argv)
 
+    rel = Path("benchmarks") / "_scaffold" / "project"
     here = Path(__file__).resolve()
-    template = next((q / "benchmarks" / "_scaffold" / "project" for q in here.parents
-                     if (q / "benchmarks" / "_scaffold" / "project").is_dir()), None)
+    cwd = Path.cwd().resolve()
+    # Search above this file (editable install), then the current folder and its
+    # parents (running inside the clone), then the copy shipped in the package.
+    searched = [q / rel for q in (*here.parents, cwd, *cwd.parents)]
+    searched.append(here.parent / "_scaffold" / "project")
+    template = next((q for q in searched if q.is_dir()), None)
     project = Path(args.project)
     spec_path = project / "capevolve.yaml"
     color = _wants_color(argv=argv)
@@ -1877,8 +1882,9 @@ def _cmd_init(argv) -> int:
                  "  → cap-evolve init --force  start from the template again"])
         return 1
     if template is None:
-        _screen(["  could not find benchmarks/_scaffold/project next to this install.",
-                 "  → clone the repo, or copy benchmarks/_scaffold/project/ by hand"])
+        _screen(["  could not find the project template. Looked in:",
+                 *[f"    {q}" for q in dict.fromkeys(searched)][:8],
+                 "  → run init inside the cap-evolve clone, or install with `pip install -e ./core`"])
         return 1
 
     def ask(prompt: str, default: str, choices=()) -> str:

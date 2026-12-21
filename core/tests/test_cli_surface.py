@@ -648,3 +648,31 @@ def test_good_spec_numbers_still_pass(tmp_path):
     assert numeric_spec_errors({"max_iterations": None, "workers": 4}) == []
     assert numeric_spec_errors({"max_iterations": True})[0]["key"] == "max_iterations"
     assert numeric_spec_errors({"max_iterations": 2.5})[0]["key"] == "max_iterations"
+
+
+def test_init_finds_the_packaged_template_without_a_clone(tmp_path, monkeypatch):
+    import shutil
+    from cap_evolve import cli as cli_mod
+    fake = tmp_path / "site" / "cap_evolve"
+    fake.mkdir(parents=True)
+    shutil.copy(cli_mod.__file__, fake / "cli.py")
+    shutil.copytree(Path(cli_mod.__file__).parent / "_scaffold", fake / "_scaffold")
+    monkeypatch.setattr(cli_mod, "__file__", str(fake / "cli.py"))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    rc = cli_mod._cmd_init(["--yes", "--optimizer", "mock"])
+    assert rc == 0
+    proj = work / ".capevolve" / "project"
+    for n in ("capevolve.yaml", "PROJECT.md", "adapters", "optimizer"):
+        assert (proj / n).exists(), n
+
+
+def test_packaged_scaffold_matches_the_repo_scaffold():
+    import filecmp
+    from cap_evolve import cli as cli_mod
+    a = Path(cli_mod.__file__).parent / "_scaffold" / "project"
+    b = Path(cli_mod.__file__).resolve().parents[2] / "benchmarks" / "_scaffold" / "project"
+    def walk(d): return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
+    assert walk(a) == walk(b)
+    assert all(filecmp.cmp(a / r, b / r, shallow=False) for r in walk(a))
