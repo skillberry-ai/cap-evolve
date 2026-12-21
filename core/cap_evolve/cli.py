@@ -1030,7 +1030,8 @@ def _cmd_run(argv):
             # one JSON document), so its output becomes this command's output as-is.
             host_script = skills_dir / "algorithms" / "agent-optimize" / "scripts" / "host.py"
             host_cmd = [py, str(host_script), "--run-dir", str(workdir / run_dir),
-                       "--project", str(proj_abs), "--agent", args.agent_driver]
+                       "--project", str(proj_abs), "--agent", args.agent_driver,
+                       "--spec", str(spec_path)]
             # Same "propose" role resolution as the deterministic opt_cmd above (#665
             # ws5) — resolved once, earlier in this function.
             if propose_model:
