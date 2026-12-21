@@ -1,0 +1,166 @@
+"""An optimizer that cannot run must stop the run early, say so, and leave the test split sealed."""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from cap_evolve import cli, harness
+
+REPO = Path(__file__).resolve().parents[2]
+CORE = REPO / "core"
+
+
+def _toy(tmp_path, optimizer, **extra_env):
+    import shutil
+    example = REPO / "benchmarks" / "toy" / "examples" / "calc"
+    proj = tmp_path / ".capevolve" / "project"
+    (proj / "adapters").mkdir(parents=True)
+    shutil.copy(example / "adapter.py", proj / "adapters" / "adapter.py")
+    shutil.copytree(example / "capability", tmp_path / "seed_capability")
+    spec = (REPO / "benchmarks" / "_scaffold" / "project" / "capevolve.yaml").read_text(encoding="utf-8")
+    spec = re.sub(r"(?m)^(\s*)optimizer_skill:.*$", rf"\1optimizer_skill: {optimizer}", spec)
+    assert re.search(r"(?m)^stall: 2\b", spec)   # keep the scaffold default: stall must not beat OptimizerBroken
+    (proj / "capevolve.yaml").write_text(spec, encoding="utf-8")
+    env = dict(os.environ)
+    env.update(PYTHONPATH=str(CORE), CAPEVOLVE_CORE=str(CORE), CAPEVOLVE_SKILLS_DIR=str(REPO / "skills"),
+               CAPEVOLVE_TOY_DATA=str(example), CAPEVOLVE_MOCK_SCRIPT=str(example / "mock_script.json"),
+               **extra_env)
+    return proj, env
+
+
+def _run(proj, env):
+    return subprocess.run([sys.executable, "-m", "cap_evolve.cli", "run", "--project", str(proj),
+                           "--run-ts", "t", "--dashboard", "off"],
+                          capture_output=True, text=True, env=env, timeout=600)
+
+
+def _events(tmp_path):
+    p = tmp_path / ".capevolve" / "run_t" / "events.jsonl"
+    if not p.exists():
+        return []
+    return [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def test_unknown_optimizer_stops_before_any_run(tmp_path):
+    proj, env = _toy(tmp_path, "claude-cod")
+    proc = _run(proj, env)
+    assert proc.returncode != 0
+    assert "claude-cod" in proc.stderr and "claude-code" in proc.stderr
+    assert not (tmp_path / ".capevolve" / "run_t").exists()   # no baseline, nothing spent
+
+
+def test_optimizer_failing_three_times_stops_before_finalize(tmp_path):
+    proj, env = _toy(tmp_path, "generic",
+                     CAPEVOLVE_OPTIMIZER_CMD=f"{sys.executable} -c 'import sys; sys.exit(3)'")
+    proc = _run(proj, env)
+    assert proc.returncode != 0
+    assert "optimizer failed 3 times in a row" in proc.stderr
+    names = [e.get("kind") for e in _events(tmp_path)]
+    assert "optimizer_broken" in names
+    assert "finalize" not in names
+    assert not (tmp_path / ".capevolve" / "run_t" / "final.json").exists()
+    assert "stall" not in " ".join(str(n) for n in names)
+    evals = [e for e in _events(tmp_path) if e.get("kind") == "evaluate"]
+    assert sorted(e.get("split") for e in evals) == ["train", "val"], evals   # only the seed baseline
+    assert not [e for e in evals if e.get("split") == "test"]
+    assert names.count("step_indecisive") == 2          # failures 1-2 are indecisive, not rejects; the 3rd stops the run
+
+
+class _FakeRun:
+    def __init__(self):
+        self.events = []
+
+    def log_event(self, name, **kw):
+        self.events.append(name)
+
+
+def test_one_failure_then_success_keeps_going():
+    rd = _FakeRun()
+    harness.note_optimizer_outcome(rd, "c1", "boom")
+    harness.note_optimizer_outcome(rd, "c2", "boom")
+    harness.note_optimizer_outcome(rd, "c3", None)            # success resets the count
+    harness.note_optimizer_outcome(rd, "c4", "boom")
+    harness.note_optimizer_outcome(rd, "c5", "boom")
+    with pytest.raises(harness.OptimizerBroken, match="boom"):
+        harness.note_optimizer_outcome(rd, "c6", "boom")
+    assert rd.events == ["optimizer_broken"]
+
+
+def test_doctor_fails_an_unknown_optimizer_and_lists_the_known_ones(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    proj, _ = _toy(tmp_path, "nosuch")
+    row = next(r for r in cli._doctor_checks(proj) if r["name"] == "optimizer")
+    assert row["status"] == "fail"
+    assert "claude-code" in row["fix"]
+
+
+def test_init_refuses_an_unknown_optimizer(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    proj = tmp_path / "proj"
+    rc = cli.main(["init", "--project", str(proj), "--optimizer", "nosuch", "--yes"])
+    assert rc != 0
+    assert not (proj / "capevolve.yaml").exists()
+
+
+def _agent_mode(proj):
+    p = proj / "capevolve.yaml"
+    p.write_text(re.sub(r"(?m)^orchestration_mode:.*$", "orchestration_mode: agent",
+                        p.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+def _empty_path_env(tmp_path, env):
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    return dict(env, PATH=str(empty))
+
+
+def test_agent_mode_without_driver_skips_the_optimizer_check(tmp_path):
+    proj, env = _toy(tmp_path, "claude-code")
+    _agent_mode(proj)
+    proc = _run(proj, _empty_path_env(tmp_path, env))      # no `claude` on PATH
+    assert "optimizer-preflight" not in proc.stdout
+    assert "needs `claude`" not in proc.stderr
+
+
+def test_deterministic_mode_still_refuses_a_missing_optimizer(tmp_path):
+    proj, env = _toy(tmp_path, "claude-code")
+    proc = _run(proj, _empty_path_env(tmp_path, env))
+    assert proc.returncode != 0
+    assert "needs `claude`" in proc.stderr
+
+
+def _preflight_names(tmp_path, monkeypatch, driver, optimizer="claude-code"):
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    proj, _ = _toy(tmp_path, optimizer)
+    _agent_mode(proj)
+    seen = []
+
+    def fake(name, skills_dir):
+        seen.append(name)
+        return f"{name} missing" if name == "no-such-driver" else "stop here"
+    monkeypatch.setattr(cli, "_optimizer_problem", fake)
+    args = ["run", "--project", str(proj), "--run-ts", "t", "--dashboard", "off"]
+    if driver:
+        args += ["--agent-driver", driver]
+    rc = cli.main(args)
+    return rc, seen
+
+
+def test_agent_driver_is_the_program_checked(tmp_path, monkeypatch, capsys):
+    rc, seen = _preflight_names(tmp_path, monkeypatch, "no-such-driver")
+    assert rc == 1 and seen == ["no-such-driver"]
+    assert "no-such-driver missing" in capsys.readouterr().err
+
+
+def test_agent_driver_present_ignores_a_missing_optimizer_skill(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    proj, env = _toy(tmp_path, "claude-code")
+    _agent_mode(proj)
+    # the real check on the driver passes (python is always on PATH), so only claude-code is "missing"
+    assert cli._optimizer_problem("generic", REPO / "skills") is None
+    rc, seen = _preflight_names(tmp_path / "x", monkeypatch, "generic")
+    assert seen == ["generic"]
