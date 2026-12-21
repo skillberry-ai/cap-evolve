@@ -1720,6 +1720,14 @@ def test_run_agent_driver_passes_the_runs_own_spec_to_host(tmp_path, monkeypatch
     monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
     monkeypatch.setenv("CAPEVOLVE_TOY_DATA", str(example))
     monkeypatch.setenv("CAPEVOLVE_MOCK_SCRIPT", str(example / "mock_script.json"))
+    # The optimizer preflight refuses claude-code when `claude` is not on PATH (as on CI);
+    # a do-nothing fake `claude` lets the preflight pass without needing the real CLI.
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_claude = fake_bin / "claude"
+    fake_claude.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_claude.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
 
     seen: list[list[str]] = []
     real_run = subprocess.run
