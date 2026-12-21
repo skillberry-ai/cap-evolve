@@ -3856,12 +3856,35 @@ def _tamper_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path,
 _MAX_CONSECUTIVE_EVAL_ERRORS = 3  # N candidates in a row that gave up -> the environment, not the candidates
 _EVAL_RETRIES_PER_CANDIDATE = 1    # extra attempts on the SAME candidate before giving up on it
 _EVAL_RETRY_BACKOFF_S = 0.5        # short pause before a retry (a transient error); x attempt number
+_MAX_CONSECUTIVE_OPTIMIZER_ERRORS = 3  # optimizer calls in a row that raised -> the optimizer itself is broken
+
+
+class OptimizerBroken(RuntimeError):
+    """The optimizer failed ``_MAX_CONSECUTIVE_OPTIMIZER_ERRORS`` times in a row.
+
+    Raised BEFORE finalize so the sealed test split is never spent on a seed that no
+    optimizer ever changed."""
+
+
+def note_optimizer_outcome(run_dir, cid: str, error) -> None:
+    """Track consecutive optimizer failures; raise ``OptimizerBroken`` on the Nth."""
+    if not error:
+        run_dir._consecutive_optimizer_errors = 0
+        return
+    streak = getattr(run_dir, "_consecutive_optimizer_errors", 0) + 1
+    run_dir._consecutive_optimizer_errors = streak
+    if streak >= _MAX_CONSECUTIVE_OPTIMIZER_ERRORS:
+        msg = (f"the optimizer failed {streak} times in a row, so the run was stopped before "
+               f"finalize (the test split was not scored). Last optimizer error: {error}")
+        run_dir.log_event("optimizer_broken", candidate=cid, consecutive=streak,
+                          error=str(error)[:500], error_full=str(error))
+        raise OptimizerBroken(msg)
 
 
 def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, error: str,
                      current_val: SplitResult, optimizer_seconds: float,
                      opt_cost_usd: float, opt_tokens: int, optimizer_error,
-                     memory_skill: str | None = None) -> dict:
+                     memory_skill: str | None = None, what: str = "candidate evaluation raised") -> dict:
     """An INDECISIVE step for a candidate whose evaluation could not run —
     e.g. an adapter's ``live()``/rollout setup blew up (#286). The run keeps going
     (that is the whole point: one candidate's cost, not the run's) but the candidate
@@ -3886,7 +3909,7 @@ def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, err
     ``run_step`` retries the candidate briefly, returns this step when it keeps failing, and raises
     only when that many DIFFERENT candidates in a row gave up — not by letting the stall counter guess.
     """
-    reason = f"indecisive (evaluation error): candidate evaluation raised: {error}"
+    reason = f"indecisive (evaluation error): {what}: {error}"
     run_dir.snapshot(cid, workdir, ignore=_SNAPSHOT_IGNORE)  # forensics only — never best
     record_iteration(run_dir, workdir, cid, parent_id=parent_id, accepted=False,
                      reason=reason, val=None, parent_val=current_val.reward,
@@ -4055,8 +4078,20 @@ def run_step(
             opt_cost_usd = float(recovered_cost.get("cost_usd") or 0.0)
             opt_tokens = int(recovered_cost.get("tokens") or 0)
     optimizer_seconds = time.time() - _opt_t0
+    note_optimizer_outcome(run_dir, cid, optimizer_error)
     run_dir.update_spent(optimizer_seconds=optimizer_seconds, optimizer_usd=opt_cost_usd,
                          optimizer_tokens=opt_tokens)
+
+    if optimizer_error:
+        # The optimizer call raised, so the candidate is just the parent. That is not a reject (it
+        # must not feed the stall rule: a broken optimizer is stopped by OptimizerBroken, not by
+        # finalizing on the seed) and evaluating it would only spend rollouts on candidate == parent.
+        return _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
+                                error=optimizer_error, current_val=current_val,
+                                optimizer_seconds=optimizer_seconds,
+                                opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
+                                optimizer_error=optimizer_error, memory_skill=ctx.memory_skill,
+                                what="the optimizer call raised")
 
     # Verify BEFORE evaluate_candidate: still before the gate, and it refuses to pay
     # for a rollout batch whose result is already void.
