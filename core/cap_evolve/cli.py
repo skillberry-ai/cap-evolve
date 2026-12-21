@@ -801,6 +801,15 @@ def _cmd_run(argv):
         print(json.dumps({"error": _opt_problem, "step": "optimizer-preflight"}))
         print(f"error: {_opt_problem}", file=sys.stderr)
         return 1
+    # --agent-driver / ao_engine: conductor start agent-optimize's own host/conductor, whatever
+    # algorithm_skill says; refuse a mismatch so the recorded algorithm is the one that ran.
+    if _mode == "agent" and (_agent_driver or str(spec.get("ao_engine") or "") == "conductor") \
+            and _resolve_algorithm(spec["algorithm_skill"])[0] != "agent-optimize":
+        _msg = ("--agent-driver drives agent-optimize only; set algorithm_skill: agent-optimize, "
+                "or drop --agent-driver and drive <algo> from your own agent session")
+        print(json.dumps({"error": _msg, "step": "algorithm-preflight"}))
+        print(f"error: {_msg}", file=sys.stderr)
+        return 2
     # --json switches on run-optimizer's cost capture (parses total_cost_usd from the
     # agent CLI's structured output) so optimizer spend counts against the budget and
     # shows in the dashboard. Rows without a json_flag (mock/offline) ignore it.
@@ -1674,6 +1683,12 @@ def _doctor_checks(project: Path) -> list[dict]:
             f"convergence: true is ignored by {algo} (its own stop condition applies)",
             f"remove the key, or set algorithm_skill to one of "
             f"{', '.join(sorted(CONVERGENCE_ALGORITHMS))}")
+
+    if (mode == "agent" and str(spec.get("ao_engine") or "") == "conductor"
+            and _resolve_algorithm(algo)[0] != "agent-optimize"):
+        add("ao_engine", "warn",
+            f"ao_engine: conductor always runs agent-optimize, but algorithm_skill is {algo}",
+            f"set algorithm_skill: agent-optimize in {spec_path}, or remove ao_engine")
 
     # Reserved metric keys: documented once as working settings, but nothing reads them.
     # "null" / "~" count as blank too: a spec loaded without PyYAML (or hand-quoted)

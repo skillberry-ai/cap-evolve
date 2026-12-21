@@ -164,3 +164,46 @@ def test_agent_driver_present_ignores_a_missing_optimizer_skill(tmp_path, monkey
     assert cli._optimizer_problem("generic", REPO / "skills") is None
     rc, seen = _preflight_names(tmp_path / "x", monkeypatch, "generic")
     assert seen == ["generic"]
+
+
+def _set_algo(proj, algo):
+    p = proj / "capevolve.yaml"
+    p.write_text(re.sub(r"(?m)^algorithm_skill:.*$", f"algorithm_skill: {algo}",
+                        p.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+def _driver_run(tmp_path, monkeypatch, algo, driver):
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    proj, _ = _toy(tmp_path, "claude-code")
+    _agent_mode(proj)
+    _set_algo(proj, algo)
+    monkeypatch.setattr(cli, "_optimizer_problem", lambda name, sd: "stop here")
+    args = ["run", "--project", str(proj), "--run-ts", "t", "--dashboard", "off"]
+    if driver:
+        args += ["--agent-driver", "generic"]
+    return cli.main(args), proj
+
+
+def test_agent_driver_with_another_algorithm_is_refused(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_optimizer_problem", lambda name, sd: None)
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    proj, _ = _toy(tmp_path, "claude-code")
+    _agent_mode(proj)
+    _set_algo(proj, "gepa")
+    rc = cli.main(["run", "--project", str(proj), "--run-ts", "t", "--dashboard", "off",
+                   "--agent-driver", "generic"])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[0])
+    assert rc == 2 and out["step"] == "algorithm-preflight"
+    assert "drives agent-optimize only" in out["error"]
+    assert not (tmp_path / ".capevolve" / "run_t").exists()
+
+
+def test_agent_driver_with_agent_optimize_passes_the_algorithm_check(tmp_path, monkeypatch, capsys):
+    rc, _ = _driver_run(tmp_path, monkeypatch, "agent-optimize", True)
+    assert rc == 1                                   # got past the algorithm check, stopped at the stubbed optimizer
+    assert "algorithm-preflight" not in capsys.readouterr().out
+
+
+def test_agent_mode_without_driver_is_not_refused_for_gepa(tmp_path, monkeypatch, capsys):
+    rc, _ = _driver_run(tmp_path, monkeypatch, "gepa", False)
+    assert "algorithm-preflight" not in capsys.readouterr().out
