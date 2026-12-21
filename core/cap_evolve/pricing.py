@@ -58,6 +58,20 @@ ASSUMED_TOKENS = {
 OFFLINE_OPTIMIZERS = frozenset({"mock"})  # the only optimizer that never calls a model CLI
 
 
+def is_metered_optimizer(row: dict | None) -> bool:
+    """True when the optimizer's output carries a USD cost (registry ``reports_usd: "true"``).
+
+    Rows without it (ibm-bob, codex, gemini-cli, ...) record $0 every iteration, so the
+    cumulative $ caps cannot stop them.
+    """
+    return str((row or {}).get("reports_usd", "")).strip().lower() == "true"
+
+
+def takes_turn_cap(row: dict | None) -> bool:
+    """True when the registry row can render ``optimizer_max_turns`` (a non-empty budget_flag)."""
+    return bool(str((row or {}).get("budget_flag", "")).strip())
+
+
 def is_agentic_optimizer(name: str | None, row: dict | None = None) -> bool:
     """True unless the optimizer is offline (registry ``offline: "true"``, i.e. mock).
 
