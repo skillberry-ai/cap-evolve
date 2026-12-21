@@ -174,6 +174,7 @@ on:
           - "ibm-ete/gpt-5.5"
           - "ibm-ete/gpt-6-astra"
           - "ibm-ete/rits/google/gemma-4-31B"
+          - "ibm-ete/rits/ibm-granite/granite-4.0-8b"
           # ---- RITS (skillberry-1 lite-rits proxy) — see resolve_provider.sh ----
           # Curated from the live rits.json catalog (105 models), granite family excluded on
           # request. Only gemma-4-31B-it is a genuine match to the WikiSkill paper's model
@@ -299,6 +300,7 @@ on:
           - "ibm-ete/gpt-5.5"
           - "ibm-ete/gpt-6-astra"
           - "ibm-ete/rits/google/gemma-4-31B"
+          - "ibm-ete/rits/ibm-granite/granite-4.0-8b"
           # ---- RITS (skillberry-1 lite-rits proxy) — see resolve_provider.sh and the
           # agent_model list above for the same catalog note. ----
           - "ibm-rits/google/gemma-4-31B-it"
