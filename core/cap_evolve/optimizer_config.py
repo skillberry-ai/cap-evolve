@@ -8,7 +8,7 @@ key                 default  off =
 dag_parallel        on       single parent = best_id, serial (no ``--parent`` branching)
 active_eval         OFF      full-val tiers instead of ledger-driven cells / posterior rule
 smart_merge         on       whole-file pairwise merge (merge_search without ``--nway``)
-cost_gating         on       legacy gate mode instead of ``reward_gated``
+cost_gating         on       legacy loop gate_check: legacy mode, not ``reward_gated``; act.py promote: posterior rule
 failure_clustering  on       per-task listing, no multi-task hypothesis rule
 pregate             on       skip the deterministic candidate checks
 context_digest      on       agent gets the raw tables, no digest

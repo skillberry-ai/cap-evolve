@@ -102,6 +102,12 @@ class CapabilityAdapter(ABC):
 
         ``feedback`` is the learning signal (gepa's ASI) — describe WHY it scored
         as it did in general terms; never leak the gold answer into feedback.
+
+        One rollout is ONE trial, so ``feedback`` speaks for that trial ("This trial
+        passed ...", "Trial reward: 0.000 ..."). With ``trials > 1`` core reports the
+        task's mean reward and, when the trials' texts differ, lists each under a
+        ``[trial k reward r]`` label, so a trial's text must not state a result for the
+        whole task.
         """
         raise NotImplementedError(f"{IMPLEMENT_MARKER}: score(task, rollout)")
 

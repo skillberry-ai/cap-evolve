@@ -1056,7 +1056,8 @@ def _cmd_run(argv):
             # one JSON document), so its output becomes this command's output as-is.
             host_script = skills_dir / "algorithms" / "agent-optimize" / "scripts" / "host.py"
             host_cmd = [py, str(host_script), "--run-dir", str(workdir / run_dir),
-                       "--project", str(proj_abs), "--agent", args.agent_driver]
+                       "--project", str(proj_abs), "--agent", args.agent_driver,
+                       "--spec", str(spec_path)]
             # Same "propose" role resolution as the deterministic opt_cmd above (#665
             # ws5) — resolved once, earlier in this function.
             if propose_model:
@@ -1131,6 +1132,7 @@ def _cmd_run(argv):
         # still cwd-dependent, which is the bug (#252). An absolute path is also safer for
         # the subprocess, which runs with cwd=workdir.
         instr_p, instr_exists, instr_warning = resolve_instructions_file(spec, proj_abs)
+        _report_split_counts(spec, proj_abs)
         if instr_exists:
             alg_cmd += ["--instructions-file", str(instr_p)]
         elif instr_warning and _stderr_is_usable():
@@ -1295,6 +1297,40 @@ def _cmd_dashboard(argv):
     if _stderr_is_usable():
         print(dashboard_launch.banner(status), file=sys.stderr, flush=True)
     return 0 if status.get("dashboard") not in (None, "error", "skipped") else 1
+
+
+def _report_split_counts(spec: dict, project: Path) -> None:
+    """Print tasks per split, and warn when the instructions file contradicts them (#868).
+
+    Used by ``run``: reads only the pinned ``split_ids_file``. It never loads the adapter
+    (that can download data or start services, and the run does it again anyway);
+    ``check`` and ``doctor`` give the adapter-based count.
+    """
+    if not _stderr_is_usable():
+        return
+    from .specfile import (format_split_counts, instructions_task_count_warning,
+                           split_counts)
+    counts = split_counts(spec, project, None)
+    if not counts:
+        return
+    print(format_split_counts(counts), file=sys.stderr, flush=True)
+    warn = instructions_task_count_warning(spec, project, counts)
+    if warn:
+        print(f"warning: {warn}", file=sys.stderr, flush=True)
+
+
+def _split_counts_best_effort(spec: dict, project: Path):
+    """Split counts for ``doctor``: the pinned file, else the adapter's tasks. Never raises."""
+    from .specfile import split_counts
+
+    def _all_ids():
+        from .check import load_adapter
+        return [t.id for t in load_adapter(project).tasks("all")]
+
+    try:
+        return split_counts(spec, project, _all_ids)
+    except SystemExit:  # an adapter import that calls sys.exit()
+        return None
 
 
 def _val_size(spec: dict, project: Path) -> int | None:
@@ -1658,6 +1694,14 @@ def _doctor_checks(project: Path) -> list[dict]:
             f"fix the YAML, then: cap-evolve doctor --project {project}")
         return rows
     add("spec", "ok", str(spec_path))
+    _counts = _split_counts_best_effort(spec, project)
+    if _counts:
+        from .specfile import format_split_counts, instructions_task_count_warning
+        add("task-counts", "ok", format_split_counts(_counts))
+        _w = instructions_task_count_warning(spec, project, _counts)
+        if _w:
+            add("instructions-task-count", "warn", _w,
+                "edit optimizer_instructions_file so it matches the splits")
 
     algo = str(spec.get("algorithm_skill") or "")
     mode = str(spec.get("orchestration_mode") or "deterministic")

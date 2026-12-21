@@ -59,6 +59,21 @@ including `?fixture` for the committed sample data.
   non-determinism.
 - Ground claims in cited papers/repos/docs.
 
+## AI review of a PR or issue
+Every PR (and any issue you want triaged) can get two independent AI reviews that
+judge the idea, run their own experiments (tests, zero-API and small real runs,
+property-based and formal checks, screenshots), and post a short visual review.
+From a checkout, with `gh` logged in to github.com:
+
+```bash
+scripts/offload-review.sh <pr-or-issue-number>            # post the reviews
+scripts/offload-review.sh <pr-or-issue-number> --dry-run  # write them locally, post nothing
+```
+
+Or ask Claude Code in this repo to "review PR <N>" — the
+[`review-cycles`](.claude/skills/review-cycles/SKILL.md) skill runs the rounds,
+verifies both reviews, and posts one synthesis. Options and costs are in that skill.
+
 ## Reporting bugs / ideas
 Open an issue with a minimal repro (a tiny adapter + `cap-evolve check` output is ideal).
 The roadmap in [docs/ROADMAP.md](docs/ROADMAP.md) lists prioritized work.

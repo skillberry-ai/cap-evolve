@@ -3,10 +3,26 @@
 # adapted for cap-evolve: default OFFLOAD_MAX_ROUNDS raised from 2 to 3, and the
 # prompt files moved under .claude/skills/review-cycles/.
 #
-# Offload two independent reviews of one PR to an agent tool, in parallel, on this machine.
+# Offload two independent reviews of one PR or issue to an agent tool, in parallel, on this machine.
 #
-#   scripts/offload-review.sh <pr> [--backend <name>] [--no-fallback] [--live-tests <rules-file>] [--same-head]
-#   scripts/offload-review.sh <pr> --cleanup
+#   scripts/offload-review.sh <pr|issue> [--backend <name>] [--no-fallback] [--live-tests <rules-file>] [--same-head] [--dry-run]
+#   scripts/offload-review.sh <pr|issue> --cleanup
+#
+# The number may name a PR or an issue; the script asks GitHub which. A PR review is posted as a
+# PR comment review on its head. An issue review is posted as an issue comment, on the head of the
+# default branch (the code the issue is about).
+#
+# Each reviewer runs experiments of its own (tests, zero-API runs, property-based and formal checks,
+# screenshots) in .review-evidence/ in its worktree. Real-model runs are allowed up to
+# $OFFLOAD_EXPERIMENT_BUDGET_USD per reviewer (default 3); OFFLOAD_REAL_RUNS=0 turns them off.
+# OFFLOAD_FORMAL=required makes the formal tiers a must: F1 on each changed pure function, and a Lean 4
+# proof (F4) of at least one invariant the change touches. The default, auto, leaves the tier choice
+# to the reviewer (formal-verification.md).
+# The reviewers run a PR's code only when the gh user wrote the PR or OFFLOAD_TRUST_PR=1: the
+# reviewer has the user's model key in its environment. Otherwise they read the head and run base.
+#
+# --dry-run writes each review to .review.md and posts nothing. It always runs round 1 on the
+# current head, so you can iterate on the prompts without noise on the PR or issue.
 #
 # --backend picks the reviewer tool from scripts/offload-review/backends/<name>.sh.
 # The default is $OFFLOAD_BACKEND, else glm (backends/glm.sh lists the environment it needs).
@@ -31,7 +47,7 @@
 # only when the user asked for it: for example, the reviewers could not run their tests, or the
 # author replied to a finding without a code change. The round still counts toward the budget.
 #
-# Each reviewer has a wall-clock limit, $OFFLOAD_REVIEW_TIMEOUT seconds (default 1800; 0 turns it
+# Each reviewer has a wall-clock limit, $OFFLOAD_REVIEW_TIMEOUT seconds (default 3600; 0 turns it
 # off). A run past it is stopped with its whole process group, and the reviewer then goes to the
 # next backend, unless its review is already on the PR. The limit is for a run that never ends: on
 # #507 a GLM reviewer repeated one word up to the output limit 4 turns in a row, about 21 minutes
@@ -57,13 +73,14 @@ set -euo pipefail
 # A step that fails under `set -e` would otherwise end the script with no message.
 trap 'echo "offload-review: line $LINENO failed (exit $?)" >&2' ERR
 
-usage="usage: offload-review.sh <pr> [--backend <name>] [--no-fallback] [--live-tests <rules-file>] [--same-head] | <pr> --cleanup"
+usage="usage: offload-review.sh <pr|issue> [--backend <name>] [--no-fallback] [--live-tests <rules-file>] [--same-head] [--dry-run] | <pr|issue> --cleanup"
 pr=${1:?$usage}
 shift
 backend=${OFFLOAD_BACKEND:-glm}
 rules=
 cleanup=0
 same_head=0
+dry_run=0
 fallback=${OFFLOAD_FALLBACK-bob claude}
 while [ $# -gt 0 ]; do
   case $1 in
@@ -74,6 +91,7 @@ while [ $# -gt 0 ]; do
     --cleanup) cleanup=1; shift ;;
     --same-head) same_head=1; shift ;;
     --no-fallback) fallback=; shift ;;
+    --dry-run) dry_run=1; shift ;;
     *) echo "$usage" >&2; exit 1 ;;
   esac
 done
@@ -100,17 +118,20 @@ max_rounds=${OFFLOAD_MAX_ROUNDS:-3}
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 me=$(gh api user --jq .login)
-[[ $pr =~ ^[0-9]+$ ]] || { echo "bad PR number: $pr" >&2; exit 1; }
+[[ $pr =~ ^[0-9]+$ ]] || { echo "bad PR or issue number: $pr" >&2; exit 1; }
+# PRs and issues share one number space; the issues API answers for both.
+issue_json=$(gh api "repos/$repo/issues/$pr")
+if [ "$(jq -r '.pull_request != null' <<<"$issue_json")" = true ]; then kind="pr"; else kind="issue"; fi
 
 if [ "$cleanup" = 1 ]; then
-  state=$(gh pr view "$pr" --repo "$repo" --json state --jq .state)
-  if [ "$state" = OPEN ] && [ "${OFFLOAD_FORCE:-0}" != 1 ]; then
-    echo "PR #$pr is still open. Clean up after it merges or closes (or set OFFLOAD_FORCE=1)." >&2
+  state=$(jq -r .state <<<"$issue_json")
+  if [ "$state" = open ] && [ "${OFFLOAD_FORCE:-0}" != 1 ]; then
+    echo "#$pr is still open. Clean up after it merges or closes (or set OFFLOAD_FORCE=1)." >&2
     exit 1
   fi
-  for wt in "$main"/.claude/worktrees/review-pr"$pr"-*-r[12]; do
+  for wt in "$main/.claude/worktrees/review-$kind$pr"-*-r[12]; do
     [ -d "$wt" ] || continue
-    name=${wt##*/}; b=${name#review-pr"$pr"-}; b=${b%-r[12]}
+    name=${wt##*/}; b=${name#review-"$kind$pr"-}; b=${b%-r[12]}
     if [[ $b =~ ^[a-z0-9_-]+$ ]] && [ -f "$root/scripts/offload-review/backends/$b.sh" ]; then
       # A subshell, so one backend's functions do not leak into the next worktree's cleanup.
       # shellcheck source=/dev/null
@@ -123,20 +144,46 @@ if [ "$cleanup" = 1 ]; then
     echo "Removed $wt"
   done
   rm -f "/tmp/offload-review-pr$pr-rules.md"
+  # The review-assets/ branches stay: the posted reviews link to their images.
   exit 0
 fi
 
 # Checked once here: a bad value inside a run would fail every backend in turn. It sits after
 # --cleanup, which runs no reviewer, and before any reviewer worktree or session is touched.
-review_timeout=${OFFLOAD_REVIEW_TIMEOUT:-1800}
+review_timeout=${OFFLOAD_REVIEW_TIMEOUT:-3600}
 [[ $review_timeout =~ ^[0-9]+$ ]] || { echo "OFFLOAD_REVIEW_TIMEOUT must be whole seconds, not '$review_timeout'" >&2; exit 1; }
 
-pr_json=$(gh pr view "$pr" --repo "$repo" --json headRefName,headRefOid,baseRefName)
-head_ref=$(jq -r .headRefName <<<"$pr_json")
-sha=$(jq -r .headRefOid <<<"$pr_json")
-base_ref=$(jq -r .baseRefName <<<"$pr_json")
+if [ "$kind" = pr ]; then
+  pr_json=$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName,author)
+  sha=$(jq -r .headRefOid <<<"$pr_json")
+  base_ref=$(jq -r .baseRefName <<<"$pr_json")
+  # Reviewers run code with the user's model key in their environment, so they run a PR's code
+  # only when the user wrote it, or said to (OFFLOAD_TRUST_PR=1). An issue runs the default branch.
+  trusted=0
+  [ "$(jq -r .author.login <<<"$pr_json")" = "$me" ] && trusted=1
+  [ "${OFFLOAD_TRUST_PR:-0}" = 1 ] && trusted=1
+else
+  trusted=1
+  # An issue has no head: review the default branch as it is now.
+  base_ref=$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)
+  sha=$(gh api "repos/$repo/commits/$base_ref" --jq .sha)
+fi
 
-reviews=$(gh api --paginate "repos/$repo/pulls/$pr/reviews" --jq '.[].body')
+# fetch_reviews: the bodies of every review on the target. A PR's reviews, an issue's comments, or
+# in a dry run the .review.md files this run wrote: only those newer than $started, so a review
+# an earlier dry run left in another backend's worktree does not count as written now.
+started=$(mktemp)
+fetch_reviews() {
+  if [ "$dry_run" = 1 ]; then
+    find "$main/.claude/worktrees" -maxdepth 2 -path "$main/.claude/worktrees/review-$kind$pr-*-r[12]/.review.md" \
+      -newer "$started" -exec cat {} + 2>/dev/null || true
+  elif [ "$kind" = pr ]; then
+    gh api --paginate "repos/$repo/pulls/$pr/reviews" --jq '.[].body'
+  else
+    gh api --paginate "repos/$repo/issues/$pr/comments" --jq '.[].body'
+  fi
+}
+reviews=$(fetch_reviews)
 # posted <reviewer> <round>: exit 0 when that reviewer posted that round on this head.
 posted() { grep -qE "<!-- offload-review reviewer=$1 round=$2 sha=$sha backend=[a-z0-9_-]+ verdict=(approve|blocking)" <<<"$reviews"; }
 
@@ -147,7 +194,11 @@ last=$({ grep -oE '<!-- offload-review reviewer=[12] round=[0-9]+' <<<"$reviews"
 last=${last:-0}
 todo=()
 rehead=0 # 1: this round reviews the same head as the round before it
-if [ "$last" -gt 0 ] && { posted 1 "$last" || posted 2 "$last"; }; then
+if [ "$dry_run" = 1 ]; then
+  # A dry run is for the prompts: always a fresh round 1, and nothing counts toward the budget.
+  round=1
+  todo=(1 2)
+elif [ "$last" -gt 0 ] && { posted 1 "$last" || posted 2 "$last"; }; then
   # The last round is on this head. Finish it: run only the reviewer that has not posted.
   round=$last
   for r in 1 2; do posted "$r" "$round" || todo+=("$r"); done
@@ -171,9 +222,13 @@ if [ "$round" -gt "$max_rounds" ]; then
   exit 2
 fi
 
-git -C "$main" fetch -q origin "$head_ref" "$base_ref"
+if [ "$kind" = pr ]; then
+  git -C "$main" fetch -q origin "pull/$pr/head" "$base_ref"
+else
+  git -C "$main" fetch -q origin "$base_ref"
+fi
 
-wt_of() { echo "$main/.claude/worktrees/review-pr$pr-$1-r$2"; } # <backend> <reviewer>
+wt_of() { echo "$main/.claude/worktrees/review-$kind$pr-$1-r$2"; } # <backend> <reviewer>
 
 # ensure_wt <backend> <reviewer>: create that worktree, or reset it to the head. One at a time:
 # two `git worktree add` calls at the same time can fail on a git lock file, and with fallback the
@@ -189,7 +244,11 @@ ensure_wt() {
     sleep 0.1
   done
   if [ -d "$wt" ]; then
-    git -C "$wt" checkout -q --detach "$sha" && git -C "$wt" clean -qfd -e .glm-cc/ -e .claude-review-session || rc=1
+    # -ffdx: also drop ignored files and any nested worktree (a single -f keeps a nested repo, and a
+    # stale base copy then breaks tests that scan the tree). .review-evidence/ stays: a later round
+    # re-runs its experiments and compares the numbers.
+    git -C "$wt" checkout -q --detach "$sha" && git -C "$wt" clean -qffdx -e .glm-cc/ -e .claude-review-session -e .review-evidence/ \
+      && git -C "$main" worktree prune || rc=1
   else
     git -C "$main" worktree add -q --detach "$wt" "$sha" || rc=1
   fi
@@ -205,8 +264,8 @@ ensure_wt() {
 # uncertain answer stops the chain. The final check below still reports a review that is missing.
 posted_now() {
   local now
-  now=$(gh api --paginate "repos/$repo/pulls/$pr/reviews" --jq '.[].body') \
-    || { echo "Reviewer $1: could not read the PR's reviews; not trying another backend." >&2; return 0; }
+  now=$(fetch_reviews) \
+    || { echo "Reviewer $1: could not read the reviews; not trying another backend." >&2; return 0; }
   grep -qE "<!-- offload-review reviewer=$1 round=$round sha=$sha backend=[a-z0-9_-]+ verdict=(approve|blocking)" <<<"$now"
 }
 
@@ -272,7 +331,7 @@ forget_session() {
 # backend is not set up on this machine, so it was not run; its reason is in $skipdir/<backend>.
 # Otherwise the backend's own exit code. The subshell keeps this backend's functions to this attempt.
 skipdir=$(mktemp -d)
-trap 'rm -rf -- "$skipdir"' EXIT
+trap 'rm -rf -- "$skipdir" "$started"' EXIT
 attempt() {
   local r=$1 b=$2
   (
@@ -285,7 +344,14 @@ attempt() {
     wt=$(wt_of "$b" "$r")
     cd "$wt" || exit 1
     mode=fresh resume=0
-    live="Live tests are NOT approved. Read the code only."
+    budget=${OFFLOAD_EXPERIMENT_BUDGET_USD:-3}
+    if [ "$trusted" = 0 ]; then
+      live="Experiments: this PR is by another person and the user did not trust it. Do NOT run any code from the PR head: no pip install, pytest, script, or build from this worktree. You MAY run code from the base commit (a base worktree outside the tree), and property checks on functions you copy out by hand after reading them. Real-model runs are NOT approved. Say in \"What I ran\" that the head was read, not run. Not running the head is expected here: it is not a reason for Verdict: blocking."
+    elif [ "${OFFLOAD_REAL_RUNS:-1}" = 0 ]; then
+      live="Experiments: run the local zero-API ones (tests, toy runs, property and formal checks, screenshots). Real-model runs are NOT approved."
+    else
+      live="Experiments: run the local zero-API ones first. Real-model runs ARE approved, up to \$$budget of model spend for this reviewer, through the gateway your own environment already has. After each real run, append one line '<usd> <what>' to .review-evidence/spend.txt, and start no new real run once the sum reaches \$$budget. Never print a key."
+    fi
     if [ "$round" -gt 1 ]; then
       if backend_has_session 2>>review.log; then
         mode=resumed; resume=1
@@ -304,6 +370,13 @@ $(cat "$rules")"
     label=$(backend_label)
     base=$(git merge-base "origin/$base_ref" HEAD)
     marker="<!-- offload-review reviewer=$r round=$round sha=$sha backend=$b verdict=<approve|blocking> -->"
+    if [ "$dry_run" = 1 ]; then
+      post="This is a dry run. Do NOT post anything to GitHub, and do NOT run publish-evidence.sh. Link evidence by its path in your folder."
+    elif [ "$kind" = pr ]; then
+      post="Post with: gh pr review $pr --repo $repo --comment --body-file $wt/.review.md"
+    else
+      post="Post with: gh issue comment $pr --repo $repo --body-file $wt/.review.md"
+    fi
     {
       if [ "$mode" = resumed ] && [ "$rehead" = 1 ]; then
         echo "# Re-check, round $round, on the same head"
@@ -327,20 +400,39 @@ $(cat "$rules")"
       cat "$skill/review-prompt.md"
       echo
       echo "## This review"
-      echo "- PR: #$pr in $repo, head $sha, base $base."
-      echo "- Read the diff with: git diff $base..HEAD"
+      if [ "$kind" = pr ]; then
+        echo "- PR: #$pr in $repo, head $sha, base $base."
+        echo "- Read the PR title and body with: gh api repos/$repo/pulls/$pr --jq '.title, .body'"
+        echo "- Read the diff with: git diff $base..HEAD"
+      else
+        echo "- Issue: #$pr in $repo. Your worktree is $base_ref at $sha. There is no diff: review the issue."
+        echo "- Read the issue with: gh api repos/$repo/issues/$pr --jq '.title, .body'"
+        echo "  and its comments with: gh api --paginate repos/$repo/issues/$pr/comments --jq '.[].body'"
+        echo "- Follow \"Review an issue\" in the prompt above."
+      fi
+      echo "- Evidence: put every file you make in $wt/.review-evidence/."
+      [ "$dry_run" = 1 ] || echo "  Publish images and videos with: $root/scripts/offload-review/publish-evidence.sh $kind$pr $r <files...>"
       echo "- You are reviewer $r of 2, round $round of $max_rounds, context: $mode."
+      if [ "$review_timeout" -gt 0 ]; then
+        echo "- Time: you have $((review_timeout / 60)) minutes of wall-clock time from now. Post before $((review_timeout * 85 / 100 / 60)) minutes."
+      fi
       [ "$rehead" = 0 ] || echo "- The head is the same as in round $((round - 1)). Expect no new commits. That is not a skip."
-      echo "- Your folder is $wt. It is a git worktree of the PR head, only for you."
+      echo "- Your folder is $wt. It is a git worktree of the head under review, only for you."
       echo "  Write your review to $wt/.review.md. Do not change any file outside this folder."
-      [ "$round" -gt 1 ] || echo "  Do not read the other review-pr* folders in $main/.claude/worktrees."
+      [ "$round" -gt 1 ] || echo "  Do not read the other review-* folders in $main/.claude/worktrees."
       echo "- Marker line (line 1 of .review.md): $marker"
       echo "- Identity table (lines 2-4):"
       echo "  | Reviewer | Kind | Started by | Context | Review | Round | Head | Verdict |"
       echo "  |---|---|---|---|---|---|---|---|"
       echo "  | Reviewer $r ($b, user of @$me) | $label | offload-review skill, @$me's session | $mode | $r of 2 | $round of $max_rounds | \`${sha:0:12}\` | **<verdict>** |"
-      echo "- Post with: gh pr review $pr --repo $repo --comment --body-file $wt/.review.md"
+      echo "- $post"
       echo "- $live"
+      if [ "${OFFLOAD_FORMAL:-auto}" = required ]; then
+        echo "- Formal checks are REQUIRED in this review. Run F1 (Hypothesis) on each changed pure function, and"
+        echo "  prove at least one invariant the change touches in Lean 4 (F4), on an abstract model. Add F3 (Z3)"
+        echo "  or F5 (TLA+) when they fit. Lean: export PATH=\$HOME/.elan/bin:\$PATH; lean --version. If you"
+        echo "  cannot install or run Lean, say why under Formal checks and use Verdict: blocking."
+      fi
     } > .review-prompt.md
 
     # The backend is about to run, so a session it leaves may be the one that failed. Before this
@@ -410,7 +502,7 @@ for i in "${!watched[@]}"; do
     || echo "Warning: files changed in ${watched[$i]} during the review. Check that a reviewer did not write there." >&2
 done
 
-reviews=$(gh api --paginate "repos/$repo/pulls/$pr/reviews" --jq '.[].body')
+reviews=$(fetch_reviews)
 used=()
 for r in "${todo[@]}"; do
   for b in "${chain[@]}"; do
@@ -421,7 +513,7 @@ for r in "${todo[@]}"; do
     # is its own: the later-rounds prompt saves the conversation there, and a reviewer that also
     # saves the PR body (.review-in-prbody.txt, #508) breaks no rule. .glm-cc/ and
     # .claude-review-session are the glm and claude backends' own session files.
-    extra=$(git -C "$wt" status --porcelain | grep -vE ' (\.review(-prompt)?\.md|\.review-in-[a-z0-9-]+\.txt|review\.log|\.glm-cc/|\.claude-review-session)$' || true)
+    extra=$(git -C "$wt" status --porcelain | grep -vE ' (\.review(-prompt)?\.md|\.review-in-[a-z0-9-]+\.txt|review\.log|\.glm-cc/|\.claude-review-session|\.review-evidence/)$' || true)
     [ -z "$extra" ] || { echo "Reviewer $r ($b) changed files:"$'\n'"$extra" >&2; rc=1; }
     [ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ] || { echo "Reviewer $r ($b) moved HEAD" >&2; rc=1; }
   done
@@ -430,7 +522,19 @@ for r in "${todo[@]}"; do
   if [ -n "$b" ]; then used+=("reviewer $r: $b"); else echo "Reviewer $r did not post its review" >&2; rc=1; fi
 done
 
-[ "$rc" -eq 0 ] && echo "Round $round: both reviews are on PR #$pr for ${sha:0:12} (${used[*]})."
+# Model spend the reviewers logged for their real runs (the budget is in the prompt, not enforced).
+for r in "${todo[@]}"; do
+  for b in "${chain[@]}"; do
+    f=$(wt_of "$b" "$r")/.review-evidence/spend.txt
+    # gsub: a reviewer may write "$0.50". The file keeps every round's lines, so this is the total.
+    [ -s "$f" ] && awk -v r="$r" '{gsub(/\$/, "", $1); s += $1} END {printf "Reviewer %s logged $%.2f of real-model spend (all rounds).\n", r, s}' "$f"
+  done
+done
+if [ "$rc" -eq 0 ] && [ "$dry_run" = 1 ]; then
+  echo "Dry run: both reviews are written, not posted (${used[*]}). Read them in $main/.claude/worktrees/review-$kind$pr-*/.review.md"
+elif [ "$rc" -eq 0 ]; then
+  echo "Round $round: both reviews are on $kind #$pr for ${sha:0:12} (${used[*]})."
+fi
 # A fallback is quiet by design, so say it last and plainly: a round that went to another backend
 # must be a decision the user sees, not a note they miss.
 for r in "${todo[@]}"; do

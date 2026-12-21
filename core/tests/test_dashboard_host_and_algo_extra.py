@@ -195,3 +195,56 @@ if __name__ == "__main__":  # self-check without pytest
         if name.startswith("test_") and callable(fn):
             fn()
             print("ok", name)
+
+
+def test_algorithm_comes_from_the_spec_resolved_event_not_capevolve_yaml():
+    """#1044: while the baseline runs only ``spec_resolved`` is logged; the dashboard
+    must read the algorithm from that spec, not the sibling hill-climb capevolve.yaml."""
+    base = Path(tempfile.mkdtemp())
+    (base / "project").mkdir()
+    (base / "project" / "capevolve.yaml").write_text("algorithm_skill: hill-climb\n", encoding="utf-8")
+    spec = base / "project" / "capevolve.agentopt.yaml"
+    spec.write_text("algorithm_skill: agent-optimize\n", encoding="utf-8")
+    rd, dashboard = _make_run([{"t": 1.0, "kind": "spec_resolved", "spec": str(spec)}])
+    # place the run dir under base so the sibling project/ spec is the decoy
+    import shutil
+    from cap_evolve import RunDir
+    run = base / "run"
+    shutil.copytree(rd.root, run)
+    assert dashboard._algorithm_from_spec(run) == "agent-optimize"
+    assert dashboard.reduce_run(RunDir(run))["summary"]["algorithm"] == "agent-optimize"
+
+
+def _variant_run(spec_text, events_spec=True):
+    """A run under ``base/run`` whose project/capevolve.yaml is a decoy (agent mode)."""
+    import shutil
+    from cap_evolve import RunDir
+    base = Path(tempfile.mkdtemp())
+    (base / "project").mkdir()
+    (base / "project" / "capevolve.yaml").write_text(
+        "algorithm_skill: agent-optimize\norchestration_mode: agent\n", encoding="utf-8")
+    spec = base / "project" / "capevolve.hc.yaml"
+    spec.write_text(spec_text, encoding="utf-8")
+    events = [{"t": 1.0, "kind": "spec_resolved", "spec": str(spec)}] if events_spec else None
+    rd, dashboard = _make_run(events)
+    run = base / "run"
+    shutil.copytree(rd.root, run)
+    return RunDir(run), run, dashboard
+
+
+def test_resolved_spec_without_orchestration_mode_does_not_fall_to_project_spec():
+    """eranra's review of #1054: the run's own spec lacks ``orchestration_mode`` (default
+    deterministic) -- the project's agent-mode spec must not leak in."""
+    rd, run, dashboard = _variant_run("algorithm_skill: hill-climb\n")
+    assert dashboard._algorithm_from_spec(run) == "hill-climb"
+    assert dashboard._orchestration_mode(run) is None
+    reduced = dashboard.reduce_run(rd)["summary"]
+    assert reduced["algorithm"] == "hill-climb"
+    assert reduced["status"] != "awaiting_agent"
+
+
+def test_run_with_no_resolved_spec_still_reads_project_capevolve_yaml():
+    rd, run, dashboard = _variant_run("algorithm_skill: hill-climb\n", events_spec=False)
+    assert dashboard._algorithm_from_spec(run) == "agent-optimize"
+    assert dashboard._orchestration_mode(run) == "agent"
+
