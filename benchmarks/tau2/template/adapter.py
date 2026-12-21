@@ -976,24 +976,26 @@ class Adapter(CapabilityAdapter):
         — for communicate misses — the un-stated computed value when derivable from
         the agent's own state. A tool-name-only signal is too coarse for the optimizer
         to localize a fix. Falls back to the tool-name message when a piece cannot be
-        safely derived. Deterministic on a fixed rollout.
+        safely derived. Deterministic on a fixed rollout. The text speaks for this ONE
+        trial ("Trial reward: ..."): core shows it under the task's mean reward, next to the
+        other trials' text.
         """
         basis = [str(b).upper() for b in (reward_info.get("reward_basis") or [])]
         if not basis:
             basis = [k.upper() for k in (reward_info.get("reward_breakdown") or {})]
         if not reward_info:
             if reward >= 1.0:
-                return "Task fully solved (reward 1.0)."
+                return "This trial fully solved the task (reward 1.0)."
             return (
-                f"Task scored {reward:.3f}. No detailed check breakdown is available "
+                f"Trial scored {reward:.3f}. No detailed check breakdown is available "
                 "for this rollout."
             )
 
         facts = cls._user_profile_facts(meta)
-        lines: list[str] = [f"Task reward: {reward:.3f}."]
+        lines: list[str] = [f"Trial reward: {reward:.3f}."]
 
         # A premature termination leaves EVERY check null, so without this the feedback is the
-        # bare "Task reward: 0.000." and nothing else - a zero with no stated cause, which is the
+        # bare "Trial reward: 0.000." and nothing else - a zero with no stated cause, which is the
         # least actionable signal this adapter can emit. tau2 records the reason in
         # reward_info["info"]["note"]; surface it and say plainly that the rollout is not evidence
         # about the policy or the tools. Measured: 1 of 170 failures, cause "max_steps".
