@@ -81,3 +81,18 @@ describe('RunHeader', () => {
     expect(screen.queryByText(/re-scored/)).toBeNull()
   })
 })
+
+describe('RunHeader test-split reuse', () => {
+  it('warns when the test split was already scored by other runs', () => {
+    render(<RunHeader runId="run_suite" summary={summary({ test_sealed: true, test_reuse_count: 2, splits: { train: 1, val: 1, test: 1, seed: null, no_holdout: false, warning: "" } })} />)
+    expect(screen.getByText('test already scored by 2 other run(s)')).toBeInTheDocument()
+    expect(screen.getByText(/already scored by 2 other run\(s\), so it is not a first/)).toBeInTheDocument()
+    expect(screen.queryByText(/scored exactly once/)).toBeNull()
+  })
+
+  it('keeps the old text for a clean run', () => {
+    render(<RunHeader runId="run_suite" summary={summary({ test_sealed: true, splits: { train: 1, val: 1, test: 1, seed: null, no_holdout: false, warning: "" } })} />)
+    expect(screen.getByText('test sealed')).toBeInTheDocument()
+    expect(screen.getByText(/test is scored exactly once/)).toBeInTheDocument()
+  })
+})
