@@ -788,6 +788,139 @@ def resolve_instructions_file(spec: dict, project) -> tuple[Path, bool, str]:
     return path, False, warning
 
 
+def split_counts(spec: dict, project, all_ids=None) -> dict | None:
+    """Task count per split: ``{"train": n, "val": n, "test": n}``, or ``None`` if unknown.
+
+    Reads the pinned ``split_ids_file`` when there is one; otherwise applies the spec's
+    seed/ratios to ``all_ids()`` (a callable returning every task id) with the same
+    ``make_splits`` the run uses. Best-effort: never raises.
+    """
+    import json as _json
+    try:
+        ids_file = spec.get("split_ids_file")
+        if ids_file:
+            p = Path(str(ids_file))
+            if not p.exists():
+                p = resolve_project_path(project, str(ids_file))
+            if not p.exists():
+                # The run fails on a missing ids file; counts from the ratio split
+                # would describe a run that never happens.
+                return None
+            d = _json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(d, dict):
+                return None
+            # A pooled file names feedback/confirm instead of train/val; they play
+            # the train/val roles (same mapping as harness._explicit_pool_splits).
+            if "feedback" in d or "confirm" in d:
+                names = ("feedback", "confirm", "test")
+            elif "train" in d or "val" in d or "test" in d:
+                names = ("train", "val", "test")
+            else:
+                return None
+            lists = [list(d.get(n) or []) for n in names]
+            out = SplitCounts(zip(("train", "val", "test"), (len(x) for x in lists)))
+            out.distinct = len({str(i) for x in lists for i in x})
+            return out
+        if all_ids is None:
+            return None
+        if str(spec.get("split_mode") or "legacy") == "pooled":
+            # A pooled run partitions the pool with make_pooled_partition, not the
+            # ratios, so the ratio count would be a guess that can differ. Say nothing.
+            return None
+        from .splits import make_splits
+        ratios = (float(spec.get("split_train", 0.5)), float(spec.get("split_val", 0.25)),
+                  float(spec.get("split_test", 0.25)))
+        sp = make_splits(list(all_ids()), seed=int(spec.get("split_seed", 0)), ratios=ratios)
+        out = SplitCounts(train=len(sp.train), val=len(sp.val), test=len(sp.test))
+        out.distinct = len({str(i) for x in (sp.train, sp.val, sp.test) for i in x})
+        return out
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class SplitCounts(dict):
+    """``{"train": n, "val": n, "test": n}`` plus ``.distinct``: how many different ids."""
+    distinct: int | None = None
+
+
+def _counts_body(counts: dict) -> str:
+    return ", ".join(f"{k} {counts[k]}" for k in ("train", "val", "test"))
+
+
+def format_split_counts(counts: dict) -> str:
+    out = "tasks per split: " + _counts_body(counts)
+    distinct = getattr(counts, "distinct", None)
+    if distinct is not None:
+        out += f", distinct ids: {distinct}"
+    return out
+
+
+_ONE_TASK = r"(?:(?:a|an|just|only|the)\s+)*(?:same\s+)?(?:one|single)(?:\s+single)?\s+task\b"
+_SINGLE_TASK_RE = re.compile(
+    r"\bsame\s+single\s+task\b"
+    r"|\b(?:splits|train,?\s+val(?:,?\s+and|\s+and)?\s+test)\b[^.\n]{0,60}?\b(?:are|is)\s+(?:all\s+)?"
+    + _ONE_TASK +
+    r"|\b(?:every|each)\s+split\s+(?:is|contains|has|holds)\s+" + _ONE_TASK, re.I)
+_NEGATION_RE = re.compile(r"\b(?:not|never|no|dont)\b|n't", re.I)
+
+
+def _find_single_task_claim(text: str):
+    """First single-task claim with no negation in the few words just before it."""
+    for m in _SINGLE_TASK_RE.finditer(text):
+        # Look back only inside the same clause, and only a few words.
+        start = max(text.rfind(c, 0, m.start()) for c in ".\n,;:") + 1
+        if not _NEGATION_RE.search(" ".join(text[start:m.start()].split()[-8:])):
+            return m
+    return None
+
+
+_N_TASKS_RES = (
+    re.compile(r"\b(\d+)\s+(?:distinct\s+)?tasks?\s+in\s+(?:every|each|all)\s+(?:of\s+the\s+)?splits?\b", re.I),
+    re.compile(r"\b(?:every|each)\s+split\s+(?:has|have|contains?|holds?|with)\s+(?:exactly\s+)?"
+               r"(\d+)\s+(?:distinct\s+)?tasks?\b", re.I),
+    re.compile(r"\bsplits?\b[^.\n]{0,60}?\b(\d+)\s+(?:distinct\s+)?tasks?\s+each\s*(?:[.,;\n]|$)", re.I),
+)
+
+
+def _find_n_tasks_claim(text: str):
+    for rx in _N_TASKS_RES:
+        m = rx.search(text)
+        if m:
+            start = max(text.rfind(c, 0, m.start()) for c in ".\n,;:") + 1
+            if not _NEGATION_RE.search(" ".join(text[start:m.start()].split()[-8:])):
+                return m
+    return None
+
+
+def instructions_task_count_warning(spec: dict, project, counts: dict | None) -> str:
+    """Warn when the optimizer instructions CLAIM a task count the splits contradict.
+
+    Deliberately narrow (#868): only "same single task", "<splits> are (the) one/single task",
+    and "N tasks in every split". Everything else
+    in the prose is ignored. Returns ``""`` when there is nothing to say.
+    """
+    if not counts:
+        return ""
+    path, exists, _ = resolve_instructions_file(spec, project)
+    if not exists:
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        return ""
+    sizes = [counts[k] for k in ("train", "val", "test")]
+    m = _find_single_task_claim(text)
+    if m and max(sizes) > 1:
+        return (f"optimizer instructions file {path} says {m.group(0)!r}, but the splits have "
+                f"{_counts_body(counts)} — the optimizer will be misinformed about "
+                "cross-task generalization; fix the file")
+    m = _find_n_tasks_claim(text)
+    if m and any(int(m.group(1)) != n for n in sizes):
+        return (f"optimizer instructions file {path} says {m.group(0)!r}, but the splits have "
+                f"{_counts_body(counts)} — fix the file")
+    return ""
+
+
 def resolve_spec_path(run_dir, project: Path | None = None) -> Path | None:
     """The spec file THIS run was actually started with, or ``None``.
 
