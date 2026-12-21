@@ -727,8 +727,13 @@ what made it into `JOURNAL.md`'s prose.
   block starting `## Iteration <candidate id> — <one-line headline>`, covering: the changes you
   made (file + cluster each targets), the effect you expected and why it was safe, which prior
   RESULT lines you built on, hypotheses a prior RESULT has already REFUTED (never re-test one),
-  and your focus next round. Read the accumulated `$R/JOURNAL.md` before writing, so you build
-  on every prior round rather than the last one.
+  and your focus next round. Put every lesson in that entry — the RESULT stamped under it is
+  what confirms or contradicts it. Read the accumulated journal before writing, so you build
+  on every prior round rather than the last one: your working dir's `JOURNAL.md` opens with a
+  framework index (one line per committed round, from its RESULT stamp) — read it, then the
+  last few entries in full and any older one the index shows is relevant. `$R/JOURNAL.md` is
+  the same journal without the index, and also holds any round committed after your working
+  dir was made.
 
 Skipping your half is silent and cheap in the moment and expensive by round 3: the run-level
 journal records "(no handover written by the optimizer)", and your later rounds can then see

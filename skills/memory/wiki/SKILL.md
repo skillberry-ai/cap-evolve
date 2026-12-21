@@ -16,7 +16,7 @@ sources: [evo-graph, evograph]
 
 This is a memory FORMAT, not a search strategy: any algorithm (hill-climb, gepa, skillopt,
 agent-optimize) can select `memory_skill: wiki` and get this instead of the default
-`md-files` (LEDGER/JOURNAL/PROCESS/INSIGHTS). It replaces per-iteration append-only prose
+`md-files` (LEDGER/JOURNAL/PROCESS/RUNMAP). It replaces per-iteration append-only prose
 with a **persistent graph of known weaknesses**, each carrying its own history of what was
 tried and what worked — read once, re-read every iteration, useful across the whole run
 instead of scrolling a growing journal.

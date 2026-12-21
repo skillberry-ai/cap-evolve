@@ -9,12 +9,19 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Added
+- The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
+  verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
+  to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.
 - `agent-harness` capability (`skills/capabilities/agent-harness`): optimizes the harness around the model
   (loop and stopping rules, context compaction, cross-run memory, tool-error retries, sampling, sub-agents) through
   `harness.json`, `memory/lessons.jsonl` and `hooks/*.py`. Memory is written by the optimizer from train/val traces
   and is read-only during scored rollouts; `validate()` fails `memory.write_during_eval: true` and lessons from the
   test split.
 ### Changed
+- `INSIGHTS.md` is no longer seeded, folded or named to the optimizer (#1066): its lessons were written before the
+  candidate was measured, never carried a RESULT, and repeated the journal entry. Lessons go in the `JOURNAL.md`
+  entry, under the RESULT that measures them. Older run dirs keep their file; it stays out of capability hashes
+  and diffs, and the dashboard still shows it. `META_INSIGHTS.md` and `FRAMEWORK_IMPROVEMENTS.md` are unchanged.
 - **Behaviour change for hill-climb runs whose split has distinct `train` and `val` ids:** the proposer now
   learns from TRAIN and the gate still decides on VAL. Before, plain hill-climb (no `hc2` / P2 / `split_mode:
   pooled`) used val for both: the proposer's trajectories, failure lists, focus order, LEDGER broke/fixed lists

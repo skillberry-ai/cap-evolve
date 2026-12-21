@@ -736,7 +736,7 @@ pass^k = C(c,k) / C(n,k)  <span class="c"># a1: 3/6 = 0.5</span>
     <tr><td><code>RUNMAP.md</code></td><td><span class="pill blue">framework</span></td><td>manifest</td><td>Index of prior iterations; their PROCESS.md + diff in <code>prior_iterations/</code></td></tr>
   </table>
   <div class="callout mt">Rule: <b>facts</b> are deterministic and owned by the framework. <b>Judgment</b> and <b>process</b> belong to the optimizer. The framework stamps a <b>RESULT</b> line under each JOURNAL entry.</div>
-  <p class="small muted mt">Also optimizer-owned: <code>INSIGHTS.md</code>, <code>META_INSIGHTS.md</code>, <code>FRAMEWORK_IMPROVEMENTS.md</code>. Source: core/cap_evolve/harness.py · docs/ARCHITECTURE.md</p>
+  <p class="small muted mt">Also optimizer-owned: <code>META_INSIGHTS.md</code>, <code>FRAMEWORK_IMPROVEMENTS.md</code>. The optimizer's copy of <code>JOURNAL.md</code> opens with a framework-written index, one line per prior iteration from its RESULT stamp. Source: core/cap_evolve/harness.py · docs/ARCHITECTURE.md</p>
   <aside class="notes" lang="en">
     <p><span class="time">[17:20–18:10]</span> Each iteration's optimizer starts fresh, with no memory. So cap-evolve puts files in its working dir that carry knowledge across iterations. Ownership is strict, because an older design with a shared memory file confused everyone.</p>
     <ul>

@@ -454,9 +454,11 @@ def test_the_instructions_pointer_promises_exactly_the_files_it_creates():
     pointer = (work / "CLAUDE.md").read_text(encoding="utf-8")
 
     for name in ("LEDGER.md", "JOURNAL.md", "PROCESS.md", "RUNMAP.md",
-                 "INSIGHTS.md", "META_INSIGHTS.md", "FRAMEWORK_IMPROVEMENTS.md"):
+                 "META_INSIGHTS.md", "FRAMEWORK_IMPROVEMENTS.md"):
         assert name in pointer, f"{name} not promised"
         assert (work / name).is_file(), f"{name} promised but not created"
+    assert not (work / "INSIGHTS.md").exists()
+    assert "INSIGHTS.md" not in pointer.replace("META_INSIGHTS.md", "")
     # JOURNAL.md's own seed text points every prior candidate's exact edit at this path.
     assert (work / "prior_iterations").is_dir()
     assert "prior_iterations" in pointer

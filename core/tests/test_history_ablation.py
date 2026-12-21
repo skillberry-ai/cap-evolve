@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "core"))
 
-HISTORY_FILES = ("LEDGER.md", "JOURNAL.md", "RUNMAP.md", "INSIGHTS.md", "META_INSIGHTS.md",
+HISTORY_FILES = ("LEDGER.md", "JOURNAL.md", "RUNMAP.md", "META_INSIGHTS.md",
                  "FRAMEWORK_IMPROVEMENTS.md")
 
 
@@ -43,6 +43,9 @@ def test_default_stages_the_full_history(monkeypatch):
         assert (work / name).is_file(), name
         assert name in text
     assert (work / "prior_iterations").is_dir()
+    # INSIGHTS.md is not part of the history: core neither stages nor names it.
+    assert not (work / "INSIGHTS.md").exists()
+    assert "INSIGHTS.md" not in text.replace("META_INSIGHTS.md", "")
 
 
 def test_off_stages_no_history_and_no_pointer(monkeypatch):
