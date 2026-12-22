@@ -613,8 +613,8 @@ def judge_p(ctx, a, tag, ref, params) -> dict:
 
 def built_from(ctx, tag) -> list[str]:
     """The parent(s) `tag` was built from: its first graph node's parents, else the `.parent_<tag>`
-    file propose writes, else seed. commit.py would record the champion, which is wrong for a
-    candidate built from another parent (#1079)."""
+    file propose writes, else none ([]): commit.py then keeps the champion as the parent. Passing
+    the real parent matters because the champion is wrong for a candidate built from another (#1079)."""
     first = next((n for n in graph.read_nodes(ctx.run_dir) if n.get("id", n.get("node_id")) == tag), None)
     ps = [p for p in ((first or {}).get("parents") or []) if p]
     if ps:
@@ -622,7 +622,7 @@ def built_from(ctx, tag) -> list[str]:
     saved = Path(ctx.work(tag)).parent / f".parent_{tag}"
     if saved.is_file() and saved.read_text().strip():
         return [saved.read_text().strip()]
-    return ["seed"]
+    return []
 
 
 def commit(ctx, tag, decision, note, extra: list[str], verdict=None, reference=None) -> tuple[int, dict]:
