@@ -515,8 +515,11 @@ def test_run_tui_stdout_is_byte_identical_to_plain_run(tmp_path):
     """``--tui`` is a stderr-only feature: CI parses stdout as JSON either way."""
     plain = _real_run(tmp_path / "a", "t")
     tui = _real_run(tmp_path / "b", "t", "--tui", "--diff")
-    assert json.loads(plain.stdout) == json.loads(tui.stdout)
-    assert plain.stdout == tui.stdout
+    # run_dir / dashboard are absolute, so the two projects' folders differ; mask them
+    def norm(r, root):
+        return r.stdout.replace(str(root.resolve()), "<ROOT>")
+    assert json.loads(norm(plain, tmp_path / "a")) == json.loads(norm(tui, tmp_path / "b"))
+    assert norm(plain, tmp_path / "a") == norm(tui, tmp_path / "b")
     assert not _ANSI.search(tui.stdout)
 
 
