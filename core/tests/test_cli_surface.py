@@ -730,8 +730,7 @@ def test_drift_test_survives_an_imported_template_adapter():
 
 
 def test_every_scaffold_file_matches_a_package_data_glob():
-    import fnmatch
-    import tomllib
+    tomllib = pytest.importorskip("tomllib")
     from cap_evolve import cli as cli_mod
     pkg = Path(cli_mod.__file__).parent
     pyproject = pkg.parents[0] / "pyproject.toml"
@@ -742,4 +741,24 @@ def test_every_scaffold_file_matches_a_package_data_glob():
              if p.is_file() and "__pycache__" not in p.parts]
     assert files
     for f in files:
-        assert any(fnmatch.fnmatchcase(f, g) for g in globs), f
+        assert any(_glob_matches(f, g) for g in globs), f
+
+
+def _glob_matches(rel: str, glob: str) -> bool:
+    """Setuptools rules: `*` never crosses a `/`, so parts must line up."""
+    import fnmatch
+    a, b = rel.split("/"), glob.split("/")
+    return len(a) == len(b) and all(fnmatch.fnmatchcase(x, y) for x, y in zip(a, b))
+
+
+def test_package_data_glob_does_not_cross_directories():
+    assert _glob_matches("_scaffold/project/a/b.py", "_scaffold/project/*/*")
+    assert not _glob_matches("_scaffold/project/a/b/c.py", "_scaffold/project/*/*")
+
+
+def test_template_not_found_hint_names_no_pypi_package():
+    import inspect
+    from cap_evolve import cli as cli_mod
+    src = inspect.getsource(cli_mod)
+    assert "install --force-reinstall cap-evolve" not in src
+    assert "pip install --force-reinstall ./core" in src

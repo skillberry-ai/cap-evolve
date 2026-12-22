@@ -1881,8 +1881,8 @@ def _cmd_init(argv) -> int:
     if template is None:
         _screen(["  could not find the project template. Looked in:",
                  *[f"    {q}" for q in dict.fromkeys(searched)],
-                 "  → reinstall cap-evolve (`pip install --force-reinstall cap-evolve`), "
-                 "or from a clone: `pip install -e ./core`"])
+                 "  → from your cap-evolve clone, reinstall it: "
+                 "`pip install --force-reinstall ./core` (or `pip install -e ./core`)"])
         return 1
 
     def ask(prompt: str, default: str, choices=()) -> str:
