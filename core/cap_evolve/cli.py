@@ -803,7 +803,7 @@ def _cmd_run(argv):
         opt_cmd += f" --model {propose_model}"
     # Per-iteration optimizer cap: run-optimizer maps --budget to the registry row's
     # budget_flag_template (e.g. claude-code → --max-turns N), bounding each step's cost.
-    opt_cmd += _optimizer_cap_args(spec, optimizer_name)
+    opt_cmd += _optimizer_cap_args(spec, optimizer_name, skills_dir)
     # Per-iteration optimizer USD cap: run-optimizer maps --usd-budget to the row's
     # usd_budget_flag (e.g. claude-code → --max-budget-usd N), enforced by the optimizer
     # CLI itself. Rows without one (e.g. ibm-bob) ignore it — bound those via
@@ -1696,26 +1696,36 @@ _MARK = {"ok": ("ok  ", "\033[32m"), "warn": ("warn", "\033[33m"),
          "fail": ("FAIL", "\033[31m"), "skip": ("--  ", "\033[90m")}
 
 
-def _optimizer_cap_args(spec: dict, optimizer_name: str) -> str:
-    """``--budget`` / ``--usd-budget`` for run-optimizer, only for caps this optimizer's row can render."""
+def _optimizer_cap_args(spec: dict, optimizer_name: str, skills_dir: Path | None = None) -> str:
+    """``--budget`` / ``--usd-budget`` for run-optimizer.
+
+    A known row filters out caps it cannot render. An unknown row (registry not found)
+    keeps both caps: run-optimizer decides, so a $ guard never fails open.
+    """
     from . import pricing as _pricing
-    row = _optimizer_row(optimizer_name, _find_skills_dir())
+    row = _optimizer_row(optimizer_name, skills_dir or _find_skills_dir())
+    known = bool(row)
     out = ""
-    if spec.get("optimizer_max_turns") and _pricing.takes_turn_cap(row):
+    if spec.get("optimizer_max_turns") and (not known or _pricing.takes_turn_cap(row)):
         out += f" --budget {int(spec['optimizer_max_turns'])}"
-    if spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0") and row.get("usd_budget_flag"):
+    if spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0") and (
+            not known or row.get("usd_budget_flag")):
         out += f" --usd-budget {float(spec['optimizer_usd_per_iter'])}"
     return out
 
 
 def _optimizer_row(name: str, skills_dir: Path | None) -> dict:
     """The registry row for an optimizer name, or ``{}``. Never raises."""
-    if not skills_dir:
-        return {}
-    reg = Path(skills_dir) / "optimizers" / "registry.yaml"
-    if not reg.exists():
-        return {}
     try:
+        env = os.environ.get("CAPEVOLVE_OPTIMIZER_REGISTRY")
+        if env and Path(env).exists():
+            reg = Path(env)
+        elif skills_dir:
+            reg = Path(skills_dir) / "optimizers" / "registry.yaml"
+        else:
+            return {}
+        if not reg.exists():
+            return {}
         from .specfile import read_yaml
         row = (read_yaml(reg.read_text(encoding="utf-8")) or {}).get(name)
     except Exception:  # noqa: BLE001 — doctor must never crash on a bad registry

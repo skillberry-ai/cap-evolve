@@ -109,3 +109,43 @@ def test_an_optimizer_without_a_usd_flag_builds_no_flag(tmp_path, capsys):
     """`mock` has no usd_budget_flag, so even a real ceiling renders no --usd-budget."""
     plan = _plan(tmp_path, capsys, "4.0", optimizer="mock")
     assert "--usd-budget" not in plan["optimizer_cmd"], plan["optimizer_cmd"]
+
+
+def _set_optimizer(spec_path: Path, name: str, turns: int) -> None:
+    import re
+    t = re.sub(r"(?m)^optimizer_skill: *\S+", f"optimizer_skill: {name}", spec_path.read_text())
+    spec_path.write_text(t + f"\noptimizer_max_turns: {turns}\n")
+
+
+def test_caps_survive_explicit_skills_dir(tmp_path, capsys, monkeypatch):
+    import json
+
+    from cap_evolve import cli
+    project, spec = _build_project(tmp_path, "4.0")
+    _set_optimizer(spec, "claude-code", 10)
+    monkeypatch.delenv("CAPEVOLVE_SKILLS_DIR", raising=False)
+    monkeypatch.setattr(cli, "_find_skills_dir", lambda: None)
+    rc = cli.main(["run", "--spec", str(spec), "--project", str(project),
+                   "--skills-dir", str(REPO / "skills"), "--dashboard", "off", "--plan-only"])
+    assert rc == 0
+    cmd = json.loads(capsys.readouterr().out)["optimizer_cmd"]
+    assert "--usd-budget 4.0" in cmd and "--budget 10" in cmd, cmd
+
+
+def test_caps_survive_custom_registry_row(tmp_path, capsys, monkeypatch):
+    import json
+    import re
+
+    from cap_evolve import cli
+    reg = (REPO / "skills" / "optimizers" / "registry.yaml").read_text()
+    m = re.search(r"(?ms)^claude-code:\n(.*?)(?=^\S)", reg)
+    custom = tmp_path / "reg.yaml"
+    custom.write_text(reg + "\nmy-cc:\n" + m.group(1))
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(custom))
+    project, spec = _build_project(tmp_path, "4.0")
+    _set_optimizer(spec, "my-cc", 12)
+    rc = cli.main(["run", "--spec", str(spec), "--project", str(project),
+                   "--dashboard", "off", "--plan-only"])
+    assert rc == 0
+    cmd = json.loads(capsys.readouterr().out)["optimizer_cmd"]
+    assert "--usd-budget 4.0" in cmd and "--budget 12" in cmd, cmd
