@@ -256,3 +256,35 @@ def test_algorithm_message_names_the_algorithm(tmp_path, monkeypatch, capsys):
               "--agent-driver", "generic"])
     err = json.loads(capsys.readouterr().out.strip().splitlines()[0])["error"]
     assert "<algo>" not in err and "gepa" in err and "--agent-driver" in err
+
+
+# ---- #1078: doctor reuses run's optimizer check ----
+
+def _doctor_opt(tmp_path, monkeypatch, optimizer):
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    proj, _ = _toy(tmp_path, optimizer)
+    return next(r for r in cli._doctor_checks(proj) if r["name"] == "optimizer")
+
+
+def test_doctor_accepts_a_variable_optimizer_when_set(tmp_path, monkeypatch):
+    monkeypatch.delenv("CAPEVOLVE_OPTIMIZER_REGISTRY", raising=False)
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_CMD", "python3 -c pass")
+    assert _doctor_opt(tmp_path, monkeypatch, "generic")["status"] == "ok"
+
+
+def test_doctor_fails_a_variable_optimizer_like_run_when_empty(tmp_path, monkeypatch):
+    monkeypatch.delenv("CAPEVOLVE_OPTIMIZER_REGISTRY", raising=False)
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_CMD", "")
+    monkeypatch.setenv("CAPEVOLVE_GENERIC_CMD", "")
+    row = _doctor_opt(tmp_path, monkeypatch, "generic")
+    assert row["status"] == "fail"
+    assert row["detail"] == cli._optimizer_problem("generic", REPO / "skills")
+
+
+def test_doctor_reads_the_custom_registry(tmp_path, monkeypatch):
+    reg = tmp_path / "reg.yaml"
+    reg.write_text('my-opt:\n  command_template: "python3 -c pass"\n', encoding="utf-8")
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(reg))
+    row = _doctor_opt(tmp_path, monkeypatch, "my-opt")
+    assert row["status"] == "ok"
+    assert str(reg) in row["detail"]

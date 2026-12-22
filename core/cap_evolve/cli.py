@@ -1807,7 +1807,7 @@ def _doctor_checks(project: Path) -> list[dict]:
     row = _optimizer_row(opt, skills_dir)
     # Distinguish "the registry has no such name" from "there is no registry" — they have
     # OPPOSITE fixes, and conflating them tells the user to edit a spec that is already correct.
-    reg_path = (Path(skills_dir) / "optimizers" / "registry.yaml") if skills_dir else None
+    reg_path = _optimizer_registry(skills_dir) if skills_dir else None
     reg_missing = reg_path is None or not reg_path.exists()
     if opt == "mock":
         add("optimizer", "ok", "mock (deterministic, zero-API)")
@@ -1821,14 +1821,11 @@ def _doctor_checks(project: Path) -> list[dict]:
         add("optimizer", "fail", f"{opt or '(unset)'} is not in optimizers/registry.yaml",
             "set optimizer_skill to one of: " + ", ".join(_registered_optimizers(skills_dir)))
     else:
-        tmpl = str(row.get("command_template") or "")
-        argv0 = next((t for t in tmpl.split() if not t.startswith("{")), "")
-        binary = Path(argv0).name
-        if binary and binary not in ("python3", "python") and not _shutil.which(binary):
-            add("optimizer", "fail", f"{opt}: `{binary}` is not on PATH",
-                str(row.get("install_url") or f"install {binary}"))
+        problem = _optimizer_problem(opt, skills_dir)
+        if problem:
+            add("optimizer", "fail", problem, str(row.get("install_url") or ""))
         else:
-            add("optimizer", "ok", f"{opt} ({binary or 'in-process'})")
+            add("optimizer", "ok", f"{opt} (registry: {reg_path})")
         keys = [k.strip() for k in str(row.get("env_keys") or "").split(",") if k.strip()]
         # In agent mode the coding agent IS the optimizer and no optimizer process is spawned, so
         # its credentials are irrelevant. Warning about them there sends the user to configure a
