@@ -1864,11 +1864,8 @@ def _cmd_init(argv) -> int:
 
     rel = Path("benchmarks") / "_scaffold" / "project"
     here = Path(__file__).resolve()
-    cwd = Path.cwd().resolve()
-    # Search above this file (editable install), then the current folder and its
-    # parents (running inside the clone), then the copy shipped in the package.
-    searched = [q / rel for q in (*here.parents, cwd, *cwd.parents)]
-    searched.append(here.parent / "_scaffold" / "project")
+    # Search above this file (editable install), then the copy shipped in the package.
+    searched = [q / rel for q in here.parents] + [here.parent / "_scaffold" / "project"]
     template = next((q for q in searched if q.is_dir()), None)
     project = Path(args.project)
     spec_path = project / "capevolve.yaml"
@@ -1883,8 +1880,9 @@ def _cmd_init(argv) -> int:
         return 1
     if template is None:
         _screen(["  could not find the project template. Looked in:",
-                 *[f"    {q}" for q in dict.fromkeys(searched)][:8],
-                 "  → run init inside the cap-evolve clone, or install with `pip install -e ./core`"])
+                 *[f"    {q}" for q in dict.fromkeys(searched)],
+                 "  → reinstall cap-evolve (`pip install --force-reinstall cap-evolve`), "
+                 "or from a clone: `pip install -e ./core`"])
         return 1
 
     def ask(prompt: str, default: str, choices=()) -> str:
@@ -1912,7 +1910,8 @@ def _cmd_init(argv) -> int:
         if dst.exists() and not args.force:
             continue
         if item.is_dir():
-            _shutil.copytree(item, dst, dirs_exist_ok=True)
+            _shutil.copytree(item, dst, dirs_exist_ok=True,
+                             ignore=_shutil.ignore_patterns("__pycache__", "*.pyc"))
         else:
             _shutil.copy2(item, dst)
 

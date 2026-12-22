@@ -673,6 +673,73 @@ def test_packaged_scaffold_matches_the_repo_scaffold():
     from cap_evolve import cli as cli_mod
     a = Path(cli_mod.__file__).parent / "_scaffold" / "project"
     b = Path(cli_mod.__file__).resolve().parents[2] / "benchmarks" / "_scaffold" / "project"
-    def walk(d): return sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file())
+    def walk(d):
+        return sorted(str(p.relative_to(d)) for p in d.rglob("*")
+                      if p.is_file() and "__pycache__" not in p.parts)
     assert walk(a) == walk(b)
     assert all(filecmp.cmp(a / r, b / r, shallow=False) for r in walk(a))
+
+
+def _fake_install(tmp_path, monkeypatch):
+    import shutil
+    from cap_evolve import cli as cli_mod
+    fake = tmp_path / "site" / "cap_evolve"
+    fake.mkdir(parents=True)
+    shutil.copy(cli_mod.__file__, fake / "cli.py")
+    shutil.copytree(Path(cli_mod.__file__).parent / "_scaffold", fake / "_scaffold",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(cli_mod, "__file__", str(fake / "cli.py"))
+    return cli_mod, fake
+
+
+def test_init_ignores_a_stray_template_in_a_parent_folder(tmp_path, monkeypatch):
+    cli_mod, _fake = _fake_install(tmp_path, monkeypatch)
+    stray = tmp_path / "old" / "benchmarks" / "_scaffold" / "project"
+    stray.mkdir(parents=True)
+    (stray / "capevolve.yaml").write_text("STRAY\n", encoding="utf-8")
+    work = tmp_path / "old" / "sub" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    assert cli_mod._cmd_init(["--yes", "--optimizer", "mock"]) == 0
+    proj = work / ".capevolve" / "project"
+    assert (proj / "adapters" / "adapter.py").exists()
+    assert "STRAY" not in (proj / "capevolve.yaml").read_text(encoding="utf-8")
+
+
+def test_init_does_not_copy_pycache(tmp_path, monkeypatch):
+    cli_mod, fake = _fake_install(tmp_path, monkeypatch)
+    cache = fake / "_scaffold" / "project" / "adapters" / "__pycache__"
+    cache.mkdir()
+    (cache / "x.pyc").write_bytes(b"\0")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    assert cli_mod._cmd_init(["--yes", "--optimizer", "mock"]) == 0
+    proj = work / ".capevolve" / "project"
+    assert (proj / "adapters" / "adapter.py").exists()
+    assert not list(proj.rglob("__pycache__"))
+
+
+def test_drift_test_survives_an_imported_template_adapter():
+    import importlib.util
+    from cap_evolve import cli as cli_mod
+    a = Path(cli_mod.__file__).parent / "_scaffold" / "project" / "adapters" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("_tpl_adapter", a)
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    test_packaged_scaffold_matches_the_repo_scaffold()
+
+
+def test_every_scaffold_file_matches_a_package_data_glob():
+    import fnmatch
+    import tomllib
+    from cap_evolve import cli as cli_mod
+    pkg = Path(cli_mod.__file__).parent
+    pyproject = pkg.parents[0] / "pyproject.toml"
+    globs = tomllib.loads(pyproject.read_text(encoding="utf-8")
+                          )["tool"]["setuptools"]["package-data"]["cap_evolve"]
+    root = pkg / "_scaffold" / "project"
+    files = [str(p.relative_to(pkg)) for p in root.rglob("*")
+             if p.is_file() and "__pycache__" not in p.parts]
+    assert files
+    for f in files:
+        assert any(fnmatch.fnmatchcase(f, g) for g in globs), f
