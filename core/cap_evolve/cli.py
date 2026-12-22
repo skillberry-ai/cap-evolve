@@ -1684,7 +1684,9 @@ def _optimizer_problem(name: str, skills_dir: Path | None) -> str | None:
         tokens = shlex.split(tmpl)
     except ValueError:
         tokens = tmpl.split()
-    argv0 = next((t for t in tokens if not t.startswith(("{", "$"))), "")
+    argv0 = tokens[0] if tokens else ""
+    if re.search(r"\{[^{}]*\}", argv0):
+        return None  # program is filled in at run time; cannot check it now
     binary = Path(argv0).name
     if binary and binary not in ("python3", "python") and not _shutil.which(argv0):
         return (f"optimizer {name!r} needs `{binary}` on PATH, and it is not there. "

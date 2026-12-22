@@ -329,3 +329,12 @@ def test_doctor_fail_row_for_unset_variable_says_export(tmp_path, monkeypatch):
     monkeypatch.setenv("CAPEVOLVE_GENERIC_CMD", "")
     row = _doctor_opt(tmp_path, monkeypatch, "generic")
     assert row["status"] == "fail" and "export" in row["fix"]
+
+
+def test_placeholder_program_is_not_checked_before_run_time(tmp_path, monkeypatch):
+    reg = tmp_path / "reg.yaml"
+    reg.write_text('myopt:\n  command_template: "{self_dir}/opt.sh --workdir {workdir} --prompt {prompt}"\n',
+                   encoding="utf-8")
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(reg))
+    assert cli._optimizer_problem("myopt", REPO / "skills") is None
+    assert _doctor_opt(tmp_path, monkeypatch, "myopt")["status"] == "ok"
