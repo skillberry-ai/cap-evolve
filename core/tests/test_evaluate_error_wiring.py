@@ -281,3 +281,68 @@ def test_a_gave_up_candidate_does_not_shorten_the_hill_climb(tmp_path):
     scored = [s for s in out["steps"] if s.get("candidate_val") is not None]
     assert len(out["steps"]) == 4 and len(scored) == 3
     assert len({s["candidate_id"] for s in out["steps"]}) == 4
+
+
+# ---- #1078 r1: a failed optimizer call that already edited keeps the edit; the last call is charged ----
+
+def _fail_after_good_edit(workdir, instructions):
+    _good_edit(workdir, instructions)
+    raise RuntimeError("optimizer failed (1): hit --max-budget-usd")
+
+
+def test_an_edit_made_before_the_optimizer_failed_is_kept_and_gated(tmp_path):
+    from cap_evolve import harness
+    adapter = _adapter()
+    rd, base = _fresh_run(tmp_path, adapter, "edit_kept")
+    for _ in range(harness._MAX_CONSECUTIVE_OPTIMIZER_ERRORS):   # never raises OptimizerBroken
+        out = _step(rd, adapter, base, _fail_after_good_edit)
+        assert out["candidate_val"] is not None
+    rd2, base2 = _fresh_run(tmp_path, adapter, "edit_kept_one")
+    one = _step(rd2, adapter, base2, _fail_after_good_edit)
+    assert one["candidate_val"] is not None and one["decision"]["accept"]
+
+
+def test_failed_optimizer_calls_with_no_edit_charge_every_call_and_stop(tmp_path):
+    from cap_evolve import harness
+    adapter = _adapter()
+    rd, base = _fresh_run(tmp_path, adapter, "charged")
+
+    def boom(workdir, instructions):
+        e = RuntimeError("optimizer failed (1): nothing")
+        e.cost = {"cost_usd": 0.25}
+        raise e
+
+    before = rd.spent.optimizer_usd
+    n = harness._MAX_CONSECUTIVE_OPTIMIZER_ERRORS
+    for _ in range(n - 1):
+        _step(rd, adapter, base, boom)
+    with pytest.raises(harness.OptimizerBroken):
+        _step(rd, adapter, base, boom)
+    assert rd.spent.optimizer_usd == pytest.approx(before + 0.25 * n)
+
+
+def test_gepa_failed_optimizer_call_keeps_edit_and_does_not_count_an_iteration(tmp_path):
+    from cap_evolve import gepa, harness
+    adapter = _adapter()
+    rd, base = _fresh_run(tmp_path, adapter, "gepa_fail")
+
+    def boom(workdir, instructions):
+        raise RuntimeError("optimizer failed (1): nothing")
+
+    iters = rd.spent.iterations
+    with pytest.raises(harness.OptimizerBroken):
+        gepa.gepa_loop(adapter, run_dir=rd, optimizer=boom, seed_val=base, max_iterations=5,
+                       minibatch_size=2)
+    assert rd.spent.iterations == iters
+
+    rd2, base2 = _fresh_run(tmp_path, adapter, "gepa_edit")
+    calls = []
+
+    def edit_then_fail(workdir, instructions):
+        calls.append(1)
+        _good_edit(workdir, instructions)
+        raise RuntimeError("optimizer failed (1): hit --max-budget-usd")
+
+    gepa.gepa_loop(adapter, run_dir=rd2, optimizer=edit_then_fail, seed_val=base2,
+                   max_iterations=harness._MAX_CONSECUTIVE_OPTIMIZER_ERRORS + 1, minibatch_size=2)
+    assert len(calls) > harness._MAX_CONSECUTIVE_OPTIMIZER_ERRORS - 1   # no OptimizerBroken raised

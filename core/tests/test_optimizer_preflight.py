@@ -161,6 +161,7 @@ def test_agent_driver_present_ignores_a_missing_optimizer_skill(tmp_path, monkey
     proj, env = _toy(tmp_path, "claude-code")
     _agent_mode(proj)
     # the real check on the driver passes (python is always on PATH), so only claude-code is "missing"
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_CMD", "true")
     assert cli._optimizer_problem("generic", REPO / "skills") is None
     rc, seen = _preflight_names(tmp_path / "x", monkeypatch, "generic")
     assert seen == ["generic"]
@@ -207,3 +208,51 @@ def test_agent_driver_with_agent_optimize_passes_the_algorithm_check(tmp_path, m
 def test_agent_mode_without_driver_is_not_refused_for_gepa(tmp_path, monkeypatch, capsys):
     rc, _ = _driver_run(tmp_path, monkeypatch, "gepa", False)
     assert "algorithm-preflight" not in capsys.readouterr().out
+
+
+# ---- #1078 r1 ----
+
+def test_custom_registry_is_the_one_preflight_reads(tmp_path, monkeypatch):
+    reg = tmp_path / "reg.yaml"
+    reg.write_text('my-opt:\n  command_template: "python3 -c pass"\n'
+                   'claude-code:\n  command_template: "no-such-binary-xyz {prompt_text}"\n',
+                   encoding="utf-8")
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(reg))
+    sd = REPO / "skills"
+    assert cli._optimizer_problem("my-opt", sd) is None
+    assert "no-such-binary-xyz" in cli._optimizer_problem("claude-code", sd)
+
+
+def test_variable_rows_name_the_missing_variable(monkeypatch):
+    sd = REPO / "skills"
+    monkeypatch.delenv("CAPEVOLVE_GENERIC_CMD", raising=False)
+    monkeypatch.delenv("CAPEVOLVE_OPTIMIZER_CMD", raising=False)
+    reg = cli._optimizer_registry(sd).read_text(encoding="utf-8")
+    var = re.search(r'generic:.*?command_template:\s*"\$\{(\w+)\}"', reg, re.S).group(1)
+    monkeypatch.delenv(var, raising=False)
+    assert f"${var}" in cli._optimizer_problem("generic", sd)
+    monkeypatch.setenv(var, "true")
+    assert cli._optimizer_problem("generic", sd) is None
+
+
+def test_conductor_engine_checks_optimizer_skill(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    proj, _ = _toy(tmp_path, "claude-cod")
+    _agent_mode(proj)
+    p = proj / "capevolve.yaml"
+    p.write_text(p.read_text(encoding="utf-8") + "\nao_engine: conductor\n", encoding="utf-8")
+    rc = cli.main(["run", "--project", str(proj), "--run-ts", "t", "--dashboard", "off"])
+    assert rc == 1 and "optimizer-preflight" in capsys.readouterr().out
+    assert not (tmp_path / ".capevolve" / "run_t").exists()
+
+
+def test_algorithm_message_names_the_algorithm(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_optimizer_problem", lambda name, sd: None)
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(REPO / "skills"))
+    proj, _ = _toy(tmp_path, "claude-code")
+    _agent_mode(proj)
+    _set_algo(proj, "gepa")
+    cli.main(["run", "--project", str(proj), "--run-ts", "t", "--dashboard", "off",
+              "--agent-driver", "generic"])
+    err = json.loads(capsys.readouterr().out.strip().splitlines()[0])["error"]
+    assert "<algo>" not in err and "gepa" in err and "--agent-driver" in err

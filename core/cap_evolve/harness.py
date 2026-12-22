@@ -3988,7 +3988,9 @@ class OptimizerBroken(RuntimeError):
 
 
 def note_optimizer_outcome(run_dir, cid: str, error) -> None:
-    """Track consecutive optimizer failures; raise ``OptimizerBroken`` on the Nth."""
+    """Track consecutive optimizer failures; raise ``OptimizerBroken`` on the Nth.
+
+    The streak lives on the in-memory run_dir object, so it is not kept across ``--resume``."""
     if not error:
         run_dir._consecutive_optimizer_errors = 0
         return
@@ -4199,11 +4201,15 @@ def run_step(
             opt_cost_usd = float(recovered_cost.get("cost_usd") or 0.0)
             opt_tokens = int(recovered_cost.get("tokens") or 0)
     optimizer_seconds = time.time() - _opt_t0
-    note_optimizer_outcome(run_dir, cid, optimizer_error)
     run_dir.update_spent(optimizer_seconds=optimizer_seconds, optimizer_usd=opt_cost_usd,
                          optimizer_tokens=opt_tokens)
+    # A failed call that already edited the candidate (e.g. it hit its own budget cap after
+    # writing a good change) keeps that edit and goes on to the normal checks and gate; only a
+    # failed call that changed nothing is indecisive and counts toward the broken-optimizer streak.
+    no_edit = bool(optimizer_error) and hash_candidate_dir(workdir) == hash_candidate_dir(parent_dir)
+    note_optimizer_outcome(run_dir, cid, optimizer_error if no_edit else None)
 
-    if optimizer_error:
+    if no_edit:
         # The optimizer call raised, so the candidate is just the parent. That is not a reject (it
         # must not feed the stall rule: a broken optimizer is stopped by OptimizerBroken, not by
         # finalizing on the seed) and evaluating it would only spend rollouts on candidate == parent.

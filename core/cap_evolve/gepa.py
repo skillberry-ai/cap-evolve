@@ -657,14 +657,16 @@ def gepa_loop(
             run_dir.log_event("optimizer_error", candidate=cid, error=opt_error[:500])
         run_dir.update_spent(optimizer_seconds=time.time() - _t0, optimizer_usd=opt_cost_usd,
                              optimizer_tokens=opt_tokens)
-        note_optimizer_outcome(run_dir, cid, opt_error)
+        # An edit made before the call failed is kept and goes on to the normal checks.
+        no_edit = bool(opt_error) and hash_candidate_dir(workdir) == hash_candidate_dir(parent_dir)
+        note_optimizer_outcome(run_dir, cid, opt_error if no_edit else None)
 
-        if opt_error:
+        if no_edit:
             # The child is just the parent: indecisive, and no rollouts are spent on it.
             _reason = "indecisive (evaluation error): the optimizer call raised: " + opt_error
             record_iteration(run_dir, workdir, cid, parent_id=parent["id"],
                              accepted=False, reason=_reason, indecisive=True,
-                             memory_skill=ctx.memory_skill)
+                             memory_skill=ctx.memory_skill, count_iteration=False)
             run_dir.log_event("step_indecisive", candidate=cid, reason=_reason)
             steps.append({"candidate_id": cid, "parent_id": parent["id"], "minibatch": mb,
                           "accepted": False, "candidate_val": None, "optimizer_error": opt_error,

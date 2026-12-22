@@ -44,6 +44,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import signal
 import sys
 import textwrap
@@ -795,6 +796,8 @@ def _cmd_run(argv):
         _opt_problem = _optimizer_problem(str(optimizer_name or ""), skills_dir)
     elif _agent_driver:
         _opt_problem = _optimizer_problem(_agent_driver, skills_dir)
+    elif str(spec.get("ao_engine") or "") == "conductor":
+        _opt_problem = _optimizer_problem(str(optimizer_name or ""), skills_dir)
     else:
         _opt_problem = None
     if _opt_problem:
@@ -805,8 +808,11 @@ def _cmd_run(argv):
     # algorithm_skill says; refuse a mismatch so the recorded algorithm is the one that ran.
     if _mode == "agent" and (_agent_driver or str(spec.get("ao_engine") or "") == "conductor") \
             and _resolve_algorithm(spec["algorithm_skill"])[0] != "agent-optimize":
-        _msg = ("--agent-driver drives agent-optimize only; set algorithm_skill: agent-optimize, "
-                "or drop --agent-driver and drive <algo> from your own agent session")
+        _algo = str(spec["algorithm_skill"])
+        _trigger = "--agent-driver" if _agent_driver else "ao_engine: conductor"
+        _msg = (f"{_trigger} drives agent-optimize only, but algorithm_skill is {_algo}; set "
+                f"algorithm_skill: agent-optimize, or drop {_trigger} and drive {_algo} from "
+                "your own agent session")
         print(json.dumps({"error": _msg, "step": "algorithm-preflight"}))
         print(f"error: {_msg}", file=sys.stderr)
         return 2
@@ -1610,11 +1616,20 @@ _MARK = {"ok": ("ok  ", "\033[32m"), "warn": ("warn", "\033[33m"),
          "fail": ("FAIL", "\033[31m"), "skip": ("--  ", "\033[90m")}
 
 
+def _optimizer_registry(skills_dir: Path | None) -> Path:
+    """The registry run-optimizer reads: $CAPEVOLVE_OPTIMIZER_REGISTRY when set and present,
+    else ``<skills_dir>/optimizers/registry.yaml``."""
+    env = os.environ.get("CAPEVOLVE_OPTIMIZER_REGISTRY")
+    if env and Path(env).exists():
+        return Path(env)
+    return Path(skills_dir or ".") / "optimizers" / "registry.yaml"
+
+
 def _optimizer_row(name: str, skills_dir: Path | None) -> dict:
     """The registry row for an optimizer name, or ``{}``. Never raises."""
     if not skills_dir:
         return {}
-    reg = Path(skills_dir) / "optimizers" / "registry.yaml"
+    reg = _optimizer_registry(skills_dir)
     if not reg.exists():
         return {}
     try:
@@ -1632,7 +1647,7 @@ def _registered_optimizers(skills_dir: Path | None) -> list[str]:
     """Names in optimizers/registry.yaml (empty when there is no registry). Never raises."""
     if not skills_dir:
         return []
-    reg = Path(skills_dir) / "optimizers" / "registry.yaml"
+    reg = _optimizer_registry(skills_dir)
     try:
         from .specfile import read_yaml
         data = read_yaml(reg.read_text(encoding="utf-8")) or {}
@@ -1657,6 +1672,13 @@ def _optimizer_problem(name: str, skills_dir: Path | None) -> str | None:
                 f"Known optimizers: {', '.join(known)}.")
     row = _optimizer_row(name, skills_dir)
     tmpl = str(row.get("command_template") or "")
+    if "${" in tmpl:
+        expanded = os.path.expandvars(tmpl).strip()
+        if not expanded or "${" in expanded:
+            var = re.search(r"\$\{(\w+)\}", tmpl)
+            return (f"optimizer {name!r} needs ${var.group(1) if var else 'its command variable'} set "
+                    f"(it is empty), then run again.")
+        tmpl = expanded
     argv0 = next((t for t in tmpl.split() if not t.startswith(("{", "$"))), "")
     binary = Path(argv0).name
     if binary and binary not in ("python3", "python") and not _shutil.which(binary):
