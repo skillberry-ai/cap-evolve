@@ -288,3 +288,44 @@ def test_doctor_reads_the_custom_registry(tmp_path, monkeypatch):
     row = _doctor_opt(tmp_path, monkeypatch, "my-opt")
     assert row["status"] == "ok"
     assert str(reg) in row["detail"]
+
+
+# ---- #1078 r2: argv0 itself is checked (paths work, like run-optimizer) ----
+
+def _script(path):
+    path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def test_registry_row_with_a_path_variable(tmp_path, monkeypatch):
+    _script(tmp_path / "my_wrapper.sh")
+    reg = tmp_path / "reg.yaml"
+    reg.write_text('wrap:\n  command_template: "${WRAP_DIR}/my_wrapper.sh {prompt_text}"\n', encoding="utf-8")
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(reg))
+    sd = REPO / "skills"
+    monkeypatch.setenv("WRAP_DIR", str(tmp_path))
+    assert cli._optimizer_problem("wrap", sd) is None
+    monkeypatch.setenv("WRAP_DIR", str(tmp_path / "missing"))
+    assert cli._optimizer_problem("wrap", sd)
+
+
+def test_generic_command_given_by_path(tmp_path, monkeypatch):
+    monkeypatch.delenv("CAPEVOLVE_OPTIMIZER_REGISTRY", raising=False)
+    sd = REPO / "skills"
+    _script(tmp_path / "my-agent.sh")
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_CMD", f"{tmp_path}/my-agent.sh --dir {{workdir}}")
+    assert cli._optimizer_problem("generic", sd) is None
+    spaced = _script(tmp_path / "my agent.sh")
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_CMD", f"'{spaced}' {{workdir}}")
+    assert cli._optimizer_problem("generic", sd) is None
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_CMD", f"{tmp_path}/nope.sh {{workdir}}")
+    assert cli._optimizer_problem("generic", sd)
+
+
+def test_doctor_fail_row_for_unset_variable_says_export(tmp_path, monkeypatch):
+    monkeypatch.delenv("CAPEVOLVE_OPTIMIZER_REGISTRY", raising=False)
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_CMD", "")
+    monkeypatch.setenv("CAPEVOLVE_GENERIC_CMD", "")
+    row = _doctor_opt(tmp_path, monkeypatch, "generic")
+    assert row["status"] == "fail" and "export" in row["fix"]

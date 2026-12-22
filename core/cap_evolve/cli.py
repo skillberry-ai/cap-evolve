@@ -1679,9 +1679,14 @@ def _optimizer_problem(name: str, skills_dir: Path | None) -> str | None:
             return (f"optimizer {name!r} needs ${var.group(1) if var else 'its command variable'} set "
                     f"(it is empty), then run again.")
         tmpl = expanded
-    argv0 = next((t for t in tmpl.split() if not t.startswith(("{", "$"))), "")
+    import shlex
+    try:
+        tokens = shlex.split(tmpl)
+    except ValueError:
+        tokens = tmpl.split()
+    argv0 = next((t for t in tokens if not t.startswith(("{", "$"))), "")
     binary = Path(argv0).name
-    if binary and binary not in ("python3", "python") and not _shutil.which(binary):
+    if binary and binary not in ("python3", "python") and not _shutil.which(argv0):
         return (f"optimizer {name!r} needs `{binary}` on PATH, and it is not there. "
                 f"{row.get('install_url') or 'Install it'} (or pick another optimizer: "
                 f"{', '.join(known)}).")
@@ -1823,7 +1828,12 @@ def _doctor_checks(project: Path) -> list[dict]:
     else:
         problem = _optimizer_problem(opt, skills_dir)
         if problem:
-            add("optimizer", "fail", problem, str(row.get("install_url") or ""))
+            fix = str(row.get("install_url") or "")
+            if not fix:
+                _v = re.search(r"\$\{(\w+)\}", str(row.get("command_template") or ""))
+                if _v:
+                    fix = f"export {_v.group(1)}=..."
+            add("optimizer", "fail", problem, fix)
         else:
             add("optimizer", "ok", f"{opt} (registry: {reg_path})")
         keys = [k.strip() for k in str(row.get("env_keys") or "").split(",") if k.strip()]
