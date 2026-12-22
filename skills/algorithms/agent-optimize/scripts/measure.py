@@ -376,11 +376,9 @@ def main(argv=None) -> int:
                               "result with a diagnosed cause, not as a 0.000 improvement.")
     (run_dir.root / "measure.json").write_text(json.dumps(payload, indent=2),
                                                encoding="utf-8")
-    try:   # the static export copies dashboard.html; a failure here must not fail the seal
-        from cap_evolve import dashboard
-        dashboard.write_dashboard(run_dir)
-    except Exception as e:  # noqa: BLE001
-        print(f"warning: dashboard.html not written: {type(e).__name__}: {e}", file=sys.stderr)
+    # the static export copies dashboard.html; a failure must not fail measure (or the seal)
+    from cap_evolve import dashboard
+    dashboard.write_dashboard_safe(run_dir)
     print(json.dumps(payload, indent=2))
     return 0
 

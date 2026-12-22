@@ -58,6 +58,7 @@ import digest
 from cap_evolve import (RunDir, eval_index, graph, harness, hypotheses, integrity, optimizer_config, posterior,
                         sched, schema_v2)
 from cap_evolve.candidate_graph import CandidateGraph
+from cap_evolve.dashboard import write_dashboard_safe
 from cap_evolve.rundir import _file_lock
 from cap_evolve import helpers as helpers_mod
 from cap_evolve.specfile import spec_for_run
@@ -697,7 +698,7 @@ def prune(a, ctx):
     for h in digest.hyp_latest(run_dir):
         if h.get("candidate") == tag or h.get("id") == node.get("hypothesis_id"):
             hypotheses.append(run_dir, {**h, "status": "pruned"})
-    ctx.decision("prune", tag, reason=a.reason)
+    ctx.decision("prune", tag, rationale=a.reason, reason=a.reason)
     return 0, {"stage": "pruned", "reason": a.reason}
 
 
@@ -932,16 +933,6 @@ def _keep_rescore_mark(ctx, out):
     mark = prev.get("test_rescore_override")
     if isinstance(mark, dict) and mark.get("used"):
         out["test_rescore_override"] = mark
-def write_dashboard_safe(run_dir) -> None:
-    """Write <run>/dashboard.html after the seal; a failure is logged and never fails the seal."""
-    try:
-        from cap_evolve import dashboard
-        dashboard.write_dashboard(run_dir)
-    except Exception as e:  # noqa: BLE001
-        try:
-            run_dir.log_event("dashboard_write_failed", error=f"{type(e).__name__}: {e}"[:300])
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def finalize(a, ctx):
@@ -958,6 +949,8 @@ def finalize(a, ctx):
         out = {**flat, "champion": ctx.champion(), "completed_from_existing": True, "final": flat}
         _keep_rescore_mark(ctx, out)
         final_path.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
+        ctx.decision("finalize", out["champion"], rationale=(a.reason or None), completed_from_existing=True)
+        write_dashboard_safe(run_dir)
         return 0, out
     champ = ctx.champion()
     d = digest.cand_dir(run_dir, champ)   # the committed snapshot: the bytes the finalize phase seals
