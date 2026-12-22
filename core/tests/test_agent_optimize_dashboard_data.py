@@ -115,7 +115,6 @@ def test_resumed_finalize_writes_dashboard_and_stop(tmp_path, capsys, monkeypatc
 
 
 def test_prune_reason_reaches_the_rationale(tmp_path, capsys, monkeypatch):
-    from cap_evolve import hypotheses  # noqa: F401
     rd, project, _, _ = _run(tmp_path)
     graph.append_node(rd, node_id="cand_1", parents=["cur"], status="proposed", opt_usd_at_propose=1.0)
     sh = Sh(**{"commit.py": (0, "{}", "")})

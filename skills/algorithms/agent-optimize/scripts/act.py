@@ -18,7 +18,8 @@
   prune    TAG --reason R   commit.py --decision reject (driver_judgement), stage `pruned`.
   merge    A B [C..] [--tag T]   merge_n.plan (fold + interaction + probe price); builds
            work/T and records the merge node; the probe it asks for is yours to run (`probe T ...`).
-  finalize [--n-confirm 3] [--n-trials N] [--seal-anyway REASON]   confirm-evaluate the champion's
+  finalize [--n-confirm 3] [--n-trials N] [--seal-anyway REASON]
+           [--reason "<why you stop>"]   confirm-evaluate the champion's
            committed snapshot on full val with fresh seeds, test it against the seed, seal test ONCE
            (phases/finalize), write final.json. A confirm that does not accept refuses to seal unless
            --seal-anyway REASON (then the result is recorded as "no accepted change").
