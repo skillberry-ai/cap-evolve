@@ -10,6 +10,7 @@ instead of treating it as off. Flagged in review of #530; see cli.py's `_cmd_run
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -29,12 +30,20 @@ def _env():
     os.environ["CAPEVOLVE_SKILLS_DIR"] = str(REPO / "skills")
     os.environ["CAPEVOLVE_TOY_DATA"] = str(EXAMPLE)
     os.environ["CAPEVOLVE_MOCK_SCRIPT"] = str(EXAMPLE / "mock_script.json")
+    # claude-code rows need the `claude` CLI on PATH even for --plan-only: put a tiny fake there.
+    fake_bin = Path(tempfile.mkdtemp())
+    fake = fake_bin / "claude"
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    os.environ["PATH"] = f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"
     yield
+    shutil.rmtree(fake_bin, ignore_errors=True)
     os.environ.clear()
     os.environ.update(old)
 
 
-def _build_project(tmp_path: Path, optimizer_usd_per_iter_literal: str) -> tuple[Path, Path]:
+def _build_project(tmp_path: Path, optimizer_usd_per_iter_literal: str,
+                   optimizer: str = "claude-code") -> tuple[Path, Path]:
     """Build a runnable toy_calc project with `optimizer_usd_per_iter` set to the given raw
     YAML literal (e.g. '"0"', '0.0', '4.0')."""
     project = tmp_path / ".capevolve" / "project"
@@ -48,17 +57,20 @@ def _build_project(tmp_path: Path, optimizer_usd_per_iter_literal: str) -> tuple
     spec_text = spec_text.replace(
         old_line, f"optimizer_usd_per_iter: {optimizer_usd_per_iter_literal}"
     )
+    assert "optimizer_skill: mock " in spec_text
+    spec_text = spec_text.replace("optimizer_skill: mock ", f"optimizer_skill: {optimizer} ", 1)
     spec_path = project / "capevolve.yaml"
     spec_path.write_text(spec_text, encoding="utf-8")
     return project, spec_path
 
 
-def _plan(tmp_path: Path, capsys, optimizer_usd_per_iter_literal: str) -> dict:
+def _plan(tmp_path: Path, capsys, optimizer_usd_per_iter_literal: str,
+          optimizer: str = "claude-code") -> dict:
     import json
 
     from cap_evolve import cli
 
-    project, spec_path = _build_project(tmp_path, optimizer_usd_per_iter_literal)
+    project, spec_path = _build_project(tmp_path, optimizer_usd_per_iter_literal, optimizer)
     rc = cli.main(["run", "--spec", str(spec_path), "--project", str(project),
                    "--dashboard", "off", "--plan-only"])
     assert rc == 0
@@ -91,3 +103,9 @@ def test_a_quoted_real_ceiling_still_renders_the_flag(tmp_path, capsys):
     float() the same as its unquoted form."""
     plan = _plan(tmp_path, capsys, '"4.0"')
     assert "--usd-budget 4.0" in plan["optimizer_cmd"], plan["optimizer_cmd"]
+
+
+def test_an_optimizer_without_a_usd_flag_builds_no_flag(tmp_path, capsys):
+    """`mock` has no usd_budget_flag, so even a real ceiling renders no --usd-budget."""
+    plan = _plan(tmp_path, capsys, "4.0", optimizer="mock")
+    assert "--usd-budget" not in plan["optimizer_cmd"], plan["optimizer_cmd"]
