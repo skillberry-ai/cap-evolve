@@ -1672,11 +1672,14 @@ def _optimizer_problem(name: str, skills_dir: Path | None) -> str | None:
                 f"Known optimizers: {', '.join(known)}.")
     row = _optimizer_row(name, skills_dir)
     tmpl = str(row.get("command_template") or "")
-    if "${" in tmpl:
+    if "$" in tmpl:
+        # Same expansion as run-optimizer: both $VAR and ${VAR}.
+        names = [a or b for a, b in re.findall(r"\$\{(\w+)\}|\$(\w+)", tmpl)]
         expanded = os.path.expandvars(tmpl).strip()
-        if not expanded or "${" in expanded:
-            var = re.search(r"\$\{(\w+)\}", tmpl)
-            return (f"optimizer {name!r} needs ${var.group(1) if var else 'its command variable'} set "
+        unset = [n for n in names if n not in os.environ]
+        if names and (unset or not expanded):
+            var = unset[0] if unset else names[0]
+            return (f"optimizer {name!r} needs ${var} set "
                     f"(it is empty), then run again.")
         tmpl = expanded
     import shlex

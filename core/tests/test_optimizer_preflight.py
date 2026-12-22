@@ -310,6 +310,18 @@ def test_registry_row_with_a_path_variable(tmp_path, monkeypatch):
     assert cli._optimizer_problem("wrap", sd)
 
 
+def test_registry_row_with_a_braceless_variable(tmp_path, monkeypatch):
+    _script(tmp_path / "agent.sh")
+    reg = tmp_path / "reg.yaml"
+    reg.write_text('wrap:\n  command_template: "$WRAP_DIR/agent.sh --workdir {workdir}"\n', encoding="utf-8")
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(reg))
+    sd = REPO / "skills"
+    monkeypatch.setenv("WRAP_DIR", str(tmp_path))
+    assert cli._optimizer_problem("wrap", sd) is None
+    monkeypatch.delenv("WRAP_DIR")
+    assert "WRAP_DIR" in cli._optimizer_problem("wrap", sd)
+
+
 def test_generic_command_given_by_path(tmp_path, monkeypatch):
     monkeypatch.delenv("CAPEVOLVE_OPTIMIZER_REGISTRY", raising=False)
     sd = REPO / "skills"
