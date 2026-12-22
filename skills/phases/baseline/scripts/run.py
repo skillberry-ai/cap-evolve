@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -194,6 +195,8 @@ def main(argv=None) -> int:
                 print(f"error: --reuse-baseline {prior} is not a finished run folder "
                       "(needs baseline.json and splits.json); check the path or drop --reuse-baseline.",
                       file=sys.stderr)
+                if not args.resume:
+                    shutil.rmtree(run_dir.root, ignore_errors=True)
                 return 2
             cap_now = Path(args.capability)
             if not cap_now.exists() and (Path(args.project) / args.capability).exists():
@@ -204,9 +207,10 @@ def main(argv=None) -> int:
                 split_seed=None if args.split_ids else args.seed,
                 split_mode=gatecfg.GateConfig.for_run(run_dir).split_mode)
             if changed:
-                run_dir.log_event("baseline_reuse_refused", prior=str(prior), changed=changed)
                 print("error: refusing --reuse-baseline: " + "; ".join(changed)
                       + ". Drop --reuse-baseline to re-score the seed.", file=sys.stderr)
+                if not args.resume:  # leave no half-made run dir for using-cap-evolve to point at
+                    shutil.rmtree(run_dir.root, ignore_errors=True)
                 return 2
             result = harness.reuse_baseline(Path(args.reuse_baseline), run_dir=run_dir)
             splits = run_dir.read_splits()

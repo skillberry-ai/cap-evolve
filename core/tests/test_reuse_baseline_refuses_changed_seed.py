@@ -51,9 +51,7 @@ def test_edited_seed_is_refused(tmp_path):
     r = _run(tmp_path, proj, seed, tmp_path / "new", "--run-ts", "new", "--reuse-baseline", str(prior))
     assert r.returncode == 2
     assert "differs from the prior run's seed" in r.stderr and "Drop --reuse-baseline" in r.stderr
-    assert not (tmp_path / "new" / "run_new" / "baseline.json").exists()
-    events = (tmp_path / "new" / "run_new" / "events.jsonl").read_text()
-    assert "baseline_reuse_refused" in events
+    assert not (tmp_path / "new" / "run_new").exists()
 
 
 def test_changed_num_trials_is_refused(tmp_path):
@@ -62,7 +60,7 @@ def test_changed_num_trials_is_refused(tmp_path):
              "--reuse-baseline", str(prior), "--n-trials", "3")
     assert r.returncode == 2
     assert "num_trials" in r.stderr
-    assert not (tmp_path / "new" / "run_new" / "baseline.json").exists()
+    assert not (tmp_path / "new" / "run_new").exists()
 
 
 def test_unchanged_seed_still_reuses(tmp_path):
@@ -80,7 +78,7 @@ def test_missing_prior_folder_is_a_clean_message(tmp_path):
     assert r.returncode == 2
     assert "Traceback" not in r.stderr and "Traceback" not in r.stdout
     assert len(r.stderr.strip().splitlines()) == 1
-    assert not (tmp_path / "new" / "run_new" / "baseline.json").exists()
+    assert not (tmp_path / "new" / "run_new").exists()
 
 
 def _mode_run(tmp_path, proj, seed, base, ts, mode, *extra):
@@ -97,7 +95,6 @@ def _prior_mode(tmp_path, mode):
 
 
 def test_split_mode_changes_and_pooled_reuse_are_refused(tmp_path):
-    import pytest  # noqa: F401
     for i, (prior_mode, now_mode, msg) in enumerate([
             ("pooled", "legacy", "split_mode is legacy now but the prior baseline was pooled"),
             ("legacy", "pooled", "split_mode is pooled now but the prior baseline was legacy"),
@@ -108,10 +105,68 @@ def test_split_mode_changes_and_pooled_reuse_are_refused(tmp_path):
         r = _mode_run(d, proj, seed, d / "new", "new", now_mode, "--reuse-baseline", str(prior))
         assert r.returncode == 2, (prior_mode, now_mode, r.stderr)
         assert msg in r.stderr
-        assert not (d / "new" / "run_new" / "baseline.json").exists()
+        assert not (d / "new" / "run_new").exists()
 
 
 def test_legacy_to_legacy_reuse_still_works(tmp_path):
     proj, seed, prior = _prior_mode(tmp_path, "legacy")
     r = _mode_run(tmp_path, proj, seed, tmp_path / "new", "new", "legacy", "--reuse-baseline", str(prior))
     assert r.returncode == 0, r.stderr
+
+
+def test_refused_reuse_leaves_no_run_dir_for_using_cap_evolve(tmp_path):
+    proj, seed, prior = _prior(tmp_path)
+    (seed / "prompt.txt").write_text("a different prompt\n")
+    base = tmp_path / "base"
+    shutil.copytree(prior.parent, base)  # the prior run lives in the same base
+    r = _run(tmp_path, proj, seed, base, "--run-ts", "zzz_new", "--reuse-baseline", str(prior))
+    assert r.returncode == 2
+    assert not (base / "run_zzz_new").exists()
+    (base / "project").mkdir()
+    sp = base / "run_prior" / "splits.json"
+    sp.write_text(json.dumps({**json.loads(sp.read_text()), "test_used": True}))  # a finished prior run
+    import importlib.util
+    scripts = REPO / "skills" / "orchestrate" / "using-cap-evolve" / "scripts"
+    sys.path.insert(0, str(scripts))
+    spec = importlib.util.spec_from_file_location("uce_run_refused", scripts / "run.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out = mod.resolve_state(base)
+    assert out["state"] == "finalized"
+    assert out["run"] == str(base / "run_prior")
+    assert "--reuse-baseline" in out["next"]
+
+
+def _old_prior(tmp_path, sealed, n_trials=1, files=()):
+    from cap_evolve import harness
+    prior = tmp_path / "old"
+    (prior / "candidates" / "seed").mkdir(parents=True)
+    (prior / "splits.json").write_text(json.dumps({"test_used": True}))
+    pt = [{"task_id": "a1", "raw": {"n_trials": n_trials}}]
+    val = {"reward": 1.0}
+    if sealed:
+        sd = tmp_path / "sealed"
+        sd.mkdir()
+        (prior / "state.json").write_text(json.dumps({"sealed_dir": str(sd)}))
+        (prior / "baseline.json").write_text(json.dumps({"val": val, "sealed_per_task": True}))
+        (sd / "baseline.json").write_text(json.dumps({"val": {"per_task": pt}}))
+    else:
+        (prior / "state.json").write_text("{}")
+        (prior / "baseline.json").write_text(json.dumps({"val": {**val, "per_task": pt}}))
+    (prior / "rollouts" / "val").mkdir(parents=True)
+    for f in files:
+        (prior / "rollouts" / "val" / f).write_text("{}")
+    return prior, harness
+
+
+def test_older_sealed_prior_uses_recorded_per_task_trials(tmp_path):
+    prior, harness = _old_prior(tmp_path, sealed=True)
+    msgs = harness.reuse_baseline_mismatches(prior, tmp_path / "none", n_trials=3)
+    assert any("num_trials is 3 now but the prior baseline used 1" in m for m in msgs)
+    assert harness.reuse_baseline_mismatches(prior, tmp_path / "none", n_trials=1) == []
+
+
+def test_older_unsealed_prior_ignores_remeasure_trial_files(tmp_path):
+    prior, harness = _old_prior(tmp_path, sealed=False,
+                                files=[f"a1__seed__t{k}.json" for k in range(4)])
+    assert harness.reuse_baseline_mismatches(prior, tmp_path / "none", n_trials=1) == []
