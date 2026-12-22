@@ -69,7 +69,7 @@ def is_metered_optimizer(row: dict | None) -> bool:
 
 def takes_turn_cap(row: dict | None) -> bool:
     """True when the registry row can render ``optimizer_max_turns`` (a non-empty budget_flag)."""
-    return bool(str((row or {}).get("budget_flag", "")).strip())
+    return bool(str((row or {}).get("budget_flag") or "").strip())
 
 
 def is_agentic_optimizer(name: str | None, row: dict | None = None) -> bool:

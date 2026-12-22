@@ -495,7 +495,7 @@ def main(argv=None) -> int:
     # Per-iteration budget cap: render {budget} into the row's budget_flag (e.g.
     # claude-code → "--max-turns N"). Skipped when --budget is unset, the row has no
     # budget_flag, or the row is offline (mock).
-    budget_flag = str(row.get("budget_flag", "")).strip()
+    budget_flag = str(row.get("budget_flag") or "").strip()
     if args.budget is not None and budget_flag and str(row.get("offline", "")).lower() != "true":
         cmd += shlex.split(budget_flag.replace("{budget}", str(int(args.budget))))
     elif args.budget is not None and not budget_flag and str(row.get("offline", "")).lower() != "true":

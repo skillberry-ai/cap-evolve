@@ -58,6 +58,7 @@ from .cache import EvalCache, hash_candidate_dir
 from .harness import (
     note_optimizer_outcome,
     OptimizerContext,
+    _note_unpriced_optimizer,
     move_is_resolved,
     _init_memory_store,
     _live,
@@ -652,6 +653,7 @@ def gepa_loop(
             if isinstance(opt_report, dict):
                 opt_cost_usd = float(opt_report.get("cost_usd") or 0.0)
                 opt_tokens = int(opt_report.get("tokens") or 0)
+                _note_unpriced_optimizer(run_dir, cid, opt_report)
         except Exception as e:  # noqa: BLE001
             opt_error = str(e)
             run_dir.log_event("optimizer_error", candidate=cid, error=opt_error[:500])
