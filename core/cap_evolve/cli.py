@@ -1231,14 +1231,15 @@ def _cmd_run(argv):
         last = proc.stdout
 
     try:
-        payload = _json_payload(last)
+        payload = json.loads(last)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and ("run_dir" in payload or "dashboard" in payload):
         for key in ("run_dir", "dashboard"):
             v = payload.get(key)
             if isinstance(v, str) and v and not os.path.isabs(v) and (workdir / v).exists():
                 payload[key] = str((workdir / v).resolve())
-        last = json.dumps(payload)
-    except (json.JSONDecodeError, AttributeError):
-        pass
+        last = json.dumps(payload, indent=2)
     print(last)
     return done(0)
 
