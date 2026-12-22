@@ -114,7 +114,47 @@ def test_legacy_to_legacy_reuse_still_works(tmp_path):
     assert r.returncode == 0, r.stderr
 
 
-def test_refused_reuse_leaves_no_run_dir_for_using_cap_evolve(tmp_path):
+def test_refused_reuse_with_observer_is_clean(tmp_path):
+    proj, seed, prior = _prior(tmp_path)
+    pkg = tmp_path / "fakepkgs" / "capevolve_telemetry"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        "class _Obs:\n"
+        "    def __getattr__(self, name):\n"
+        "        return lambda *a, **k: None\n"
+        "    def state(self):\n"
+        "        return {'backend': 'fake'}\n"
+        "def load_observers(*a, **k):\n"
+        "    return [_Obs()]\n"
+        "def load_observers_from_state(*a, **k):\n"
+        "    return [_Obs()]\n")
+    spec = tmp_path / "obs_spec.yaml"
+    spec.write_text("observers:\n  - backend: mlflow\n")
+    env_path = os.environ.get("PYTHONPATH", "")
+    old = os.environ.get("PYTHONPATH")
+    os.environ["PYTHONPATH"] = str(tmp_path / "fakepkgs") + (os.pathsep + env_path if env_path else "")
+    try:
+        # _run builds PYTHONPATH from REPO/core only, so pass the fake package via a wrapper env
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path / "fakepkgs"), str(REPO / "core")]),
+                   CAPEVOLVE_CORE=str(REPO / "core"), CAPEVOLVE_SKILLS_DIR=str(REPO / "skills"),
+                   CAPEVOLVE_TOY_DATA=str(EXAMPLE), CAPEVOLVE_MOCK_SCRIPT=str(EXAMPLE / "mock_script.json"))
+        r = subprocess.run(
+            [sys.executable, str(RUN), "--base", str(tmp_path / "new"), "--project", str(proj),
+             "--capability", str(seed), "--run-ts", "new", "--spec", str(spec),
+             "--reuse-baseline", str(prior), "--n-trials", "3"],
+            capture_output=True, text=True, env=env, cwd=tmp_path)
+    finally:
+        if old is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = old
+    assert r.returncode == 2, r.stderr
+    assert "Traceback" not in r.stderr
+    assert "num_trials" in r.stderr
+    assert not (tmp_path / "new" / "run_new").exists()
+
+
+def test_refused_reuse_leaves_no_run_dir_for_using_cap_evolve(tmp_path, monkeypatch):
     proj, seed, prior = _prior(tmp_path)
     (seed / "prompt.txt").write_text("a different prompt\n")
     base = tmp_path / "base"
@@ -127,7 +167,7 @@ def test_refused_reuse_leaves_no_run_dir_for_using_cap_evolve(tmp_path):
     sp.write_text(json.dumps({**json.loads(sp.read_text()), "test_used": True}))  # a finished prior run
     import importlib.util
     scripts = REPO / "skills" / "orchestrate" / "using-cap-evolve" / "scripts"
-    sys.path.insert(0, str(scripts))
+    monkeypatch.syspath_prepend(str(scripts))
     spec = importlib.util.spec_from_file_location("uce_run_refused", scripts / "run.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

@@ -126,6 +126,7 @@ def main(argv=None) -> int:
     from cap_evolve import helper_gate
     helper_gate.for_run(run_dir, Path(args.project))
 
+    discard_run_dir = False
     try:
         try:
             from cap_evolve.specfile import read_yaml
@@ -195,8 +196,7 @@ def main(argv=None) -> int:
                 print(f"error: --reuse-baseline {prior} is not a finished run folder "
                       "(needs baseline.json and splits.json); check the path or drop --reuse-baseline.",
                       file=sys.stderr)
-                if not args.resume:
-                    shutil.rmtree(run_dir.root, ignore_errors=True)
+                discard_run_dir = not args.resume
                 return 2
             cap_now = Path(args.capability)
             if not cap_now.exists() and (Path(args.project) / args.capability).exists():
@@ -209,8 +209,7 @@ def main(argv=None) -> int:
             if changed:
                 print("error: refusing --reuse-baseline: " + "; ".join(changed)
                       + ". Drop --reuse-baseline to re-score the seed.", file=sys.stderr)
-                if not args.resume:  # leave no half-made run dir for using-cap-evolve to point at
-                    shutil.rmtree(run_dir.root, ignore_errors=True)
+                discard_run_dir = not args.resume  # leave no half-made run dir for using-cap-evolve
                 return 2
             result = harness.reuse_baseline(Path(args.reuse_baseline), run_dir=run_dir)
             splits = run_dir.read_splits()
@@ -305,6 +304,9 @@ def main(argv=None) -> int:
         close_observers = getattr(run_dir, "close_observers", None)
         if callable(close_observers):
             close_observers()
+        # Must come after close_observers(): it writes observer_state.json into the run dir.
+        if discard_run_dir:
+            shutil.rmtree(run_dir.root, ignore_errors=True)
 
 
 if __name__ == "__main__":
