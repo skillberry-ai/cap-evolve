@@ -505,7 +505,7 @@ def main(argv=None) -> int:
     # Per-iteration USD cap: render {usd} into the row's usd_budget_flag (e.g.
     # claude-code → "--max-budget-usd N"), enforced natively by the optimizer CLI.
     # Skipped when --usd-budget is unset, the row has no usd_budget_flag, or it's offline.
-    usd_budget_flag = str(row.get("usd_budget_flag", "")).strip()
+    usd_budget_flag = str(row.get("usd_budget_flag") or "").strip()
     if args.usd_budget is not None and usd_budget_flag and str(row.get("offline", "")).lower() != "true":
         cmd += shlex.split(usd_budget_flag.replace("{usd}", f"{float(args.usd_budget):g}"))
     elif args.usd_budget is not None and not usd_budget_flag and str(row.get("offline", "")).lower() != "true":
