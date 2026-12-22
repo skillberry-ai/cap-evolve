@@ -803,8 +803,7 @@ def _cmd_run(argv):
         opt_cmd += f" --model {propose_model}"
     # Per-iteration optimizer cap: run-optimizer maps --budget to the registry row's
     # budget_flag_template (e.g. claude-code → --max-turns N), bounding each step's cost.
-    if spec.get("optimizer_max_turns"):
-        opt_cmd += f" --budget {int(spec['optimizer_max_turns'])}"
+    opt_cmd += _optimizer_cap_args(spec, optimizer_name)
     # Per-iteration optimizer USD cap: run-optimizer maps --usd-budget to the row's
     # usd_budget_flag (e.g. claude-code → --max-budget-usd N), enforced by the optimizer
     # CLI itself. Rows without one (e.g. ibm-bob) ignore it — bound those via
@@ -814,8 +813,6 @@ def _cmd_run(argv):
     # that quotes it as the STRING "0" hits the identical footgun #530 fixed one layer up
     # in benchmarks.yml's `||` chain: bool("0") is True in Python, so a plain truthiness
     # check would render an unintended near-zero --usd-budget instead of treating it as off.
-    if spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0"):
-        opt_cmd += f" --usd-budget {float(spec['optimizer_usd_per_iter'])}"
 
     # Algorithm semantics: the three hill-climb variants are one ``hill-climb``
     # skill selected by ``--focus``. Back-compat: translate the old skill names. An
@@ -1551,7 +1548,8 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
             "note": (f"{opt_name} is an agentic optimizer (many turns/subagents per "
                      "iteration); its cost cannot be priced from tokens up front. "
                      + bound_txt
-                     + " Run once so future estimates calibrate from real spend."),
+                     + (" Run once so future estimates calibrate from real spend." if metered else
+                        " This optimizer reports no $, so bound the run with max_iterations.")),
         }
 
     if runner_usd is None and opt_usd is None and not opt_unknown:
@@ -1696,6 +1694,18 @@ def _cmd_algorithms(argv) -> int:
 #: doctor verdicts, worst-first. ``fail`` blocks a run; ``warn`` never does.
 _MARK = {"ok": ("ok  ", "\033[32m"), "warn": ("warn", "\033[33m"),
          "fail": ("FAIL", "\033[31m"), "skip": ("--  ", "\033[90m")}
+
+
+def _optimizer_cap_args(spec: dict, optimizer_name: str) -> str:
+    """``--budget`` / ``--usd-budget`` for run-optimizer, only for caps this optimizer's row can render."""
+    from . import pricing as _pricing
+    row = _optimizer_row(optimizer_name, _find_skills_dir())
+    out = ""
+    if spec.get("optimizer_max_turns") and _pricing.takes_turn_cap(row):
+        out += f" --budget {int(spec['optimizer_max_turns'])}"
+    if spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0") and row.get("usd_budget_flag"):
+        out += f" --usd-budget {float(spec['optimizer_usd_per_iter'])}"
+    return out
 
 
 def _optimizer_row(name: str, skills_dir: Path | None) -> dict:

@@ -164,3 +164,62 @@ def test_calibrate_shared_spec_uses_recorded_optimizer(tmp_path):
 def test_estimate_turn_cap_note_when_no_budget_flag(tmp_path):
     spec = {"max_iterations": 4, "optimizer_skill": "ibm-bob", "optimizer_max_turns": 10}
     assert "is ignored too" in cli._estimate_core(spec, tmp_path)["optimizer_cost"]["note"]
+
+
+# ---- review r1 fixes -------------------------------------------------------
+
+from test_gepa import _env, _setup  # noqa: E402,F401  (fixtures/helpers reused)
+from test_hc2 import FakeEvaluator, _loop, _optimizer, run_dir  # noqa: E402,F401
+
+
+def _unpriced_events(run_dir):
+    import json
+    p = Path(run_dir.root) / "events.jsonl"
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()
+            if '"optimizer_cost_unpriced"' in x]
+
+
+def test_hc2_logs_unpriced_optimizer_once(run_dir):
+    inner = _optimizer([])
+
+    def opt(workdir, instructions):
+        inner(workdir, instructions)
+        return {"cost_usd": 0.0, "tokens": 500, "unpriced": True}
+
+    _loop(run_dir, FakeEvaluator(), opt)
+    assert len(_unpriced_events(run_dir)) == 1
+
+
+def test_gepa_logs_unpriced_optimizer_once(tmp_path):
+    from cap_evolve import gepa
+    adapter, rd, base = _setup(tmp_path, "gu", max_iterations=4, max_metric_calls=500)
+
+    def opt(workdir, instructions):  # noqa: ARG001
+        return {"cost_usd": 0.0, "tokens": 500, "unpriced": True}
+
+    gepa.gepa_loop(adapter, run_dir=rd, optimizer=opt, seed_val=base, max_metric_calls=400,
+                   max_iterations=3, minibatch_size=3, max_merges=0, seed=0,
+                   gate_kwargs={"mode": "significant", "k_se": 1.0})
+    assert len(_unpriced_events(rd)) == 1
+
+
+def test_takes_turn_cap_handles_null_flag():
+    from cap_evolve.specfile import read_yaml
+    assert not pricing.takes_turn_cap({"budget_flag": None})
+    assert not pricing.takes_turn_cap(read_yaml("budget_flag:\n"))
+    assert pricing.takes_turn_cap({"budget_flag": "--max-turns {budget}"})
+
+
+def test_estimate_note_calibrate_only_when_metered(tmp_path):
+    spec = {"max_iterations": 4, "optimizer_model": "x", "max_optimizer_usd": 20}
+    codex = cli._estimate_core({**spec, "optimizer_skill": "codex"}, tmp_path)["optimizer_cost"]["note"]
+    assert "calibrate from real spend" not in codex and "max_iterations" in codex
+    cc = cli._estimate_core({**spec, "optimizer_skill": "claude-code"}, tmp_path)["optimizer_cost"]["note"]
+    assert "calibrate" in cc
+
+
+def test_cap_args_only_for_rows_that_take_them():
+    bob = cli._optimizer_cap_args({"optimizer_max_turns": 10}, "ibm-bob")
+    assert "--budget" not in bob
+    cc = cli._optimizer_cap_args({"optimizer_max_turns": 10}, "claude-code")
+    assert "--budget 10" in cc
