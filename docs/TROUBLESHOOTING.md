@@ -61,10 +61,15 @@ per run, by design. Start a fresh run dir to finalize again. See [`HONEST_EVAL.m
 latest run under the base is reused). It reopens the run dir instead of failing with
 `FileExistsError`, skips the baseline if it already ran, and picks the loop up at iteration
 N+1 from the current best — completed rollouts, accepted candidates, optimizer spend, and the
-git history are all preserved. If the interrupted run had already finalized (test seal burned),
-resume skips finalize and just regenerates the report, so the held-out number is never scored
-twice. To keep climbing past the original budget, pass a larger `--max-iterations` (or other
-budget flag) alongside `--resume` — explicit budget flags extend the resumed run.
+git history are all preserved. To keep climbing past the original budget of a run that has
+NOT finalized yet, pass a larger `--max-iterations` (or other budget flag) alongside
+`--resume` — explicit budget flags extend the resumed run.
+
+If the run had already finalized (test seal burned, `final.json` written), `--resume` runs no
+more search: it skips finalize and just regenerates the report, so the held-out number is never
+scored twice. Passing a bigger budget to such a run is refused (exit 2): any new best it found
+could never be scored on the sealed test split. To keep searching, start a new run (for example
+seeded from the finalized run's best candidate).
 
 **A gain was rejected by the gate** — expected when the val improvement is within noise
 (Δ ≤ k·SE). Lower `k_se`, add trials (`num_trials`) to shrink SE, or accept that the edit
