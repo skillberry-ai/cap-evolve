@@ -3104,7 +3104,7 @@ def _prior_trajectories(run_dir: RunDir, cid: str, dst: Path) -> int:
         shutil.rmtree(tdir)
     tdir.mkdir(parents=True)
     for f in files:
-        shutil.copyfile(f, tdir / f.name)
+        copy_rollout_for_optimizer(f, tdir / f.name)
     return len(files)
 
 
@@ -3504,6 +3504,28 @@ def resolve_memory(name: str | None) -> MemorySkill:
     return MEMORY_SKILLS.get(str(name or "md-files").strip()) or MEMORY_SKILLS["md-files"]
 
 
+def copy_rollout_for_optimizer(src, dst) -> None:
+    """Copy one rollout file into an optimizer-visible dir, without the score metrics the
+    adapter marked ``optimizer_hidden`` (diagnostics reported for evaluation that must not
+    steer the search). The run dir's own file is untouched, so the dashboard, gate and
+    reports still read them. A file that is not a rollout record (not JSON, no ``score``),
+    or that carries no hidden metric, is copied byte for byte; usable as a ``copytree``
+    ``copy_function``."""
+    src, dst = Path(src), Path(dst)
+    try:
+        rec = json.loads(src.read_text(encoding="utf-8")) if src.suffix == ".json" else None
+    except (OSError, UnicodeDecodeError, ValueError):
+        rec = None
+    sc = rec.get("score") if isinstance(rec, dict) else None
+    metrics = sc.get("metrics") if isinstance(sc, dict) else None
+    if not isinstance(metrics, list) or not any(
+            isinstance(m, dict) and m.get("optimizer_hidden") for m in metrics):
+        shutil.copyfile(src, dst)
+        return
+    sc["metrics"] = [m for m in metrics if not (isinstance(m, dict) and m.get("optimizer_hidden"))]
+    dst.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+
+
 def _copy_step_trajectories(adapter, run_dir: RunDir, workdir: Path, split: str,
                             tag: str | None = None) -> None:
     """Copy ONLY the current best/parent candidate's per-tag rollouts for ``split``
@@ -3543,7 +3565,7 @@ def _copy_step_trajectories(adapter, run_dir: RunDir, workdir: Path, split: str,
                 shutil.rmtree(dst)
             dst.mkdir(parents=True, exist_ok=True)
             for f in files:
-                shutil.copyfile(f, dst / f.name)
+                copy_rollout_for_optimizer(f, dst / f.name)
             return True
         except Exception as e:  # noqa: BLE001
             run_dir.log_event("optimizer_context_warning",
@@ -3588,7 +3610,7 @@ def _copy_step_trajectories(adapter, run_dir: RunDir, workdir: Path, split: str,
         if traj_src.is_dir() and any(traj_src.iterdir()):
             if dst.exists():
                 shutil.rmtree(dst)
-            shutil.copytree(traj_src, dst)
+            shutil.copytree(traj_src, dst, copy_function=copy_rollout_for_optimizer)
     except Exception as e:  # noqa: BLE001
         run_dir.log_event("optimizer_context_warning", what="trajectories", error=str(e)[:300])
 
