@@ -495,16 +495,22 @@ def main(argv=None) -> int:
     # Per-iteration budget cap: render {budget} into the row's budget_flag (e.g.
     # claude-code → "--max-turns N"). Skipped when --budget is unset, the row has no
     # budget_flag, or the row is offline (mock).
-    budget_flag = str(row.get("budget_flag", "")).strip()
+    budget_flag = str(row.get("budget_flag") or "").strip()
     if args.budget is not None and budget_flag and str(row.get("offline", "")).lower() != "true":
         cmd += shlex.split(budget_flag.replace("{budget}", str(int(args.budget))))
+    elif args.budget is not None and not budget_flag and str(row.get("offline", "")).lower() != "true":
+        print(f"warning: run-optimizer: --budget {int(args.budget)} ignored: {name!r} has no "
+              "budget_flag, so there is no turn cap", file=sys.stderr, flush=True)
 
     # Per-iteration USD cap: render {usd} into the row's usd_budget_flag (e.g.
     # claude-code → "--max-budget-usd N"), enforced natively by the optimizer CLI.
     # Skipped when --usd-budget is unset, the row has no usd_budget_flag, or it's offline.
-    usd_budget_flag = str(row.get("usd_budget_flag", "")).strip()
+    usd_budget_flag = str(row.get("usd_budget_flag") or "").strip()
     if args.usd_budget is not None and usd_budget_flag and str(row.get("offline", "")).lower() != "true":
         cmd += shlex.split(usd_budget_flag.replace("{usd}", f"{float(args.usd_budget):g}"))
+    elif args.usd_budget is not None and not usd_budget_flag and str(row.get("offline", "")).lower() != "true":
+        print(f"warning: run-optimizer: --usd-budget {float(args.usd_budget):g} ignored: {name!r} "
+              "has no usd_budget_flag, so there is no $ cap", file=sys.stderr, flush=True)
 
     if not cmd:
         print(json.dumps({"optimizer": name, "error":

@@ -188,7 +188,10 @@ def _parse_optimizer_cost(stdout: str) -> dict | None:
             tokens = c.get("tokens")
             if usd is None and tokens is None:
                 return None
-            return {"cost_usd": float(usd or 0.0), "tokens": int(tokens or 0)}
+            out = {"cost_usd": float(usd or 0.0), "tokens": int(tokens or 0)}
+            if usd is None:
+                out["unpriced"] = True  # tokens but no dollar figure: $ caps cannot see this spend
+            return out
     return None
 
 
@@ -1334,6 +1337,16 @@ def optimizer_from_command(cmd_template: list[str]) -> OptimizerFn:
     # switches optimizer never reuses another optimizer's summaries.
     _run.command = " ".join(cmd_template)  # type: ignore[attr-defined]
     return _run
+
+
+def _note_unpriced_optimizer(run_dir, cid: str, report: dict) -> None:
+    """Log ``optimizer_cost_unpriced`` once per run when an optimizer gave tokens but no dollars."""
+    if (report.get("unpriced") and report.get("tokens")
+            and not getattr(run_dir, "_optimizer_unpriced_logged", False)):
+        run_dir._optimizer_unpriced_logged = True
+        run_dir.log_event("optimizer_cost_unpriced", candidate=cid, tokens=int(report["tokens"]),
+                          note="optimizer reported tokens but no dollar cost; "
+                               "max_optimizer_usd / max_usd cannot bound it")
 
 
 def _record_optimizer_stderr(run_dir, cid: str, text) -> None:
@@ -4141,6 +4154,7 @@ def run_step(
         if isinstance(opt_report, dict):
             opt_cost_usd = float(opt_report.get("cost_usd") or 0.0)
             opt_tokens = int(opt_report.get("tokens") or 0)
+            _note_unpriced_optimizer(run_dir, cid, opt_report)
             _record_optimizer_stderr(run_dir, cid, opt_report.get("stderr"))
     except Exception as e:  # noqa: BLE001
         # A failed proposal (e.g. a transient optimizer/API error) must not abort a
