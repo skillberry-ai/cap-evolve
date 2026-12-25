@@ -318,6 +318,32 @@ def _save_launch_args(run_dir: Path, argv: list[str]) -> None:
 GATE_CONCURRENCY = 8
 
 
+def _keep_lessons_files(workdir: Path, run_dir: Path) -> None:
+    """Fold the agent's end-of-run lessons from the shared working folder into the run folder.
+
+    The next run in the same shared folder overwrites those files, so the run keeps its own
+    copy. The run folder may already have the file (``record_iteration`` folds each committed
+    candidate's lessons into it), so this folds rather than copies: only what the agent wrote
+    below the marker is added, an entry the run copy already has is skipped, and it works
+    whether or not the run file exists yet. Safe to call more than once. A failure is logged
+    as an ``optimizer_context_warning`` event, not swallowed."""
+    from cap_evolve import RunDir, harness
+
+    try:
+        rd = RunDir.open(Path(run_dir))
+    except Exception as exc:  # noqa: BLE001
+        print(f"warning: could not save lessons files: {exc}", file=sys.stderr)
+        return
+    for filename, seed, mark in harness._ACCUMULATORS:
+        try:
+            harness._fold_accumulator(Path(workdir), rd, filename=filename, seed=seed, mark=mark)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                rd.log_event("optimizer_context_warning", what=filename, error=str(exc)[:300])
+            except Exception:  # noqa: BLE001
+                print(f"warning: could not save {filename}: {exc}", file=sys.stderr)
+
+
 def _spec(project: Path, spec_path: Path | None, run_dir: Path | None = None) -> dict:
     from cap_evolve.specfile import read_spec_file, resolve_spec_path
 
@@ -1193,6 +1219,11 @@ def main(argv=None) -> int:
     workdir = _common_parent(run_dir, project)
     ctx, context = _stage_context(run_dir=run_dir, project=project, workdir=workdir,
                                   spec=spec, agent=args.agent)
+    # Save the agent's lessons on EVERY way out (a crash or interrupt too), not only after the
+    # seal. Idempotent: folding twice adds nothing.
+    import atexit
+
+    atexit.register(_keep_lessons_files, workdir, run_dir)
 
     prompt_dir = run_dir / "host"
     prompt_dir.mkdir(parents=True, exist_ok=True)
@@ -1411,7 +1442,9 @@ def main(argv=None) -> int:
             continue
         break
 
+    _keep_lessons_files(workdir, run_dir)
     seal = _seal(run_dir, project, spec, timeout=args.timeout)
+    _keep_lessons_files(workdir, run_dir)
 
     # AFTER the seal on purpose. The abandoned round's evals were still running when the agent
     # exited — on run 32814848187 its table landed 14 minutes later, during measure.py — so a
