@@ -1,0 +1,14 @@
+# Overlay the rfe_creator adapter deep-merges onto BOTH upstream eval configs
+# (fullsend-ai/rfe-creator's eval.yaml and eval-initiative.yaml) at run time, through
+# RFE_EVAL_OVERLAY — NOT vendoring those upstream files (public but unlicensed; see
+# ci/benchmarks/rfe-creator/README.md). This repo's own original content: a runner model
+# downgrade for CI cost. run_suite.sh also sets RFE_RUNNER_MODEL from the dispatch's
+# agent model, which takes precedence over models.skill/subagent here.
+#
+# No reward: here. The adapter composes the scalar reward itself from the per-judge
+# verdicts (benchmarks/rfe_creator/template/adapter.py compose_reward); the eval config's
+# own reward: block is only recorded (raw.harness_reward), so a formula here would change
+# nothing cap-evolve optimizes.
+models:
+  skill: aws/claude-haiku-4-5
+  subagent: aws/claude-haiku-4-5
