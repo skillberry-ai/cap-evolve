@@ -305,8 +305,8 @@ split_test: 0.25
   <div class="row">
     <div class="col">
       <div class="term"><span class="name">stats.stderr(xs)</span><span class="kind">per task, over trials</span><div class="def">sample SD ÷ √n. t2 = [1,0,1,1] → SD 0.5, n 4 → <b>0.25</b></div></div>
-      <div class="term amber mt"><span class="name">stats.combined_stderr</span><span class="kind">whole split</span><div class="def">Mixes two error sources of the split mean.</div></div>
-      <div class="formula" style="font-size:18px">between² = var(task means) / n<br>within²  = Σ SE_t² / n²<br>SE = √(between² + within²)</div>
+      <div class="term amber mt"><span class="name">stats.combined_stderr</span><span class="kind">whole split</span><div class="def">Trial-noise SE of the split mean over these tasks.</div></div>
+      <div class="formula" style="font-size:18px">SE = √(Σ SE_t²) / n<br>(tasks with 1 trial: noise estimated from the others)</div>
     </div>
     <div class="col">
       <table class="tight">
@@ -314,9 +314,8 @@ split_test: 0.25
         <tr><td>task means</td><td><code>1.00, 0.75, 0.25</code></td></tr>
         <tr><td>task SEs</td><td><code>0.00, 0.25, 0.25</code></td></tr>
         <tr><td>split mean</td><td><code>0.667</code></td></tr>
-        <tr><td>between² = 0.1458 / 3</td><td><code>0.0486</code></td></tr>
-        <tr><td>within² = 0.125 / 9</td><td><code>0.0139</code></td></tr>
-        <tr><td><b>SE</b> = √0.0625</td><td><b class="amber">0.25</b></td></tr>
+        <tr><td>Σ SE_t² = 0 + 0.0625 + 0.0625</td><td><code>0.125</code></td></tr>
+        <tr><td><b>SE</b> = √0.125 / 3</td><td><b class="amber">0.118</b></td></tr>
       </table>
       <div class="callout mt" style="font-size:18px">Rule of thumb from <code>GateDecision.resolvable_effect_size</code>: a round can resolve effects of about <b>2·SE</b>, no smaller.</div>
     </div>
@@ -324,12 +323,12 @@ split_test: 0.25
   <p class="small muted">Source: core/cap_evolve/stats.py · gate.GateDecision · test_core.py</p>
   <aside class="notes" lang="en">
     <p><span class="time">[7:50–8:50]</span> Standard error answers one question: if I measured this again, how much would the mean move? stats.stderr is the textbook version: the sample standard deviation divided by the square root of n. For t2 that is 0.5 over 2, so 0.25.</p>
-    <p>For a whole split, the mean has two sources of error. Between-task error: tasks differ, and a different set of tasks would give a different mean. Within-task error: each task mean is itself noisy because it comes from a few trials. combined_stderr adds the two squares and takes the root. In the example the total SE is 0.25 on a mean of 0.667. That is a wide error bar, and that is honest for three tasks.</p>
+    <p>For a whole split we ask: if the same tasks were measured again with fresh trials, how much would the mean move? Each task mean has its own trial error. The tasks are independent, so combined_stderr adds the squared task errors and takes the root, then divides by the number of tasks. In the example the total SE is 0.118 on a mean of 0.667. We do not add the spread between tasks on top, because that spread already contains the trial noise, and adding it would count the noise twice. If every task agrees with itself across a few trials, the SE does not drop to 0, because that can be chance. It keeps the between-task SE as a floor.</p>
     <p>Every gate decision also carries resolvable_effect_size, which is 2 times SE. It tells the reader, before the delta, what size of effect this round could even detect. This came from tau2 airline: four runs of null results were read as "bad edits" when the gate simply could not see effects that small.</p>
   </aside>
   <aside class="notes" lang="he">
     <p><span class="time">[7:50–8:50]</span> standard error עונה על שאלה אחת: אם אמדוד שוב, כמה הממוצע יזוז? stats.stderr היא הגרסה של ספר הלימוד: סטיית התקן של המדגם חלקי שורש n. ל-t2 זה 0.5 חלקי 2, כלומר 0.25.</p>
-    <p>לממוצע של split שלם יש שני מקורות שגיאה. שגיאה בין משימות: משימות שונות זו מזו, וקבוצת משימות אחרת הייתה נותנת ממוצע אחר. שגיאה בתוך משימה: כל ממוצע של משימה רועש בעצמו, כי הוא בא מכמה trials בלבד. combined_stderr מחבר את שני הריבועים ומוציא שורש. בדוגמה ה-SE הכולל הוא 0.25 על ממוצע של 0.667. זה טווח שגיאה רחב, וזה כן עבור שלוש משימות.</p>
+    <p>לגבי split שלם שואלים: אם נמדוד שוב את אותן משימות עם trials חדשים, כמה הממוצע יזוז? לכל ממוצע משימה יש שגיאת trials משלו. המשימות בלתי תלויות, ולכן combined_stderr מחבר את ריבועי השגיאות, מוציא שורש ומחלק במספר המשימות. בדוגמה ה-SE הכולל הוא 0.118 על ממוצע של 0.667. לא מוסיפים את הפיזור בין המשימות, כי הוא כבר כולל את רעש ה-trials, והוספה שלו הייתה סופרת אותו פעמיים. אם כל משימה מסכימה עם עצמה בכמה trials, ה-SE לא יורד ל-0, כי זה יכול להיות מקרי. נשאר רצפה של ה-SE בין המשימות.</p>
     <p>כל החלטת gate נושאת גם resolvable_effect_size, שהוא פעמיים SE. הוא אומר לקורא, עוד לפני הדלתא, איזה גודל אפקט הסבב הזה בכלל יכול לזהות. זה הגיע מ-tau2 airline: ארבע ריצות עם תוצאות אפס נקראו כ"עריכות גרועות", כשבפועל ה-gate פשוט לא יכול היה לראות אפקטים כל כך קטנים.</p>
   </aside>
 </section>
