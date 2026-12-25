@@ -257,8 +257,10 @@ class Adapter(CapabilityAdapter):
 
 # ---------------------------------------------------------------------- gold-safe feedback
 
-def _calls_with_results(messages: list) -> list:
-    """[(name, arguments, parsed_result)] for every assistant tool call, paired BY POSITION."""
+def _calls_with_status(messages: list) -> list:
+    """[(name, arguments, parsed_result, errored)] for every assistant tool call, paired BY
+    POSITION. ``errored`` is tau2's own ToolMessage.error flag (or an "Error..." result): the
+    tool refused the call."""
     out = []
     i = 0
     while i < len(messages):
@@ -267,15 +269,17 @@ def _calls_with_results(messages: list) -> list:
         results = []
         j = i + 1
         while j < len(messages) and messages[j].get("role") == "tool":
-            results.append(messages[j].get("content"))
+            results.append(messages[j])
             j += 1
         for n, tc in enumerate(calls):
-            res = results[n] if n < len(results) else None
+            msg = results[n] if n < len(results) else {}
+            res = msg.get("content")
+            errored = msg.get("error") is True or (isinstance(res, str) and res.startswith("Error"))
             try:
                 res = json.loads(res) if isinstance(res, str) else res
             except ValueError:
                 pass
-            out.append((tc.get("name"), tc.get("arguments") or {}, res))
+            out.append((tc.get("name"), tc.get("arguments") or {}, res, errored))
         i = j if calls else i + 1
     return out
 
@@ -296,13 +300,41 @@ def _payment_ids_in(value) -> list:
     return []
 
 
+def _covers(mine, gold) -> bool:
+    """True when the agent's value holds every gold value: dicts may carry EXTRA keys, lists must
+    match element by element, scalars must be equal. tau2's action check compares exactly, so an
+    extra key (e.g. ``origin`` on a flight, ``type`` on a payment) fails it while changing nothing
+    in the database. Reads gold values only to compare; never prints them."""
+    if isinstance(gold, dict):
+        return isinstance(mine, dict) and all(k in mine and _covers(mine[k], v)
+                                              for k, v in gold.items())
+    if isinstance(gold, list):
+        return (isinstance(mine, list) and len(mine) == len(gold)
+                and all(_covers(a, b) for a, b in zip(mine, gold)))
+    return mine == gold
+
+
+def _scored_components(ri: dict) -> list:
+    """The components that make up this trial's reward, in tau2's order (``reward_basis``; falls
+    back to the ``reward_breakdown`` keys). Empty when tau2 recorded neither."""
+    basis = ri.get("reward_basis") or list((ri.get("reward_breakdown") or {}).keys())
+    return [str(getattr(b, "value", b)).upper() for b in basis]
+
+
 def _feedback(ri: dict, messages: list) -> str:
-    calls = _calls_with_results(messages)
+    calls_s = _calls_with_status(messages)
+    calls = [(n, a, r) for n, a, r, _ in calls_s]
     lines = [f"reward={float(ri.get('reward') or 0.0):.2f}"]
     db = ri.get("db_check") or {}
     if db and not db.get("db_match"):
         lines.append("DB check FAILED: the final database differs from the expected end state.")
     available = _profile_payment_ids(calls)
+    # ACTION checks count toward the reward only when ACTION is in the task's reward_basis (at the
+    # pinned tau2 every airline task is scored on DB + COMMUNICATE); otherwise their lines are labeled as not
+    # counting and come last, so the label covers only them.
+    scored = _scored_components(ri)
+    actions_count = not scored or "ACTION" in scored
+    action_lines: list = []
     for chk in ri.get("action_checks") or []:
         if chk.get("action_match"):
             continue
@@ -310,14 +342,24 @@ def _feedback(ri: dict, messages: list) -> str:
         name = act.get("name")
         gold_args = act.get("arguments") or {}
         keys = act.get("compare_args") or list(gold_args)
-        mine = [a for n, a, _ in calls if n == name]
+        mine = [(a, err) for n, a, _, err in calls_s if n == name]
         if not mine:
-            lines.append(f"{name}: expected call was never made by the agent.")
+            action_lines.append(f"{name}: expected call was never made by the agent.")
             continue
-        last = mine[-1]
-        diffs = [k for k in keys if last.get(k) != gold_args.get(k)]
+        # The last call the tool accepted (a refused call changed nothing); the last call when
+        # every one was refused.
+        last = ([a for a, err in mine if not err] or [a for a, _ in mine])[-1]
+        diffs = [k for k in keys if not _covers(last.get(k), gold_args.get(k))]
         if not diffs:
-            lines.append(f"{name}: called, but no call matched the required arguments.")
+            if any(last.get(k) != gold_args.get(k) for k in keys):
+                # Every required value is there; the call only adds keys, which the exact-match
+                # check rejects. Reported only when actions are scored.
+                if actions_count:
+                    action_lines.append(f"{name}: your last accepted call held every required value; it "
+                                        "only added extra fields, which the exact-match action "
+                                        "check rejects.")
+            else:
+                action_lines.append(f"{name}: called, but no call matched the required arguments.")
             continue
         for k in diffs:
             val = last.get(k, "<missing>")
@@ -326,7 +368,7 @@ def _feedback(ri: dict, messages: list) -> str:
                 bad = [p for p in _payment_ids_in(val) if p not in available]
                 if bad:
                     msg += f" ({bad} not on the user's profile; available={available})"
-            lines.append(msg + ".")
+            action_lines.append(msg + ".")
     comm = [c for c in (ri.get("communicate_checks") or []) if not c.get("met")]
     if comm:
         said = " ".join(str(m.get("content") or "") for m in messages if m.get("role") == "assistant")
@@ -342,4 +384,10 @@ def _feedback(ri: dict, messages: list) -> str:
     for chk in ri.get("nl_assertions") or []:
         if not chk.get("met"):
             lines.append("a natural-language assertion about the conversation was not met.")
+    if action_lines:
+        if not actions_count:
+            lines.append("action checks below do NOT count toward this task's reward (it is scored "
+                         "on " + "/".join(scored) + "); use them only as a clue to a "
+                         "wrong or missing write:")
+        lines.extend(action_lines)
     return "\n".join(lines)

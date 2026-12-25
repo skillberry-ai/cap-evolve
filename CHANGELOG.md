@@ -56,6 +56,18 @@ All notable changes to cap-evolve are documented here. The format follows
 - Kept from #880: the diversity gate compares ADDED lines, a P2 job gets one in-thread retry, tau2 native-sim result files are named by
   process, thread and a random suffix.
 ### Fixed
+- tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
+  pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
+  it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters
+  (`examples/sierra_airline/direct`, `examples/sierra_airline/blackbox`, `examples/airline`, `template`) a passing
+  trial carries no action lines and a failing one labels them as not counting. With no basis recorded, actions
+  count.
+  - `examples/sierra_airline/direct` and `/blackbox`: an argument that holds every gold value and only adds keys is
+    not reported as wrong, and only calls the tool accepted are judged (refused ones when every call was refused).
+  - `examples/airline`: "See the per-action detail below" appears only when such detail follows; otherwise the
+    feedback lists the agent's own writes, as the template does.
+  - `examples/airline` and `template`: a trial with no graded check (e.g. MAX_STEPS) states tau2's
+    `reward_info.info.note`, whatever its `reward_basis`.
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

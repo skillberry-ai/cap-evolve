@@ -999,10 +999,15 @@ class Adapter(CapabilityAdapter):
         # least actionable signal this adapter can emit. tau2 records the reason in
         # reward_info["info"]["note"]; surface it and say plainly that the rollout is not evidence
         # about the policy or the tools. Measured: 1 of 170 failures, cause "max_steps".
+        # Keyed on the checks being absent, since some tau2 versions keep the task's
+        # reward_basis (e.g. ["DB"]) on a MAX_STEPS trial.
         note = ((reward_info.get("info") or {}) or {}).get("note")
-        if note and not reward_info.get("db_check") and not reward_info.get("reward_basis"):
+        graded = any(reward_info.get(k) for k in (
+            "db_check", "action_checks", "communicate_checks", "nl_assertions", "env_assertions"))
+        if note and not graded:
             lines.append(
-                f"The rollout did not complete: {note} Every graded check is therefore null, so "
+                f"The rollout did not complete: {str(note).rstrip('.')}. Every graded check is "
+                "therefore null, so "
                 "this zero says nothing about the policy or the tools - do not optimise against "
                 "it. If it recurs on one task, that task needs more steps or a shorter path, not "
                 "a different edit."
@@ -1019,8 +1024,11 @@ class Adapter(CapabilityAdapter):
         db_mismatch = db_check is not None and not db_check.get("db_match", True)
 
 
-        # Action checks: localize each failed action at the ARGUMENT level.
+        # Action checks: localize each failed action at the ARGUMENT level. Not reported on a
+        # passing trial whose reward does not include ACTION: there is nothing to fix.
         action_checks = reward_info.get("action_checks") or []
+        if basis and "ACTION" not in basis and reward >= 1.0:
+            action_checks = []
         details: list[str] = []
         for ac in action_checks:
             if ac.get("action_match", True):
