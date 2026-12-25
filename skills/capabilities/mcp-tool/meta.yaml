@@ -1,6 +1,7 @@
 component: capability
 name: mcp-tool
 summary: Optimize an MCP toolset where the server is external — only documentation (descriptions/params/examples) and adding/removing tools are permitted.
+owns: [tools.json, policy.json, "tools/*"]   # files this capability edits; read-only to a run that does not select it
 entry: scripts/run.py
 abstract: scripts/abstract.py
 check: scripts/check.py

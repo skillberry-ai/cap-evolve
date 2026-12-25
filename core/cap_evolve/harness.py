@@ -4172,6 +4172,12 @@ def run_step(
                                 opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
                                 optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
 
+    # A change to a file only an UNSELECTED capability owns is logged, never undone: the
+    # optimizer was told the file is read-only, and the paid-for candidate is measured as
+    # produced. A hard lock is ``protected_paths``.
+    from . import capability_scope
+    capability_scope.log_violations(run_dir, cid, ctx.capabilities, parent_dir, workdir)
+
     # The capability's OWN validity rules, checked here (still before the gate, and
     # before any rollout is paid for) rather than left to prose the optimizer may skip.
     # An invalid artifact's score measures a broken candidate, not the edit, so the
@@ -4680,7 +4686,7 @@ _CAP_EDIT_SPACE = {
 }
 
 
-def _capability_brief(capabilities) -> str:
+def _capability_brief(capabilities, root: Path | None = None) -> str:
     """A compact 'what you are allowed to edit' block for the optimizer prompt.
 
     ``capabilities`` is the list from the spec (e.g. ``["system-prompt", "tools"]``).
@@ -4688,6 +4694,7 @@ def _capability_brief(capabilities) -> str:
     pointer to the full capability SKILL.md so the optimizer can use the whole
     edit space (e.g. composite tools) rather than guessing from the files alone.
     Returns "" when no capabilities are known (older callers) so behavior is additive.
+    ``root`` (the parent candidate) lets the read-only note name real files, not globs.
     """
     caps = [c for c in (capabilities or []) if c]
     if not caps:
@@ -4713,6 +4720,13 @@ def _capability_brief(capabilities) -> str:
             # The full skill is copied into the workdir at ./guidance/<c>/ (see
             # run_step) so the optimizer can read it without leaving its dir.
             lines.append(f"  - Full guidance (read it): ./guidance/{c}/SKILL.md")
+    # The files of every capability the spec did NOT select are read-only. Stated here, before
+    # the turn, because a candidate is not changed after the optimizer has been paid for it.
+    from . import capability_scope
+    files = capability_scope.candidate_files(root) if root is not None and Path(root).is_dir() else None
+    scope_note = capability_scope.brief(capability_scope.resolve(caps), files)
+    if scope_note:
+        lines += ["", scope_note]
     return "\n".join(lines)
 
 
@@ -5123,10 +5137,8 @@ def _capabilities_root() -> Path:
     repo's own ``skills/`` (running from source). An installed tree does not sit next
     to this module, so resolving only relative to ``__file__`` silently finds nothing —
     and a capability we cannot find is a capability whose rules go unenforced."""
-    env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
-    if env and (Path(env) / "capabilities").is_dir():
-        return Path(env) / "capabilities"
-    return Path(__file__).resolve().parents[2] / "skills" / "capabilities"
+    from . import capability_scope
+    return capability_scope.capabilities_root()
 
 
 def _load_capability_abstract(name: str, tag: str) -> tuple:
@@ -5516,7 +5528,8 @@ def _focus_instructions(current_val: SplitResult, focus_ids, label: str,
                         seed_empty: bool | None = None,
                         target_reader: str = "", run_dir=None, optimizer=None,
                         feedback_budget: "feedback_digest.Budget | None" = None,
-                        split: str = "val", gate_val: SplitResult | None = None) -> str:
+                        split: str = "val", gate_val: SplitResult | None = None,
+                        parent_dir: Path | None = None) -> str:
     """Render one iteration's INSTRUCTIONS by substituting dynamic blocks into the
     optimizer-instructions template. ``run_dir`` enables the full-feedback files and, with the
     run's ``optimizer``, the feedback summaries (``feedback_digest``); without them long entries
@@ -5557,7 +5570,9 @@ def _focus_instructions(current_val: SplitResult, focus_ids, label: str,
     failures = _failures_block(always_fail, flaky, errored, run_dir=run_dir, optimizer=optimizer,
                                budget=feedback_budget)
     passing = _passing_block(protect) if history_enabled() else ""
-    cap = _capability_brief(capabilities)
+    if parent_dir is None and run_dir is not None:
+        parent_dir = run_dir.candidate_dir(run_dir.best_id or "seed")
+    cap = _capability_brief(capabilities, root=parent_dir)
     split_mode = gatecfg.GateConfig.for_run(run_dir).split_mode if run_dir is not None else ""
     algo = _algorithm_brief(
         gate_val if (on == "train" and gate_val is not None) else current_val, algorithm,
@@ -5770,7 +5785,7 @@ class OptimizerContext:
     # per-iteration contract that instructions() wraps around it. Each returns "" when it
     # has nothing to say, so a caller can concatenate unconditionally.
 
-    def capability_brief(self) -> str:
+    def capability_brief(self, root: Path | None = None) -> str:
         """What the capability is and the FULL allowed edit space, per declared capability.
 
         Carries ``_CAP_EDIT_SPACE`` — including the measured "highest-leverage edit is a new
@@ -5778,7 +5793,7 @@ class OptimizerContext:
         rule can" guidance. A prompt that omits this is how an optimizer with tool code in
         scope spends every round rewording prose.
         """
-        return _capability_brief(list(self.capabilities))
+        return _capability_brief(list(self.capabilities), root=root)
 
     def reader_brief(self) -> str:
         """Who consumes the capability at runtime, and what that implies for the edit.
@@ -5897,7 +5912,8 @@ class OptimizerContext:
             algorithm=algorithm, instructions_file=self.instructions_file,
             bench_repo=self.bench_repo, optimizer_name=self.optimizer_name,
             seed_empty=seed_empty, target_reader=self.target_reader, run_dir=run_dir,
-            optimizer=optimizer, feedback_budget=feedback_budget, split=split, gate_val=gate_val)
+            optimizer=optimizer, feedback_budget=feedback_budget, split=split, gate_val=gate_val,
+            parent_dir=parent_dir)
         return (text.rstrip() + "\n\n" + extra.strip() + "\n") if extra.strip() else text
 
 

@@ -21,6 +21,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 ADAPTER = REPO / "benchmarks" / "tau2" / "template" / "adapter.py"
 
@@ -53,13 +55,28 @@ def _load_adapter_module():
         ("tau2.utils", types.ModuleType("tau2.utils")),
         ("tau2.utils.llm_utils", llm_utils),
     ):
-        sys.modules.setdefault(name, mod)
+        # ASSIGN, never setdefault (same trap test_tau2_native_sims documents): under xdist
+        # another file's tau2 stub may already sit in this worker's sys.modules. The
+        # _isolated_tau2_modules fixture below puts sys.modules back afterwards.
+        sys.modules[name] = mod
 
     spec = importlib.util.spec_from_file_location("_tau2_adapter_cost", ADAPTER)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+@pytest.fixture(autouse=True)
+def _isolated_tau2_modules():
+    """Put every ``tau2*`` entry in ``sys.modules`` back the way it was (see test_tau2_native_sims)."""
+    before = {k: v for k, v in sys.modules.items() if k == "tau2" or k.startswith("tau2.")}
+    try:
+        yield
+    finally:
+        for k in [k for k in sys.modules if k == "tau2" or k.startswith("tau2.")]:
+            del sys.modules[k]
+        sys.modules.update(before)
 
 
 class _Msg:

@@ -1,0 +1,271 @@
+"""A spec's ``capabilities:`` bounds what the optimizer is told it may edit.
+
+Proved here, zero-API:
+
+* each capability declares the files it owns; a file only an UNSELECTED capability owns is
+  out of scope, unclaimed files (reference sources, scratch) are not this module's business;
+* the optimizer's capability brief — the one every algorithm and agent-optimize's host use —
+  names the out-of-scope files as read-only BEFORE the turn;
+* agent-optimize's editable-surface listing no longer offers them as "fair game";
+* a candidate that edits one anyway is LOGGED and otherwise measured exactly as produced:
+  nothing changes a candidate after its optimizer turn was paid for.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+CORE = REPO / "core"
+EXAMPLE = REPO / "benchmarks" / "toy" / "examples" / "calc"
+HOST = REPO / "skills" / "algorithms" / "agent-optimize" / "scripts" / "host.py"
+sys.path.insert(0, str(CORE))
+
+from cap_evolve import capability_scope as cs
+
+
+@pytest.fixture(autouse=True)
+def _env():
+    old = dict(os.environ)
+    os.environ["CAPEVOLVE_CORE"] = str(CORE)
+    os.environ["CAPEVOLVE_TOY_DATA"] = str(EXAMPLE)
+    yield
+    os.environ.clear()
+    os.environ.update(old)
+
+
+# --- the scope ---------------------------------------------------------------
+
+def test_every_capability_declares_its_files():
+    for cap in cs.known_capabilities():
+        assert cs.default_owns(cap), f"{cap}/meta.yaml has no owns: list"
+
+
+def test_prompt_only_run_puts_tools_out_of_scope():
+    s = cs.resolve(["system-prompt"])
+    assert s.active
+    assert s.classify("tools/tools.py") == "out"
+    assert s.classify("tools.json") == "out"
+    assert s.classify("policy/policy.md") == "in"
+    assert s.classify("prompt.txt") == "in"
+    # unclaimed: protected_paths' job, not this one
+    assert s.classify("reference/data_model.py") == "unclaimed"
+    # harness scratch is never a capability file
+    assert s.classify("CLAUDE.md") == "unclaimed"
+    assert s.classify("guidance/tools/SKILL.md") == "unclaimed"
+
+
+def test_tools_only_run_puts_the_policy_out_of_scope():
+    s = cs.resolve(["tools"])
+    assert s.classify("policy/policy.md") == "out"
+    assert s.classify("tools/tools.py") == "in"
+
+
+def test_nothing_to_enforce():
+    assert not cs.resolve([]).active                              # no selection
+    assert not cs.resolve(["skill-package"]).active               # the package is everything
+    both = cs.resolve(["system-prompt", "tools"])
+    assert both.classify("tools/x.py") == "in" and both.classify("policy/p.md") == "in"
+    # an unselected skill-package's catch-all must not lock every file
+    assert cs.resolve(["tools"]).classify("README.md") == "unclaimed"
+
+
+def test_out_of_scope_lists_added_modified_deleted(tmp_path):
+    p, c = tmp_path / "p", tmp_path / "c"
+    for d in (p, c):
+        (d / "tools").mkdir(parents=True)
+        (d / "prompt.txt").write_text("x")
+    (p / "tools" / "a.py").write_text("a")
+    (p / "tools" / "gone.py").write_text("g")
+    shutil.copy(p / "tools" / "gone.py", c / "tools" / "gone.py")
+    (c / "tools" / "a.py").write_text("A")
+    (c / "tools" / "new.py").write_text("n")
+    (c / "tools" / "gone.py").unlink()
+    (c / "prompt.txt").write_text("y")                            # in scope: not reported
+    got = {h["path"]: h["change"] for h in cs.out_of_scope(cs.resolve(["system-prompt"]), p, c)}
+    assert got == {"tools/a.py": "modified", "tools/new.py": "added", "tools/gone.py": "deleted"}
+
+
+# --- what the optimizer is told ------------------------------------------------
+
+def test_capability_brief_names_the_read_only_files(tmp_path):
+    from cap_evolve import harness
+    b = harness._capability_brief(["system-prompt"])
+    assert "Read-only" in b and "`tools/*`" in b and "`policy/*`" not in b.split("Read-only")[1]
+    # prompt + tools: mcp-tool's files are the same as tools', so they are NOT read-only
+    assert "`tools/*`" not in harness._capability_brief(["system-prompt", "tools"])
+    # with the parent candidate: the REAL files, and silence when none is read-only
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "tools.py").write_text("t")
+    (tmp_path / "prompt.txt").write_text("p")
+    b = harness._capability_brief(["system-prompt"], root=tmp_path)
+    assert "`tools/tools.py`" in b and "harness.json" not in b
+    (tmp_path / "tools" / "tools.py").unlink()
+    assert "Read-only" not in harness._capability_brief(["system-prompt"], root=tmp_path)
+
+
+def _host_editable(run: Path, project: Path, caps: list[str]) -> list[str]:
+    """host._editable_files, in a subprocess: its scripts/ dir holds generic module names
+    (policy.py, run.py, check.py) that would shadow other tests' imports in this process."""
+    import subprocess
+    code = ("import json, sys, importlib.util; from pathlib import Path\n"
+            f"sys.path[:0] = [{str(HOST.parent)!r}, {str(CORE)!r}]\n"
+            f"s = importlib.util.spec_from_file_location('h', {str(HOST)!r})\n"
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+            f"print(json.dumps(m._editable_files(Path({str(run)!r}), Path({str(project)!r}), "
+            f"{{'capabilities': {caps!r}}})))\n")
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_agent_optimize_surface_leaves_out_of_scope_files_out(tmp_path):
+    seed = tmp_path / "run" / "candidates" / "seed"
+    (seed / "policy").mkdir(parents=True)
+    (seed / "tools").mkdir()
+    (seed / "reference").mkdir()
+    (seed / "policy" / "policy.md").write_text("p")
+    (seed / "tools" / "tools.py").write_text("t")
+    (seed / "reference" / "data_model.py").write_text("r")
+    run = tmp_path / "run"
+    files = _host_editable(run, tmp_path, ["system-prompt"])
+    assert files == ["policy/policy.md", "reference/data_model.py"]
+    assert "tools/tools.py" in _host_editable(run, tmp_path, ["system-prompt", "tools"])
+
+
+# --- an out-of-scope edit is logged, never undone ------------------------------
+
+def test_run_step_logs_and_does_not_touch_the_candidate(tmp_path):
+    """A prompt-only spec and an optimizer that also rewrites a tools file."""
+    from cap_evolve import Budget, RunDir, harness
+    spec = importlib.util.spec_from_file_location("toy_calc_adapter", EXAMPLE / "adapter.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    adapter = mod.Adapter()
+    seed = tmp_path / "seed"
+    shutil.copytree(EXAMPLE / "capability", seed)
+    (seed / "tools").mkdir()
+    (seed / "tools" / "tools.json").write_text('{"tools": []}\n')
+    rd = RunDir.create(tmp_path / ".capevolve", ts="r", budget=Budget(max_iterations=3, stall=2))
+    harness.ensure_splits(adapter, rd, seed=0)
+    base = harness.baseline(adapter, seed, run_dir=rd)
+    def opt(wd, instructions):
+        p = wd / "prompt.txt"
+        p.write_text(p.read_text() + "\n[CALC] Compute and output only the number.\n")
+        (wd / "tools" / "tools.json").write_text('{"tools": [{"name": "OUT_OF_SCOPE"}]}\n')
+
+    ctx = harness.OptimizerContext(capabilities=("system-prompt",))
+    step = harness.run_step(adapter, run_dir=rd, parent_dir=seed, optimizer=opt,
+                            instructions="fix", current_val=base, ctx=ctx)
+    events = [json.loads(ln) for ln in (rd.root / "events.jsonl").read_text().splitlines() if ln.strip()]
+    viol = [e for e in events if e.get("kind") == "capability_scope_violation"]
+    assert len(viol) == 1 and viol[0]["files"][0]["path"] == "tools/tools.json"
+    assert viol[0]["files"][0]["owner"] in ("tools", "mcp-tool")
+    # measured as produced: the out-of-scope bytes are still in the scored candidate
+    assert step.get("accepted") is True
+    assert "OUT_OF_SCOPE" in (rd.candidate_dir(rd.best_id) / "tools" / "tools.json").read_text()
+
+
+def test_in_scope_edit_logs_nothing(tmp_path):
+    from cap_evolve import Budget, RunDir, harness
+    spec = importlib.util.spec_from_file_location("toy_calc_adapter2", EXAMPLE / "adapter.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    adapter = mod.Adapter()
+    seed = tmp_path / "seed"
+    shutil.copytree(EXAMPLE / "capability", seed)
+    rd = RunDir.create(tmp_path / ".capevolve", ts="r", budget=Budget(max_iterations=3, stall=2))
+    harness.ensure_splits(adapter, rd, seed=0)
+    base = harness.baseline(adapter, seed, run_dir=rd)
+
+    def opt(wd, instructions):
+        p = wd / "prompt.txt"
+        p.write_text(p.read_text() + "\n[CALC] Compute and output only the number.\n")
+
+    harness.run_step(adapter, run_dir=rd, parent_dir=seed, optimizer=opt, instructions="fix",
+                     current_val=base, ctx=harness.OptimizerContext(capabilities=("system-prompt",)))
+    assert "capability_scope_violation" not in (rd.root / "events.jsonl").read_text()
+
+
+def test_a_string_capabilities_value_is_read_as_names_not_characters():
+    s = cs.resolve("system-prompt")
+    assert s.selected == ("system-prompt",) and s.classify("tools/x.py") == "out"
+    assert cs.resolve("system-prompt, tools").classify("tools/x.py") == "in"
+
+
+def test_capabilities_root_follows_capevolve_skills_dir(tmp_path, monkeypatch):
+    """An installed tree keeps skills/ away from core: CAPEVOLVE_SKILLS_DIR is where they are."""
+    alt = tmp_path / "skills" / "capabilities"
+    for cap in ("system-prompt", "tools"):
+        (alt / cap).mkdir(parents=True)
+        shutil.copy(REPO / "skills" / "capabilities" / cap / "meta.yaml", alt / cap / "meta.yaml")
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(tmp_path / "skills"))
+    from cap_evolve import harness
+    assert cs.capabilities_root() == alt == harness._capabilities_root()
+    assert cs.known_capabilities() == ["system-prompt", "tools"]
+    assert cs.resolve(["system-prompt"]).classify("tools/x.py") == "out"
+
+
+def test_an_unchanged_symlink_is_not_a_change(tmp_path):
+    p, c = tmp_path / "p", tmp_path / "c"
+    for d in (p, c):
+        (d / "tools").mkdir(parents=True)
+        (d / "data").mkdir()
+        (d / "tools" / "lib").symlink_to(d / "data", target_is_directory=True)
+    # the links point at different absolute targets: that IS a change
+    assert cs.changed_files(p, c) == {"tools/lib": "modified"}
+    (c / "tools" / "lib").unlink()
+    (c / "tools" / "lib").symlink_to(p / "data", target_is_directory=True)
+    assert cs.changed_files(p, c) == {}
+
+
+def test_the_brief_lists_the_parent_it_is_given(tmp_path):
+    """gepa forks a frontier member, not the best: the read-only list comes from that parent."""
+    from cap_evolve import harness
+    parent = tmp_path / "parent"
+    (parent / "tools").mkdir(parents=True)
+    (parent / "tools" / "only_in_parent.py").write_text("x")
+    (parent / "prompt.txt").write_text("p")
+    ctx = harness.OptimizerContext(capabilities=("system-prompt",))
+    from cap_evolve.loop import SplitResult
+    text = ctx.instructions(SplitResult(split="val", reward=0.0, stderr=0.0, per_task=[]), None,
+                            "all", algorithm="gepa", parent_dir=parent)
+    assert "`tools/only_in_parent.py`" in text
+
+
+def test_gepa_logs_an_out_of_scope_change_and_measures_the_child(tmp_path):
+    from cap_evolve import Budget, RunDir, gepa, harness
+    spec = importlib.util.spec_from_file_location("toy_calc_adapter3", EXAMPLE / "adapter.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    adapter = mod.Adapter()
+    seed = tmp_path / "seed"
+    shutil.copytree(EXAMPLE / "capability", seed)
+    (seed / "tools").mkdir()
+    (seed / "tools" / "tools.json").write_text('{"tools": []}\n')
+    rd = RunDir.create(tmp_path / ".capevolve", ts="g", budget=Budget(max_iterations=2,
+                                                                     max_metric_calls=400))
+    harness.ensure_splits(adapter, rd, seed=0)
+    base = harness.baseline(adapter, seed, run_dir=rd)
+
+    def opt(wd, instructions):
+        p = wd / "prompt.txt"
+        p.write_text(p.read_text() + "\n[CALC] Compute and output only the number.\n")
+        (wd / "tools" / "tools.json").write_text('{"tools": [{"name": "OUT_OF_SCOPE"}]}\n')
+
+    gepa.gepa_loop(adapter, run_dir=rd, optimizer=opt, seed_val=base, max_metric_calls=300,
+                   max_iterations=1, minibatch_size=3, max_merges=0, seed=0,
+                   gate_kwargs={"mode": "significant", "k_se": 1.0},
+                   ctx=harness.OptimizerContext(capabilities=("system-prompt",)))
+    text = (rd.root / "events.jsonl").read_text()
+    events = [json.loads(ln) for ln in text.splitlines() if ln.strip()]
+    viol = [e for e in events if e.get("kind") == "capability_scope_violation"]
+    assert len(viol) == 1 and viol[0]["files"][0]["path"] == "tools/tools.json"
+    assert "tamper_detected" not in text and "step_indecisive" not in text
