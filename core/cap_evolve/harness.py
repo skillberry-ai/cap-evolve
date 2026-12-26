@@ -1089,7 +1089,7 @@ def baseline(adapter, seed_dir: Path, *, run_dir: RunDir, n_trials: int = 1, ks=
                                split="val", n_trials=n_trials, ks=ks, tag="seed", workers=workers)
     train_result, train_note = _baseline_train(adapter, run_dir, n_trials=n_trials, ks=ks,
                                                workers=workers)
-    baseline_payload = {"val": result.to_dict(), "best_id": "seed"}
+    baseline_payload = {"val": result.to_dict(), "best_id": "seed", "n_trials": n_trials}
     if train_result is not None:
         baseline_payload["train"] = train_result.to_dict()
     if train_note:
@@ -1211,6 +1211,62 @@ def _carry_eval_surface(prior: Path, run_dir: RunDir) -> None:
         "reason": reason, "modified": modified, "added": added, "removed": removed}, indent=2),
         encoding="utf-8")
     print(f"WARNING: reused baseline: {reason}", file=sys.stderr)
+
+
+def reuse_baseline_mismatches(prior_run_dir: Path, capability_dir: Path, *, n_trials: int,
+                              split_seed: int | None = None, split_mode: str | None = None) -> list[str]:
+    """What differs between the current run's inputs and a prior run's baseline (empty list = safe to reuse).
+
+    Compares the seed capability folder with the prior ``candidates/seed`` (by content hash), the trial
+    count with the one the prior baseline was scored with, and (when given) the split seed and split mode.
+    Reusing a pooled run is refused: the copy would lose the feedback/confirm partition.
+    """
+    prior = Path(prior_run_dir)
+    out: list[str] = []
+    prior_pooled = False
+    try:
+        prior_pooled = json.loads((prior / "baseline.json").read_text(encoding="utf-8")).get("split") == "feedback"
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    try:
+        prior_pooled = prior_pooled or bool(
+            json.loads((prior / "splits.json").read_text(encoding="utf-8")).get("pooled"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    if split_mode is not None:
+        now_pooled = split_mode == "pooled"
+        if now_pooled != prior_pooled:
+            out.append(f"split_mode is {'pooled' if now_pooled else 'legacy'} now but the prior baseline was "
+                       f"{'pooled' if prior_pooled else 'legacy'}")
+    if prior_pooled and (split_mode is None or (split_mode == "pooled") == prior_pooled):
+        out.append("--reuse-baseline does not support pooled runs yet")
+    prior_seed = prior / "candidates" / "seed"
+    if prior_seed.is_dir() and Path(capability_dir).is_dir():
+        if hash_candidate_dir(prior_seed) != hash_candidate_dir(Path(capability_dir)):
+            out.append(f"the seed capability ({capability_dir}) differs from the prior run's seed")
+    try:
+        base = json.loads((prior / "baseline.json").read_text(encoding="utf-8"))
+        if base.get("split") != "feedback":  # pooled runs use max(n_trials, incumbent_trials)
+            prior_n = base.get("n_trials")
+            if prior_n is None:  # older run: the per-task count the baseline itself recorded
+                try:
+                    per_task = RunDir(prior).read_baseline()["val"]["per_task"]
+                    ns = {int(r["raw"]["n_trials"]) for r in per_task}
+                except (OSError, ValueError, AttributeError, TypeError, KeyError):
+                    ns = set()
+                prior_n = ns.pop() if len(ns) == 1 else None
+            if prior_n is not None and int(prior_n) != int(n_trials):
+                out.append(f"num_trials is {n_trials} now but the prior baseline used {prior_n}")
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    if split_seed is not None:
+        try:
+            ps = json.loads((prior / "splits.json").read_text(encoding="utf-8")).get("seed")
+            if ps is not None and int(ps) != int(split_seed):
+                out.append(f"the split seed is {split_seed} now but the prior run used {ps}")
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+    return out
 
 
 def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir) -> SplitResult:
