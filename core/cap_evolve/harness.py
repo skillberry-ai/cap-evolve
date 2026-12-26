@@ -3125,8 +3125,12 @@ def record_iteration(run_dir: RunDir, workdir: Path, cid: str, *,
     run_dir.update_spent(iterations=1 if count_iteration else 0,
                          accepted=None if indecisive or not count_iteration else accepted,
                          best_val=val if accepted and val is not None and val_verified else None)
+    # One explicit parent is the lineage the step names; the gate reference stays beside it.
+    lineage = parents[0] if parents and len(parents) == 1 else parent_id
+    if lineage != parent_id:
+        extra.setdefault("gate_ref", parent_id)
     run_dir.log_event("step", candidate=cid, accept=accepted, reason=reason,
-                      val=val, parent=parent_id, parent_val=parent_val, **extra)
+                      val=val, parent=lineage, parent_val=parent_val, **extra)
     resolve_memory(memory_skill).write_handover(
         run_dir, workdir, cid, accepted=accepted, val=val, parent_val=parent_val,
         reason=reason, indecisive=indecisive)

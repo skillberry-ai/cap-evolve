@@ -611,8 +611,25 @@ def judge_p(ctx, a, tag, ref, params) -> dict:
             "reward": reward, "gate": gate, "full_gate": out}
 
 
+def built_from(ctx, tag) -> list[str]:
+    """The parent(s) `tag` was built from: its first graph node's parents, else the `.parent_<tag>`
+    file propose writes, else none ([]): commit.py then keeps the champion as the parent. Passing
+    the real parent matters because the champion is wrong for a candidate built from another (#1079)."""
+    first = next((n for n in graph.read_nodes(ctx.run_dir) if n.get("id", n.get("node_id")) == tag), None)
+    ps = [p for p in ((first or {}).get("parents") or []) if p]
+    if ps:
+        return ps
+    saved = Path(ctx.work(tag)).parent / f".parent_{tag}"
+    if saved.is_file() and saved.read_text().strip():
+        return [saved.read_text().strip()]
+    return []
+
+
 def commit(ctx, tag, decision, note, extra: list[str], verdict=None, reference=None) -> tuple[int, dict]:
     rd = RunDir.open(ctx.root)
+    ps = built_from(ctx, tag)
+    if len(ps) == 1 and "--parents" not in extra:    # a merge keeps its two parents as recorded
+        extra = [*extra, "--parents", ps[0]]
     if decision == "accept":
         # best_id only moves on the eval surface the run started with (#762); also covers the conductor
         guard_eval_surface(ctx, "promote")

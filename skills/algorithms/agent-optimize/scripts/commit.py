@@ -720,7 +720,8 @@ def main(argv=None) -> int:
                         "Without a passing gate row (round table or act.py promote) accept exits 2.")
     p.add_argument("--parents", default=None,
                    help="comma-separated parent candidate ids, for a MERGE candidate "
-                        "(2+ parents). Omit for an ordinary edit.")
+                        "(2+ parents). act.py passes the single built-from parent for "
+                        "ordinary edits; omit it to keep the champion as the parent.")
     p.add_argument("--edit-kind", default=None, choices=["prompt", "code", "merge"],
                    help="graph.jsonl node kind; defaults to 'merge' when --parents has "
                         "2+ ids, else 'code'.")
