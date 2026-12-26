@@ -199,7 +199,7 @@ export TAU2_MAX_CONCURRENCY=15 TAU2_LLM_TIMEOUT=240 TAU2_LLM_RETRIES=2
 cap-evolve check e2e/tau2/.capevolve/project
 cap-evolve run --spec e2e/tau2/.capevolve/project/capevolve.yaml \
                --project e2e/tau2/.capevolve/project --run-ts e2e
-# -> {"mode":"agent","run_dir":".capevolve/run_e2e","algorithm":"agent-optimize", ...}
+# -> {"mode":"agent","run_dir":"/abs/path/to/e2e/tau2/.capevolve/run_e2e","algorithm":"agent-optimize", ...}
 ```
 
 From the handoff, the agent drives the `agent-optimize` loop against `run_e2e`: it reads the
@@ -207,7 +207,7 @@ failing-task feedback, proposes a general edit to `policy.md` / `tools.py` in a 
 evaluates on **full val**, and accepts only through the paired gate — using the phase scripts:
 
 ```bash
-S="$CAPEVOLVE_SKILLS_DIR"; R=e2e/tau2/.capevolve/run_e2e; P=e2e/tau2/.capevolve/project
+S="$CAPEVOLVE_SKILLS_DIR"; R="<run_dir from the handoff, absolute>"; P=e2e/tau2/.capevolve/project
 python "$S/phases/evaluate/scripts/run.py" --run-dir "$R" --project "$P" --candidate "$R/work/cand_1" --split val --n-trials 1
 python "$S/phases/gate/scripts/run.py"     --mode significant --k-se 1.0 --current <best_mean> --candidate <cand_mean> --candidate-stderr <se> --current-stderr <se>
 # on accept: RunDir.snapshot + set_best + log_event (see AGENT_ORCHESTRATION.md)

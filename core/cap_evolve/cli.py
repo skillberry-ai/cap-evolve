@@ -1111,7 +1111,7 @@ def _cmd_run(argv):
                 host_cmd += ["--usd-budget", str(float(spec["max_optimizer_usd"]))]
             proc = subprocess.run(host_cmd, cwd=str(workdir))
             return done(proc.returncode)
-        print(json.dumps({"mode": "agent", "run_dir": run_dir, "algorithm": algorithm_name,
+        print(json.dumps({"mode": "agent", "run_dir": str((workdir / run_dir).resolve()), "algorithm": algorithm_name,
                           "spec_path": str(spec_path), "dashboard": dash_url or "off",
                           "stop_condition": str(spec.get("stop_condition", "")),
                           "next": "drive via the orchestrate Agent-mode loop; seal by "
@@ -1299,6 +1299,16 @@ def _cmd_run(argv):
             return 1
         last = proc.stdout
 
+    try:
+        payload = json.loads(last)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and ("run_dir" in payload or "dashboard" in payload):
+        for key in ("run_dir", "dashboard"):
+            v = payload.get(key)
+            if isinstance(v, str) and v and not os.path.isabs(v) and (workdir / v).exists():
+                payload[key] = str((workdir / v).resolve())
+        last = json.dumps(payload, indent=2)
     print(last)
     return done(0)
 
