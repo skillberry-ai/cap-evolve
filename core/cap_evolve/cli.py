@@ -2060,9 +2060,11 @@ def _cmd_init(argv) -> int:
     p.add_argument("--no-color", action="store_true")
     args = p.parse_args(argv)
 
+    rel = Path("benchmarks") / "_scaffold" / "project"
     here = Path(__file__).resolve()
-    template = next((q / "benchmarks" / "_scaffold" / "project" for q in here.parents
-                     if (q / "benchmarks" / "_scaffold" / "project").is_dir()), None)
+    # Search above this file (editable install), then the copy shipped in the package.
+    searched = [q / rel for q in here.parents] + [here.parent / "_scaffold" / "project"]
+    template = next((q for q in searched if q.is_dir()), None)
     project = Path(args.project)
     spec_path = project / "capevolve.yaml"
     color = _wants_color(argv=argv)
@@ -2075,8 +2077,10 @@ def _cmd_init(argv) -> int:
                  "  → cap-evolve init --force  start from the template again"])
         return 1
     if template is None:
-        _screen(["  could not find benchmarks/_scaffold/project next to this install.",
-                 "  → clone the repo, or copy benchmarks/_scaffold/project/ by hand"])
+        _screen(["  could not find the project template. Looked in:",
+                 *[f"    {q}" for q in dict.fromkeys(searched)],
+                 "  → from your cap-evolve clone, reinstall it: "
+                 "`pip install --force-reinstall ./core` (or `pip install -e ./core`)"])
         return 1
 
     def ask(prompt: str, default: str, choices=()) -> str:
@@ -2104,7 +2108,8 @@ def _cmd_init(argv) -> int:
         if dst.exists() and not args.force:
             continue
         if item.is_dir():
-            _shutil.copytree(item, dst, dirs_exist_ok=True)
+            _shutil.copytree(item, dst, dirs_exist_ok=True,
+                             ignore=_shutil.ignore_patterns("__pycache__", "*.pyc"))
         else:
             _shutil.copy2(item, dst)
 
