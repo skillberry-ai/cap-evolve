@@ -6,7 +6,8 @@ its own stock prompt file. What this module adds, from outside the benchmark:
 - **The proxy as the model.** The client's model is the proxy's sentinel (``openai/ibm/skillberry-local``
   at the proxy's ``/v1``), so every LLM call goes to the Skillberry Proxy-Agent (SPA). SPA's own
   upstream model comes from the same ``AW_*`` variables the direct approach uses
-  (``spa_model_name``, ``spa_upstream_env``).
+  (``spa_model_name``, ``spa_upstream_env``), and it reasons at the direct approach's effort, with the
+  reasoning returned (``spa_reasoning_env``).
 - **The per-call headers** (``context_headers``; README: How a call flows): ``env_id`` /
   ``task_id`` / ``plugin``, ``history_start_regex`` (the proxy drops the client's 22 stock prompt
   messages up to the real task turn) and ``template-main_user-*`` (the proxy renders the candidate's
@@ -50,6 +51,7 @@ SUPERVISOR_FIELDS = ("first_name", "last_name", "email", "phone_number")
 # What the direct approach uses for its model (adapters/aw_agent.py MODEL_CONFIG).
 DEFAULT_MODEL_NAME = "hosted_vllm/openai/gpt-oss-120b-a100"
 DEFAULT_MODEL_URL = "{{MODEL_SERVER_URL}}/gpt-oss-120b-a100/v1"
+DIRECT_REASONING_EFFORT = "medium"   # MODEL_CONFIG["reasoning_effort"]; a test keeps the two equal
 URL_KEYS = ("RITS_URL", "MODEL_SERVER_URL")
 # litellm provider prefixes the direct approach may use that are OpenAI-compatible endpoints;
 # SPA reaches them through litellm's openai provider (OPENAI_API_BASE / OPENAI_API_KEY).
@@ -159,6 +161,28 @@ def spa_upstream_env(environ: dict[str, str] | None = None) -> dict[str, str]:
         "OPENAI_API_BASE": url,
         "OPENAI_BASE_URL": url,
         "OPENAI_API_KEY": key,
+        **spa_reasoning_env(env),
+    }
+
+
+def spa_reasoning_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """SPA env for the model's reasoning: the direct approach's reasoning effort, and the reasoning returned.
+
+    - ``SPA_REASONING_EFFORT``: the effort SPA sends on every model call. The direct approach sends
+      ``reasoning_effort`` from its model config (adapters/aw_agent.py MODEL_CONFIG, ``medium``), so the
+      blackbox approach sends the same and both approaches reason alike. ``AW_REASONING_EFFORT`` overrides;
+      empty sends none (the model's default applies).
+    - ``SPA_RETURN_REASONING_CONTENT``: SPA returns the model's reasoning as ``reasoning_content`` in its
+      replies, as the gateway does for the direct approach, so the episode records keep it too.
+      ``AW_RETURN_REASONING_CONTENT`` overrides (``true`` / ``false``).
+
+    A Proxy-Agent without these settings ignores them.
+    """
+    env = dict(os.environ if environ is None else environ)
+    effort = env.get("AW_REASONING_EFFORT", DIRECT_REASONING_EFFORT).strip()
+    return {
+        "SPA_REASONING_EFFORT": effort,
+        "SPA_RETURN_REASONING_CONTENT": env.get("AW_RETURN_REASONING_CONTENT", "true").strip().lower(),
     }
 
 

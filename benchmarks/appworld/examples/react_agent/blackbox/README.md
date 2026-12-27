@@ -98,9 +98,17 @@ neither header gets the proxy's usual behaviour.
 The seed is committed in `seed_capability/`; the spec's `capability_path` is `seed_capability`, so a
 candidate is that folder: `my_skill/SKILL.md` and `tools/`.
 
-`SKILL.md` is AppWorld's stock prompt from its first line through the `**Key instructions**` turn,
-byte for byte, plus frontmatter (`name: my_skill`) and a short header saying the USER/ASSISTANT
-turns are a worked few-shot example. The final turn ("Using these APIs, now generate code to solve
+`SKILL.md` holds AppWorld's stock prompt from its first line through the `**Key instructions**` turn,
+byte for byte, plus frontmatter (`name: my_skill`). The proxy sends it as one system message, so it is
+framed for that:
+- a header says the USER/ASSISTANT turns are a real, earlier session of the model's own;
+- the demo turns sit inside `<previous_session>` … `</previous_session>`;
+- the Key instructions follow after the closing tag, as the rules for the new session;
+- a closing line restates the working loop.
+
+On plain AppWorld with gpt-oss-120b, this framing scores on par with the stock chat-turn prompt, while
+the earlier "worked few-shot example" header scored about half (50 runs on train task `0a9d82a_1`:
+v3 0.86, the stock prompt 0.90). The final turn ("Using these APIs, now generate code to solve
 the actual task: … Task: {{ instruction }}") is not in it: the client sends it, and the proxy keeps
 it. `{{ app_descriptions }}` stays a placeholder in the committed file, as in the direct seed,
 and is rendered into the project's copy at setup, exactly as AppWorld's agent renders it
@@ -120,6 +128,8 @@ The proxy's upstream model comes from the same variables the direct approach use
 | `AW_MODEL_URL` | the endpoint (`{{MODEL_SERVER_URL}}` filled from `MODEL_SERVER_URL` / `RITS_URL`) |
 | `AW_KEY_HEADER` | must be `bearer`: the proxy sends a standard `Authorization: Bearer` key, so RITS's custom `RITS_API_KEY` header cannot be served |
 | `AW_KEY_ENV`, `AW_SECRETS_FILE` | the key's variable name, read from the secrets file (only that line); handed to the proxy, never to the episode worker |
+| `AW_REASONING_EFFORT` | the reasoning effort the proxy sends on every model call, as its `SPA_REASONING_EFFORT`. Default `medium`, the direct approach's (`aw_agent.MODEL_CONFIG`), so both approaches reason alike; empty sends none. Needs a Proxy-Agent with that setting; an older one ignores it. |
+| `AW_RETURN_REASONING_CONTENT` | whether the proxy returns the model's reasoning (`reasoning_content`) in its replies, as its `SPA_RETURN_REASONING_CONTENT`. Default `true`, as the gateway does for the direct approach. |
 
 **The proxy's model is always `AW_MODEL_NAME`'s,** so both approaches run the same model. The client
 (AppWorld's agent) calls the proxy's placeholder model `ibm/skillberry-local`; the proxy calls the

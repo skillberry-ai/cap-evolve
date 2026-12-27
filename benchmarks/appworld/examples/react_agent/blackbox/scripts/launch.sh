@@ -11,7 +11,9 @@
 # The model the proxy calls comes from the direct approach's AW_* variables (README: Models):
 #   AW_MODEL_NAME, AW_MODEL_URL, AW_KEY_HEADER=bearer, and AW_KEY_ENV (its value is read from
 #   AW_SECRETS_FILE). AW_MODEL_NAME becomes the proxy's SPA_MODEL_NAME, so both approaches run the
-#   same model.
+#   same model. The proxy also reasons at the direct approach's effort (medium) and returns the
+#   reasoning: SPA_REASONING_EFFORT / SPA_RETURN_REASONING_CONTENT (AW_REASONING_EFFORT /
+#   AW_RETURN_REASONING_CONTENT override).
 # AW_ISOLATION is sandbox (the default) or namespace, exactly as in the direct approach. Run
 #   ../scripts/check_optimizer_isolation.sh $AW_ISOLATION   first: it must PASS.
 set -euo pipefail
@@ -77,6 +79,15 @@ if [ -n "$PREV_SPA_MODEL" ] && [ "$PREV_SPA_MODEL" != "$SPA_MODEL" ]; then
 fi
 export SPA_MODEL_NAME="$SPA_MODEL"
 echo "  agent model: ${AW_MODEL_NAME:-the default} -> the proxy calls $SPA_MODEL"
+
+# The proxy reasons at the direct approach's effort and returns the reasoning (appworld_tailoring
+# .spa_reasoning_env; AW_REASONING_EFFORT / AW_RETURN_REASONING_CONTENT override). As for the model,
+# the adapter passes these at every candidate's proxy start; exporting them covers the first start too.
+REASONING_EXPORTS="$("$PY" -c "import appworld_tailoring as t, shlex
+for k, v in t.spa_reasoning_env().items(): print(f'export {k}={shlex.quote(v)}')")" \
+  || die "the project's adapters are out of date (no reasoning settings yet): re-run setup.sh --blackbox"
+eval "$REASONING_EXPORTS"
+echo "  reasoning: SPA_REASONING_EFFORT=${SPA_REASONING_EFFORT:-not sent}, SPA_RETURN_REASONING_CONTENT=$SPA_RETURN_REASONING_CONTENT"
 
 # The model key stays in AW_SECRETS_FILE: the adapter reads it only to hand it to the proxy.
 unset "${AW_KEY_ENV:-RITS_API_KEY}"

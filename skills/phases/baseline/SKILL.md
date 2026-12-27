@@ -50,7 +50,10 @@ Re-scoring the seed is wasteful when the split + seed are unchanged.
 fresh run dir and skips the baseline eval; the copied `test_used` flag is reset so this
 run can still finalize on test exactly once. The prior run's sealed seed **test** score
 is carried over as a result (`reused_seed_test.json`, never as test rollouts), and
-finalize uses it instead of re-scoring the seed while the seed bytes are unchanged. `--resume` is the same-run variant:
+finalize uses it instead of re-scoring the seed while the seed bytes are unchanged.
+The reuse is checked first: if the seed folder, `num_trials`, the split seed or `split_mode` differs from the
+prior run's, or the prior folder is missing, or the prior run is pooled (`split_mode: pooled` reuse is not supported yet), baseline exits 2 with a one-line message, logs
+`baseline_reuse_refused` and writes no `baseline.json` (drop `--reuse-baseline` to re-score the seed). `--resume` is the same-run variant:
 reopen an existing run dir, skip the eval when `baseline.json` is already there.
 Budget flags (`--max-iterations`, `--stall`, `--max-usd`, …) are accepted here
 because the run dir owns the budget and later phases read it from there.

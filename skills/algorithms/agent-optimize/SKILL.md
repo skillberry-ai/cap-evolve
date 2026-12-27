@@ -23,7 +23,10 @@ Details only when needed: [`references/stats.md`](references/stats.md).
 
 ## Setup
 
-The loop REQUIRES the new engine. Put this in `capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`):
+This loop (`digest.py` / `act.py`) is used only when `dag_parallel` AND `active_eval` are both on. With the
+stock defaults (`active_eval` is OFF) the host briefs the legacy loop instead
+(`docs/archive/agent-optimize-legacy/legacy-SKILL.md`), not this file. To use this loop, put this in
+`capevolve.yaml` (or export `CAPEVOLVE_<NAME>=1`):
 
 ```yaml
 optimizer:
@@ -31,8 +34,16 @@ optimizer:
              failure_clustering: true, pregate: true, context_digest: true}
 ```
 
-Stock default has `active_eval` OFF: `probe --auto` then silently runs FULL val. The digest prints
-`!! CONFIG: ...` at the top (after any INFRA line) when any switch is off; fix it before looping. Switches: [`references/ablation.md`](references/ablation.md).
+What `act.py promote` does when this engine is on: `cost_gating` on judges a candidate with the
+`reward_gated` test (`gate_check --mode reward_gated`; its accept threshold is split for `looks` (default 8), but nothing
+counts re-runs, so the 8-look limit is not enforced). With `cost_gating` off it uses the posterior rule
+(`posterior.py`) instead; the legacy loop's `gate_check` falls back to its legacy mode. The posterior rule's
+low false-accept rate (1.6-3.6% in simulation, see issue #764) holds for ONE fixed candidate/champion pair
+judged repeatedly as evidence grows. It does not cover many candidates, merges, adaptive proposals or
+generalization to test. Report the resolved switches with any result. The digest prints `!! CONFIG: ...` at
+the top (after any INFRA line) when any switch is off; fix it before looping if you want the full engine. With
+`promotion_rule: P`, `promote` uses the screen-and-confirm rule from `cap_evolve.promotion` instead of either
+test above. Switches: [`references/ablation.md`](references/ablation.md).
 
 ```bash
 R="<run_dir from the handoff>"; P="<project dir>"
@@ -141,14 +152,23 @@ python "$A/act.py" finalize --run-dir "$R" --project "$P" --n-confirm 3
 python "$S/phases/report/scripts/run.py" --run-dir "$R"
 ```
 
-Confirms the champion on full val with fresh seeds, tests it against the seed, seals test ONCE, writes
+Confirms the champion on full val with fresh seeds (with `cost_gating` on, the default, the
+confirmation is judged on those fresh trials only, not pooled with the selection-era trials that
+picked it, and the pooled verdict is recorded as a secondary field `pooled_verdict_vs_seed`; with
+`cost_gating` off the confirmation stays pooled, uses the posterior judge, is marked
+`fresh_only: false`, and records no `pooled_verdict_vs_seed`), tests it against the seed, seals test ONCE, writes
 `final.json`. If the confirm does not accept, finalize refuses to seal (`--seal-anyway REASON` records
 "no accepted change"). Report refusals unsoftened: `best_id == seed` is a null result with a diagnosed
 cause; an empty split is `empty`, not 0.0; a no-holdout spec is a FIT metric. No finalize, no result.
 
 ## Invariants
 
-Core enforces the split seal, val-only gating and the tamper guard. Yours: never hand a subset result to
+Enforced by the scripts: test is scored once, by `finalize` only (the split seal); promote and the
+confirmation gate read val only. Eval-surface guard: the project's `adapters/`, `tasks/`, `adapter.py`,
+`*scorer*.py` and `tasks*` files are hashed at baseline; `promote` and `finalize` re-hash them and refuse
+with a `tamper` event if any changed (a project with none of these files is tamper-unknown, rc 2). It does
+not cover files elsewhere, a forged gate record, or a renamed run folder. Recording rules and all limits:
+[`references/eval-surface.md`](references/eval-surface.md). Yours: never hand a subset result to
 `gate_check.py`; every round leaves run-dir artifacts (JOURNAL.md entry in `work/TAG`, DIAGNOSIS.json);
 report a broken framework file, do not work around it. Wait for finalize to exit or the seal is wasted.
 
@@ -163,5 +183,6 @@ One level deep; load only when the digest points there.
 - [`references/ablation.md`](references/ablation.md) — the seven switches. **Load** before disabling any.
 - [`references/tool-edit-lessons.md`](references/tool-edit-lessons.md) — edit forms, guard closure. **Load** before editing a surface the first time or after a stuck cluster.
 - [`references/helpers.md`](references/helpers.md) — when to codify a procedure into a deterministic helper, and the lint/smoke it must pass. **Load** when the surface allows scripts and a procedure recurs.
+- [`references/eval-surface.md`](references/eval-surface.md) — when the manifest is recorded, symlinks, and what the tamper guard does not cover. **Load** when promote/finalize refuses with `tamper`.
 - [`references/stats.md`](references/stats.md) — what the numbers resolve, sign test. **Load** when a result surprises you.
 - [`references/legacy.md`](references/legacy.md) — all switches off: pointer to the archived round-loop docs. **Load** only in legacy mode (old SKILL sections live in docs/archive/agent-optimize-legacy/legacy-SKILL.md).

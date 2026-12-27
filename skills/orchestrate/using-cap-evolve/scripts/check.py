@@ -68,6 +68,14 @@ def main() -> int:
                     rep["problems"].append("'finalized' must offer a new run with --reuse-baseline, "
                                            "not just a report")
 
+                # pooled finalized run: --reuse-baseline is refused, so must not be offered.
+                (sealed / "splits.json").write_text('{"test_used": true, "pooled": true}',
+                                                    encoding="utf-8")
+                pf = run.resolve_state(base)
+                if pf.get("state") != "finalized" or "--reuse-baseline" in (pf.get("next") or ""):
+                    rep["problems"].append("a pooled 'finalized' run must not offer --reuse-baseline")
+                (sealed / "splits.json").write_text('{"test_used": true}', encoding="utf-8")
+
                 live = base / "run_20260202_000000"
                 live.mkdir()
                 (live / "state.json").write_text("{}", encoding="utf-8")

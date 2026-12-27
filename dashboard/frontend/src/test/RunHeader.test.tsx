@@ -47,4 +47,52 @@ describe('RunHeader', () => {
     expect(screen.getByText('running')).toBeInTheDocument()
     expect(screen.queryByText('failed')).toBeNull()
   })
+
+  it('says "test re-scored 2 time(s)" and warns when the seal was overridden', () => {
+    render(
+      <RunHeader
+        runId="run_suite"
+        summary={summary({ test_sealed: true, test_rescore_override: { used: true, count: 2 } })}
+      />,
+    )
+    expect(screen.getByText('test re-scored 2 time(s)')).toBeInTheDocument()
+    expect(screen.queryByText('test sealed')).toBeNull()
+    expect(screen.getAllByTitle(/re-scored 2 time\(s\)/).length).toBeGreaterThan(0)
+  })
+
+  it('shows no "re-scored" text anywhere when an override is set but the test is not sealed', () => {
+    const { container } = render(
+      <RunHeader
+        runId="run_suite"
+        summary={summary({
+          test_sealed: false,
+          test_rescore_override: { used: true, count: 2 },
+          splits: { train: 3, val: 2, test: 1 },
+        } as never)}
+      />,
+    )
+    expect(screen.getByText('test not sealed')).toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/re-scored/)
+  })
+
+  it('still says "test sealed" when the test split was scored once', () => {
+    render(<RunHeader runId="run_suite" summary={summary({ test_sealed: true })} />)
+    expect(screen.getByText('test sealed')).toBeInTheDocument()
+    expect(screen.queryByText(/re-scored/)).toBeNull()
+  })
+})
+
+describe('RunHeader test-split reuse', () => {
+  it('warns when the test split was already scored by other runs', () => {
+    render(<RunHeader runId="run_suite" summary={summary({ test_sealed: true, test_reuse_count: 2, splits: { train: 1, val: 1, test: 1, seed: null, no_holdout: false, warning: "" } })} />)
+    expect(screen.getByText('test already scored by 2 other run(s)')).toBeInTheDocument()
+    expect(screen.getByText(/already scored by 2 other run\(s\), so it is not a first/)).toBeInTheDocument()
+    expect(screen.queryByText(/scored exactly once/)).toBeNull()
+  })
+
+  it('keeps the old text for a clean run', () => {
+    render(<RunHeader runId="run_suite" summary={summary({ test_sealed: true, splits: { train: 1, val: 1, test: 1, seed: null, no_holdout: false, warning: "" } })} />)
+    expect(screen.getByText('test sealed')).toBeInTheDocument()
+    expect(screen.getByText(/test is scored exactly once/)).toBeInTheDocument()
+  })
 })
