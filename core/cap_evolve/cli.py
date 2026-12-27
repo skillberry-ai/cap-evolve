@@ -613,6 +613,36 @@ def _json_payload(text: str) -> dict:
     raise json.JSONDecodeError("no JSON object found in phase stdout", text, 0)
 
 
+def _is_finalized_run(root) -> bool:
+    """True when ``root`` is a run dir whose test split was already scored (final.json exists)."""
+    from .rundir import RunDir
+    root = Path(root)
+    if not (root / "final.json").is_file() or not (root / "state.json").is_file():
+        return False
+    try:
+        return bool(RunDir.open(root).read_splits().test_used)
+    except (FileNotFoundError, KeyError, ValueError):
+        return False
+
+
+def _budget_growth(budget, args) -> list[str]:
+    """The budget flags in ``args`` that would let a resumed run search further than ``budget``.
+
+    A limit of 0 means "no limit", so passing 0 over a set limit, or a higher limit, loosens it.
+    Passing the same (or a tighter) value does not."""
+    grow = []
+    for key in ("max_iterations", "max_metric_calls", "max_usd", "max_optimizer_usd", "stall",
+                "stop_at_reward"):
+        new = getattr(args, key, None)
+        if new is None:
+            continue
+        old = getattr(budget, key, 0) or 0
+        if old and (not new or new > old):
+            flag = "--" + key.replace("_", "-")
+            grow.append(f"{flag} {new} > {old}" if new else f"{flag} 0 over {old}")
+    return grow
+
+
 def _cmd_run(argv):
     import argparse
     import subprocess
@@ -635,7 +665,10 @@ def _cmd_run(argv):
                    help="continue an interrupted run from its last completed state instead "
                         "of starting fresh: reopens the run dir (--run-ts, else the latest "
                         "under the base), skips the baseline if done, and picks the loop up "
-                        "at iteration N+1 from the current best. Explicit budget flags extend it.")
+                        "at iteration N+1 from the current best. Explicit budget flags extend it. "
+                        "A run that already finalized (test scored) is only re-reported: a "
+                        "bigger budget is refused (exit 2) because test is sealed; start a new "
+                        "run to keep searching.")
     p.add_argument("--reuse-baseline", default=None,
                    help="prior run dir: reuse its baseline (split/baseline/seed/val-rollouts) "
                         "and skip the baseline eval")
@@ -904,6 +937,25 @@ def _cmd_run(argv):
                 f"--resume: no run_* found under {proj_abs.parent}; pass --run-ts to name one")}))
             return 1
 
+    # Resume of a FINALIZED run (test already scored, final.json written): the sealed test
+    # number belongs to the best candidate at finalize time. More search could accept a new
+    # best that test can never score (the seal is burned), and the report would pair that
+    # new best with the old best's test number. So a bigger budget is refused here, before
+    # anything runs; a plain --resume only regenerates the report (see below).
+    finalized_resume = args.resume and _is_finalized_run(proj_abs.parent / f"run_{resume_ts}")
+    if finalized_resume:
+        grow = _budget_growth(_RunDir.open(proj_abs.parent / f"run_{resume_ts}").budget, args)
+        if grow:
+            msg = (f"--resume: run_{resume_ts} is already finalized and its test split is "
+                   f"sealed (scored once, in final.json), so it cannot search further "
+                   f"({', '.join(grow)}). Start a new run to keep searching, e.g. one seeded "
+                   f"from its best candidate. A plain --resume with no bigger budget only "
+                   f"regenerates the report.")
+            print(json.dumps({"step": "resume", "error": msg}))
+            if _stderr_is_usable():
+                print(msg, file=sys.stderr)
+            return 2
+
     # --follow: start tailing events.jsonl now, BEFORE baseline creates the run dir, so
     # the very first events (splits/baseline) are seen. `seen` freezes the pre-existing
     # run dirs so an unpinned --run-ts follower attaches to this run, not the last one.
@@ -981,7 +1033,8 @@ def _cmd_run(argv):
 
     # Resume: explicit budget flags EXTEND the reopened run (e.g. bump max_iterations to
     # keep climbing past the original cap). Without an override the frozen budget stands.
-    if args.resume:
+    # A finalized run only regenerates its report, so its recorded budget must stay as it ran.
+    if args.resume and not finalized_resume:
         overrides = {k: getattr(args, k) for k in
                      ("max_iterations", "max_metric_calls", "max_usd", "max_optimizer_usd", "stall",
                       "stop_at_reward")
@@ -992,9 +1045,10 @@ def _cmd_run(argv):
     # Record the intake phase's spend + summary into the run, if the intake phase
     # wrote <project>/intake.json. Best-effort: a missing/malformed file is ignored so
     # it never breaks the run. (run_dir is workdir-relative; resolve under workdir.)
+    # Skipped for a finalized resume: update_spent ADDS, so it would re-count the same spend.
     try:
         intake_path = proj_abs / "intake.json"
-        if intake_path.exists():
+        if intake_path.exists() and not finalized_resume:
             data = json.loads(intake_path.read_text(encoding="utf-8")) or {}
             from .rundir import RunDir as _RunDir
             rd = _RunDir.open(workdir / run_dir)
@@ -1007,6 +1061,21 @@ def _cmd_run(argv):
                          implemented=list(data.get("implemented") or []))
     except Exception:  # noqa: BLE001 — intake tracking is best-effort
         pass
+
+    # A finalized run (checked above: no bigger budget was asked for) is not searched again:
+    # a new best found now could never be scored on the sealed test split. Only the report
+    # is regenerated, from the state and final.json already on disk.
+    if finalized_resume:
+        report_cmd = [py, skill_run("report"), "--run-dir", run_dir,
+                      "--dashboard-mode", dash_mode, "--dashboard-port", str(dash_port)]
+        if dash_url:
+            report_cmd += ["--dashboard-url", dash_url]
+        proc = run(report_cmd)
+        if proc.returncode != 0:
+            print(json.dumps(_step_failure("report", proc)))
+            return done(1)
+        print(proc.stdout)
+        return done(0)
 
     # Agent mode: the coding agent drives the optimization loop itself (reading the
     # algorithm's "Agent-mode loop"), writing run-dir artifacts via cap-evolve
@@ -1042,7 +1111,7 @@ def _cmd_run(argv):
                 host_cmd += ["--usd-budget", str(float(spec["max_optimizer_usd"]))]
             proc = subprocess.run(host_cmd, cwd=str(workdir))
             return done(proc.returncode)
-        print(json.dumps({"mode": "agent", "run_dir": run_dir, "algorithm": algorithm_name,
+        print(json.dumps({"mode": "agent", "run_dir": str((workdir / run_dir).resolve()), "algorithm": algorithm_name,
                           "spec_path": str(spec_path), "dashboard": dash_url or "off",
                           "stop_condition": str(spec.get("stop_condition", "")),
                           "next": "drive via the orchestrate Agent-mode loop; seal by "
@@ -1230,6 +1299,16 @@ def _cmd_run(argv):
             return 1
         last = proc.stdout
 
+    try:
+        payload = json.loads(last)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and ("run_dir" in payload or "dashboard" in payload):
+        for key in ("run_dir", "dashboard"):
+            v = payload.get(key)
+            if isinstance(v, str) and v and not os.path.isabs(v) and (workdir / v).exists():
+                payload[key] = str((workdir / v).resolve())
+        last = json.dumps(payload, indent=2)
     print(last)
     return done(0)
 
@@ -1433,6 +1512,13 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         if "usd_per_optimizer_call" in cal:
             opt_usd = opt_calls * cal["usd_per_optimizer_call"]
         out["calibration"] = {k: round(v, 6) for k, v in cal.items()}
+    # An agentic optimizer (claude-code etc.) is ~1000x a single LLM call (#878): never
+    # price it from the one-call assumed tokens. Without calibration it is "unknown".
+    opt_name = str(spec.get("optimizer_skill") or "")
+    sk = _find_skills_dir()
+    opt_row = _optimizer_row(opt_name, sk)
+    agentic = _pricing.is_agentic_optimizer(opt_name, opt_row)
+    opt_unknown = agentic and opt_usd is None
     # 2) user-supplied $/MTok (flags), applied via assumed tokens/call.
     if runner_usd is None and price_in is not None and price_out is not None:
         source = "user-supplied $/MTok"
@@ -1440,20 +1526,115 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         per_run = (rt[0] * price_in + rt[1] * price_out) / 1e6
         per_opt = (ot[0] * price_in + ot[1] * price_out) / 1e6
         runner_usd = metric_calls * per_run if metric_calls is not None else None
-        opt_usd = opt_calls * per_opt
+        opt_usd = None if opt_unknown else opt_calls * per_opt
     # 3) bundled approximate table (per-model), last resort.
     if runner_usd is None:
         pr = _pricing.call_cost(run_model, "runner")
         if pr is not None and metric_calls is not None:
             runner_usd = metric_calls * pr
             source = source or "bundled price table (approximate)"
-    if opt_usd is None:
+    if opt_usd is None and not opt_unknown:
         po = _pricing.call_cost(opt_model, "optimizer")
         if po is not None:
             opt_usd = opt_calls * po
             source = source or "bundled price table (approximate)"
 
-    if runner_usd is None and opt_usd is None:
+    # Bounds on optimizer spend. Cumulative caps (max_optimizer_usd, max_usd) only trip
+    # when the CLI really reports USD (registry reports_usd; a json_flag alone is not
+    # enough: codex --json gives tokens, no USD). They are checked between iterations, so
+    # a run can end above them by up to one iteration's optimizer cost.
+    # optimizer_usd_per_iter caps ONE optimizer call (rows with a usd_budget_flag only):
+    # an iteration can make several (hc2: hc2_k x (1 + hc2_retries), plus feedback
+    # summaries), so it is not a ceiling on its own.
+    metered = str(opt_row.get("reports_usd", "")).lower() == "true"
+    max_usd_cap = float(spec.get("max_usd", 0) or 0)
+    has_flag = bool(opt_row.get("usd_budget_flag"))
+    per_call = float(spec.get("optimizer_usd_per_iter", 0) or 0) if has_flag else 0.0
+    hc2_on = (bool(spec.get("hc2"))
+              and _resolve_algorithm(str(spec.get("algorithm_skill") or "hill-climb"))[0] == "hill-climb")
+    calls_per_iter = None
+    summaries_on = False
+    if per_call > 0:
+        calls_per_iter = 1
+        if hc2_on:
+            calls_per_iter = int(spec.get("hc2_k", spec.get("p2_k", 4))) * (1 + int(spec.get("hc2_retries", 1)))
+        from .feedback_digest import enabled as _sum_on
+        try:
+            summaries_on = bool(_sum_on())
+        except Exception:  # noqa: BLE001
+            summaries_on = True
+        if summaries_on:
+            calls_per_iter = None   # summary calls add an unknown number of capped calls
+    iter_cost = per_call * calls_per_iter if (per_call > 0 and calls_per_iter) else None
+    bounds: dict[str, float] = {}
+    if metered:
+        for k in ("max_optimizer_usd", "max_usd"):
+            v = float(spec.get(k, 0) or 0)
+            if v > 0:
+                # the run can end above a cumulative cap by up to one iteration's cost
+                if iter_cost is None:
+                    bounds[k] = None  # type: ignore[assignment]
+                else:
+                    bounds[k] = v + iter_cost
+    if iter_cost is not None:
+        bounds["max_iterations x calls per iteration x optimizer_usd_per_iter"] = iters * iter_cost
+    known = {k: v for k, v in bounds.items() if v is not None}
+    cap_name = (min(known, key=known.get) if known else
+                (next(iter(bounds)) if bounds else None))
+    opt_bound = known.get(cap_name, 0.0) if cap_name else 0.0
+    per_call_txt = ""
+    if per_call > 0:
+        reasons = []
+        if hc2_on:
+            reasons.append("hc2 makes hc2_k x (1 + hc2_retries)")
+        if summaries_on:
+            reasons.append("feedback summaries add more")
+        why = (" an iteration can make several calls (" + ", and ".join(reasons) + "), so that cap alone "
+               "does not bound the total.") if reasons else ""
+        per_call_txt = (f" Each optimizer call is capped at ${per_call:g} (optimizer_usd_per_iter)"
+                        + (", but" + why if why else "."))
+        if summaries_on and iter_cost is None:
+            per_call_txt += " (Feedback summaries are on in this shell.)"
+    if opt_unknown:
+        if cap_name in ("max_optimizer_usd", "max_usd"):
+            over = (f"above it by up to {iter_cost:g} USD (one iteration's optimizer cost)"
+                    if iter_cost is not None else "above it by up to one iteration's optimizer cost")
+            bound_txt = (f"The run stops after the iteration that crosses {cap_name} = "
+                         f"${float(spec[cap_name]):g}, so it can end {over}."
+                         + (" The ceiling assumes feedback summaries are off, as in this shell."
+                            if iter_cost is not None else per_call_txt))
+            if iter_cost is None:
+                bound_txt += " That overshoot is not known up front, so no dollar ceiling is shown."
+        elif cap_name:
+            bound_txt = (f"Each call is capped by the CLI, so the ceiling is {iters} x {calls_per_iter} "
+                         f"call(s) x ${per_call:g} = ${opt_bound:g}."
+                         " The ceiling assumes feedback summaries are off, as in this shell.")
+        elif not metered:
+            turns = " Set optimizer_max_turns to limit each iteration's work." \
+                if not spec.get("optimizer_max_turns") else \
+                (f" optimizer_max_turns = {spec['optimizer_max_turns']} limits each iteration's work "
+                 "but is not a dollar bound.")
+            bound_txt = (f"max_optimizer_usd / max_usd are NOT enforced for {opt_name or 'this optimizer'}: "
+                         "this CLI does not report cost in USD, so spend is UNBOUNDED." + turns)
+            if per_call <= 0 and spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0"):
+                bound_txt += f" This optimizer ignores optimizer_usd_per_iter."
+        else:
+            bound_txt = ("No dollar bound can be given up front, so it is UNBOUNDED as far as this "
+                         "estimate can tell." + (per_call_txt or " Set max_optimizer_usd, max_usd or optimizer_usd_per_iter."))
+        if (metered and not has_flag and spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0")):
+            bound_txt += " This optimizer ignores optimizer_usd_per_iter."
+        out["optimizer_cost"] = {
+            "status": "unknown",
+            "bound_usd": opt_bound or None,
+            "bounded_by": cap_name if opt_bound else None,
+            "cost_reported_by_cli": metered,
+            "note": (f"{opt_name} is an agentic optimizer (many turns/subagents per "
+                     "iteration); its cost cannot be priced from tokens up front. "
+                     + bound_txt
+                     + " Run once so future estimates calibrate from real spend."),
+        }
+
+    if runner_usd is None and opt_usd is None and not opt_unknown:
         out["cost_usd"] = None
         out["note"] = ("no pricing available — showing call counts only. Pass --price-in/"
                        "--price-out (your model's $/MTok), or run once so future estimates "
@@ -1461,6 +1642,23 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         return out
 
     expected = (runner_usd or 0.0) + (opt_usd or 0.0)
+    if opt_unknown:
+        _high = None
+        if opt_bound:
+            _high = (runner_usd or 0.0) * 2.0 + opt_bound
+            _high = round(_high, 2)
+        out["cost_usd"] = {
+            "source": source,
+            "runner_usd": round(runner_usd, 4) if runner_usd is not None else None,
+            "optimizer_usd": None,
+            "optimizer_status": (f"unknown, bounded by {cap_name}" if opt_bound
+                                 else f"unknown, {cap_name} stops it but the overshoot is not bounded" if cap_name
+                                 else "unknown, UNBOUNDED (no enforced cap)"),
+            "expected": None,
+            "low": round(runner_usd * 0.5, 2) if runner_usd is not None else None,
+            "high": _high,
+        }
+        return out
     out["cost_usd"] = {
         "source": source,
         "runner_usd": round(runner_usd, 4) if runner_usd is not None else None,
