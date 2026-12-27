@@ -350,3 +350,13 @@ def test_placeholder_program_is_not_checked_before_run_time(tmp_path, monkeypatc
     monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(reg))
     assert cli._optimizer_problem("myopt", REPO / "skills") is None
     assert _doctor_opt(tmp_path, monkeypatch, "myopt")["status"] == "ok"
+
+
+@pytest.mark.parametrize("tmpl", ["sh -c 'cd \"$1\" && true' _ {workdir}", "sh -c 'true \"$0\"' {workdir}"])
+def test_an_unset_variable_inside_an_argument_is_not_refused(tmp_path, monkeypatch, tmpl):
+    # #1078 r4: run-optimizer runs these; only the program (the first word) must resolve
+    import json
+    reg = tmp_path / "reg.yaml"
+    reg.write_text("wrap:\n  command_template: " + json.dumps(tmpl) + "\n", encoding="utf-8")
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(reg))
+    assert cli._optimizer_problem("wrap", REPO / "skills") is None

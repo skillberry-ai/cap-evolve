@@ -4060,6 +4060,18 @@ def note_optimizer_outcome(run_dir, cid: str, error) -> None:
         raise OptimizerBroken(msg)
 
 
+def raise_if_optimizer_never_ran(run_dir, steps: list[dict]) -> None:
+    """A loop that ends with EVERY step a failed no-edit optimizer call (a run too short to reach the
+    streak, e.g. ``max_iterations: 1`` gives 2 turns) must not go on to finalize and score test on the seed."""
+    if steps and all(s.get("optimizer_error") and s.get("eval_error") == s.get("optimizer_error")
+                     for s in steps):
+        err = str(steps[-1]["optimizer_error"])
+        run_dir.log_event("optimizer_broken", candidate=steps[-1]["candidate_id"], consecutive=len(steps),
+                          error=err[:500], error_full=err)
+        raise OptimizerBroken(f"every optimizer call failed ({len(steps)} of {len(steps)}), so the run was "
+                              f"stopped before finalize (the test split was not scored). Last optimizer error: {err}")
+
+
 def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, error: str,
                      current_val: SplitResult, optimizer_seconds: float,
                      opt_cost_usd: float, opt_tokens: int, optimizer_error,
@@ -6272,6 +6284,7 @@ def hill_climb_loop(
                 # then the failure lists and the trajectories both stay the previous champion's (``fb_tag``).
                 retry_tag = step["candidate_id"]
 
+    raise_if_optimizer_never_ran(run_dir, steps)
     _, why = run_dir.budget_exhausted()
     internal = _internal_estimate(adapter, run_dir, gate_kwargs)
     return {

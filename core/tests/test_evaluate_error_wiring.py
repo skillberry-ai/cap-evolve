@@ -346,3 +346,18 @@ def test_gepa_failed_optimizer_call_keeps_edit_and_does_not_count_an_iteration(t
     gepa.gepa_loop(adapter, run_dir=rd2, optimizer=edit_then_fail, seed_val=base2,
                    max_iterations=harness._MAX_CONSECUTIVE_OPTIMIZER_ERRORS + 1, minibatch_size=2)
     assert len(calls) > harness._MAX_CONSECUTIVE_OPTIMIZER_ERRORS - 1   # no OptimizerBroken raised
+
+
+# ---- #1078 r4: a run too short to reach the streak must not finalize on the seed ----
+
+@pytest.mark.parametrize("max_it", [1, 2])
+def test_a_short_run_whose_every_optimizer_call_failed_stops_before_finalize(tmp_path, max_it):
+    from cap_evolve import harness
+    adapter = _adapter()
+    rd, base = _fresh_run(tmp_path, adapter, f"short{max_it}")
+
+    def boom(workdir, instructions):
+        raise RuntimeError("optimizer failed (1): auth expired")
+
+    with pytest.raises(harness.OptimizerBroken):
+        harness.hill_climb_loop(adapter, run_dir=rd, optimizer=boom, current_val=base, max_iterations=max_it)

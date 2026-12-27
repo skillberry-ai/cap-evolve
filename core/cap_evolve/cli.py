@@ -1874,11 +1874,14 @@ def _optimizer_problem(name: str, skills_dir: Path | None) -> str | None:
         # Same expansion as run-optimizer: both $VAR and ${VAR}.
         names = [a or b for a, b in re.findall(r"\$\{(\w+)\}|\$(\w+)", tmpl)]
         expanded = os.path.expandvars(tmpl).strip()
-        unset = [n for n in names if n not in os.environ]
-        if names and (unset or not expanded):
-            var = unset[0] if unset else names[0]
+        # Only the program itself must resolve; an unset $1 inside an argument (sh -c '...$1...')
+        # is left alone by run-optimizer too.
+        first = (expanded.split() or [""])[0]
+        left = re.search(r"\$\{?(\w+)", first)
+        if names and (left or not expanded):
+            var = left.group(1) if left else names[0]
             return (f"optimizer {name!r} needs ${var} set "
-                    f"(it is empty), then run again.")
+                    f"(it is unset or empty), then run again.")
         tmpl = expanded
     import shlex
     try:

@@ -410,6 +410,7 @@ def skillopt_loop(
             "slow_update": (slow_rec["action"] if slow_rec else "skipped"),
         })
 
+    harness.raise_if_optimizer_never_ran(run_dir, steps)
     if stop_reason is None:
         _, why = run_dir.budget_exhausted()
         stop_reason = why or "epochs_exhausted"
