@@ -106,7 +106,7 @@ export function layoutLineage(graph: RunGraph): LineageLayout {
   for (const n of ordered) {
     // schema v2 `parents[]` (merge results have 2+) and legacy `merge_of`, de-duplicated.
     for (const mergeParent of new Set([...(n.merge_of ?? []), ...(n.parents ?? [])])) {
-      if (mergeParent !== n.parent && byIdLaid.has(mergeParent)) {
+      if (mergeParent !== par(n) && byIdLaid.has(mergeParent)) {
         edges.push({ from: mergeParent, to: n.id, onSpine: false, merge: true })
       }
     }
