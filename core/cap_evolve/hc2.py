@@ -714,6 +714,7 @@ def _add_cost(costs: dict, cid: str, rep) -> None:
         c = costs.setdefault(cid, {"usd": 0.0, "tokens": 0})
         c["usd"] += float(rep.get("cost_usd") or 0.0)
         c["tokens"] += int(rep.get("tokens") or 0)
+        c["unpriced"] = bool(c.get("unpriced") or rep.get("unpriced"))
 
 
 def _propose_round(k, window, round_index, *, params, adapter, run_dir, evaluator, ctx, rejected, history,
@@ -813,6 +814,9 @@ def _propose_round(k, window, round_index, *, params, adapter, run_dir, evaluato
             del diffs[cid]
     for c in costs.values():
         run_dir.update_spent(optimizer_usd=c["usd"], optimizer_tokens=c["tokens"])
+    from .harness import _note_unpriced_optimizer
+    for cid, c in costs.items():
+        _note_unpriced_optimizer(run_dir, cid, c)
     pend = {"incumbent": incumbent_id, "cids": cids, "round_id": None, "dropped": dropped, "shown": shown,
             "merged": merged["from"] if merged else [], "merge_cid": merged["cid"] if merged else None,
             "merge_on": params.merge_survivors,
