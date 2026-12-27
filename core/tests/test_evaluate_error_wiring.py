@@ -361,3 +361,16 @@ def test_a_short_run_whose_every_optimizer_call_failed_stops_before_finalize(tmp
 
     with pytest.raises(harness.OptimizerBroken):
         harness.hill_climb_loop(adapter, run_dir=rd, optimizer=boom, current_val=base, max_iterations=max_it)
+
+
+def test_a_short_skillopt_run_whose_every_optimizer_call_failed_stops_before_finalize(tmp_path):
+    # #1078 r5 (both reviewers): the skillopt call site of raise_if_optimizer_never_ran
+    from cap_evolve import harness, skillopt
+    adapter = _adapter()
+    rd, base = _fresh_run(tmp_path, adapter, "skillopt_short")
+
+    def boom(workdir, instructions):
+        raise RuntimeError("optimizer failed (1): auth expired")
+
+    with pytest.raises(harness.OptimizerBroken):
+        skillopt.skillopt_loop(adapter, run_dir=rd, optimizer=boom, current_val=base, epochs=1, batch_size=100)
