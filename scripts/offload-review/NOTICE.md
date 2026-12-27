@@ -12,3 +12,7 @@
 - The backend mechanism (GLM via Claude Code + `apiKeyHelper`, IBM Bob Shell, the
   user's own Claude Code as fallback) is otherwise unchanged.
 - `self_check.sh` is new (not in the upstream skill).
+- New here: issue reviews (the number may name an issue), `--dry-run`, reviewer
+  experiments in `.review-evidence/` with a real-run budget,
+  `publish-evidence.sh` for screenshots and videos, and a 60-minute default time
+  limit.
