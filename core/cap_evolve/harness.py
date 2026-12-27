@@ -4033,12 +4033,49 @@ def _tamper_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path,
 _MAX_CONSECUTIVE_EVAL_ERRORS = 3  # N candidates in a row that gave up -> the environment, not the candidates
 _EVAL_RETRIES_PER_CANDIDATE = 1    # extra attempts on the SAME candidate before giving up on it
 _EVAL_RETRY_BACKOFF_S = 0.5        # short pause before a retry (a transient error); x attempt number
+_MAX_CONSECUTIVE_OPTIMIZER_ERRORS = 3  # optimizer calls in a row that raised -> the optimizer itself is broken
+
+
+class OptimizerBroken(RuntimeError):
+    """The optimizer failed ``_MAX_CONSECUTIVE_OPTIMIZER_ERRORS`` times in a row.
+
+    Raised BEFORE finalize so the sealed test split is never spent on a seed that no
+    optimizer ever changed."""
+
+
+def note_optimizer_outcome(run_dir, cid: str, error) -> None:
+    """Track consecutive optimizer failures; raise ``OptimizerBroken`` on the Nth.
+
+    The streak lives on the in-memory run_dir object, so it is not kept across ``--resume``."""
+    if not error:
+        run_dir._consecutive_optimizer_errors = 0
+        return
+    streak = getattr(run_dir, "_consecutive_optimizer_errors", 0) + 1
+    run_dir._consecutive_optimizer_errors = streak
+    if streak >= _MAX_CONSECUTIVE_OPTIMIZER_ERRORS:
+        msg = (f"the optimizer failed {streak} times in a row, so the run was stopped before "
+               f"finalize (the test split was not scored). Last optimizer error: {error}")
+        run_dir.log_event("optimizer_broken", candidate=cid, consecutive=streak,
+                          error=str(error)[:500], error_full=str(error))
+        raise OptimizerBroken(msg)
+
+
+def raise_if_optimizer_never_ran(run_dir, steps: list[dict]) -> None:
+    """A loop that ends with EVERY step a failed no-edit optimizer call (a run too short to reach the
+    streak, e.g. ``max_iterations: 1`` gives 2 turns) must not go on to finalize and score test on the seed."""
+    if steps and all(s.get("optimizer_error") and s.get("eval_error") == s.get("optimizer_error")
+                     for s in steps):
+        err = str(steps[-1]["optimizer_error"])
+        run_dir.log_event("optimizer_broken", candidate=steps[-1]["candidate_id"], consecutive=len(steps),
+                          error=err[:500], error_full=err)
+        raise OptimizerBroken(f"every optimizer call failed ({len(steps)} of {len(steps)}), so the run was "
+                              f"stopped before finalize (the test split was not scored). Last optimizer error: {err}")
 
 
 def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, error: str,
                      current_val: SplitResult, optimizer_seconds: float,
                      opt_cost_usd: float, opt_tokens: int, optimizer_error,
-                     memory_skill: str | None = None) -> dict:
+                     memory_skill: str | None = None, what: str = "candidate evaluation raised") -> dict:
     """An INDECISIVE step for a candidate whose evaluation could not run —
     e.g. an adapter's ``live()``/rollout setup blew up (#286). The run keeps going
     (that is the whole point: one candidate's cost, not the run's) but the candidate
@@ -4063,7 +4100,7 @@ def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, err
     ``run_step`` retries the candidate briefly, returns this step when it keeps failing, and raises
     only when that many DIFFERENT candidates in a row gave up — not by letting the stall counter guess.
     """
-    reason = f"indecisive (evaluation error): candidate evaluation raised: {error}"
+    reason = f"indecisive (evaluation error): {what}: {error}"
     run_dir.snapshot(cid, workdir, ignore=_SNAPSHOT_IGNORE)  # forensics only — never best
     record_iteration(run_dir, workdir, cid, parent_id=parent_id, accepted=False,
                      reason=reason, val=None, parent_val=current_val.reward,
@@ -4234,6 +4271,22 @@ def run_step(
     optimizer_seconds = time.time() - _opt_t0
     run_dir.update_spent(optimizer_seconds=optimizer_seconds, optimizer_usd=opt_cost_usd,
                          optimizer_tokens=opt_tokens)
+    # A failed call that already edited the candidate (e.g. it hit its own budget cap after
+    # writing a good change) keeps that edit and goes on to the normal checks and gate; only a
+    # failed call that changed nothing is indecisive and counts toward the broken-optimizer streak.
+    no_edit = bool(optimizer_error) and hash_candidate_dir(workdir) == hash_candidate_dir(parent_dir)
+    note_optimizer_outcome(run_dir, cid, optimizer_error if no_edit else None)
+
+    if no_edit:
+        # The optimizer call raised, so the candidate is just the parent. That is not a reject (it
+        # must not feed the stall rule: a broken optimizer is stopped by OptimizerBroken, not by
+        # finalizing on the seed) and evaluating it would only spend rollouts on candidate == parent.
+        return _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
+                                error=optimizer_error, current_val=current_val,
+                                optimizer_seconds=optimizer_seconds,
+                                opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
+                                optimizer_error=optimizer_error, memory_skill=ctx.memory_skill,
+                                what="the optimizer call raised")
 
     # Verify BEFORE evaluate_candidate: still before the gate, and it refuses to pay
     # for a rollout batch whose result is already void.
@@ -6231,6 +6284,7 @@ def hill_climb_loop(
                 # then the failure lists and the trajectories both stay the previous champion's (``fb_tag``).
                 retry_tag = step["candidate_id"]
 
+    raise_if_optimizer_never_ran(run_dir, steps)
     _, why = run_dir.budget_exhausted()
     internal = _internal_estimate(adapter, run_dir, gate_kwargs)
     return {

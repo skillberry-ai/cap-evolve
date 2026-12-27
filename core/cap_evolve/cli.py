@@ -44,6 +44,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import signal
 import sys
 import textwrap
@@ -817,6 +818,37 @@ def _cmd_run(argv):
     # (no per-CLI skill dir). Back-compat: an old name like ``claude-code`` is just
     # the registry row of the same name, so old specs keep working.
     optimizer_name = spec["optimizer_skill"]
+    # Preflight BEFORE the baseline or any spend, in every orchestration mode: a typo'd or
+    # uninstalled optimizer would otherwise fail every iteration and still score the test
+    # split on the unchanged seed.
+    # Check the program that will really start: deterministic -> optimizer_skill; agent mode
+    # with --agent-driver X -> X; agent mode with no driver -> nothing is started, so skip.
+    _mode = str(spec.get("orchestration_mode", "deterministic")).strip() or "deterministic"
+    _agent_driver = str(getattr(args, "agent_driver", "") or "")
+    if _mode != "agent":
+        _opt_problem = _optimizer_problem(str(optimizer_name or ""), skills_dir)
+    elif _agent_driver:
+        _opt_problem = _optimizer_problem(_agent_driver, skills_dir)
+    elif str(spec.get("ao_engine") or "") == "conductor":
+        _opt_problem = _optimizer_problem(str(optimizer_name or ""), skills_dir)
+    else:
+        _opt_problem = None
+    if _opt_problem:
+        print(json.dumps({"error": _opt_problem, "step": "optimizer-preflight"}))
+        print(f"error: {_opt_problem}", file=sys.stderr)
+        return 1
+    # --agent-driver / ao_engine: conductor start agent-optimize's own host/conductor, whatever
+    # algorithm_skill says; refuse a mismatch so the recorded algorithm is the one that ran.
+    if _mode == "agent" and (_agent_driver or str(spec.get("ao_engine") or "") == "conductor") \
+            and _resolve_algorithm(spec["algorithm_skill"])[0] != "agent-optimize":
+        _algo = str(spec["algorithm_skill"])
+        _trigger = "--agent-driver" if _agent_driver else "ao_engine: conductor"
+        _msg = (f"{_trigger} drives agent-optimize only, but algorithm_skill is {_algo}; set "
+                f"algorithm_skill: agent-optimize, or drop {_trigger} and drive {_algo} from "
+                "your own agent session")
+        print(json.dumps({"error": _msg, "step": "algorithm-preflight"}))
+        print(f"error: {_msg}", file=sys.stderr)
+        return 2
     # --json switches on run-optimizer's cost capture (parses total_cost_usd from the
     # agent CLI's structured output) so optimizer spend counts against the budget and
     # shows in the dashboard. Rows without a json_flag (mock/offline) ignore it.
@@ -1260,6 +1292,10 @@ def _cmd_run(argv):
     proc = run(alg_cmd)
     if proc.returncode != 0:
         print(json.dumps(_step_failure("algorithm", proc)))
+        for _ln in (proc.stderr or "").splitlines():
+            if "OptimizerBroken:" in _ln:
+                print("error: " + _ln.split("OptimizerBroken:", 1)[1].strip(), file=sys.stderr)
+                break
         return 1
 
     # 3) finalize  4) report
@@ -1778,11 +1814,20 @@ _MARK = {"ok": ("ok  ", "\033[32m"), "warn": ("warn", "\033[33m"),
          "fail": ("FAIL", "\033[31m"), "skip": ("--  ", "\033[90m")}
 
 
+def _optimizer_registry(skills_dir: Path | None) -> Path:
+    """The registry run-optimizer reads: $CAPEVOLVE_OPTIMIZER_REGISTRY when set and present,
+    else ``<skills_dir>/optimizers/registry.yaml``."""
+    env = os.environ.get("CAPEVOLVE_OPTIMIZER_REGISTRY")
+    if env and Path(env).exists():
+        return Path(env)
+    return Path(skills_dir or ".") / "optimizers" / "registry.yaml"
+
+
 def _optimizer_row(name: str, skills_dir: Path | None) -> dict:
     """The registry row for an optimizer name, or ``{}``. Never raises."""
     if not skills_dir:
         return {}
-    reg = Path(skills_dir) / "optimizers" / "registry.yaml"
+    reg = _optimizer_registry(skills_dir)
     if not reg.exists():
         return {}
     try:
@@ -1791,6 +1836,67 @@ def _optimizer_row(name: str, skills_dir: Path | None) -> dict:
     except Exception:  # noqa: BLE001 — doctor must never crash on a bad registry
         return {}
     return row if isinstance(row, dict) else {}
+
+
+_NO_REGISTRY_OPTIMIZERS = ("mock", "offline")
+
+
+def _registered_optimizers(skills_dir: Path | None) -> list[str]:
+    """Names in optimizers/registry.yaml (empty when there is no registry). Never raises."""
+    if not skills_dir:
+        return []
+    reg = _optimizer_registry(skills_dir)
+    try:
+        from .specfile import read_yaml
+        data = read_yaml(reg.read_text(encoding="utf-8")) or {}
+        return sorted(str(k) for k, v in data.items() if isinstance(v, dict))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _optimizer_problem(name: str, skills_dir: Path | None) -> str | None:
+    """A plain sentence saying why this optimizer cannot run, or None when it can.
+
+    Shared by ``run`` (before any spend). With no registry at all there is nothing to check
+    against, so that is not reported here (doctor says so)."""
+    import shutil as _shutil
+    if name in _NO_REGISTRY_OPTIMIZERS:
+        return None
+    known = _registered_optimizers(skills_dir)
+    if not known:
+        return None
+    if name not in known:
+        return (f"optimizer_skill {name or '(unset)'!r} is not a known optimizer. "
+                f"Known optimizers: {', '.join(known)}.")
+    row = _optimizer_row(name, skills_dir)
+    tmpl = str(row.get("command_template") or "")
+    if "$" in tmpl:
+        # Same expansion as run-optimizer: both $VAR and ${VAR}.
+        names = [a or b for a, b in re.findall(r"\$\{(\w+)\}|\$(\w+)", tmpl)]
+        expanded = os.path.expandvars(tmpl).strip()
+        # Only the program itself must resolve; an unset $1 inside an argument (sh -c '...$1...')
+        # is left alone by run-optimizer too.
+        first = (expanded.split() or [""])[0]
+        left = re.search(r"\$\{?(\w+)", first)
+        if names and (left or not expanded):
+            var = left.group(1) if left else names[0]
+            return (f"optimizer {name!r} needs ${var} set "
+                    f"(it is unset or empty), then run again.")
+        tmpl = expanded
+    import shlex
+    try:
+        tokens = shlex.split(tmpl)
+    except ValueError:
+        tokens = tmpl.split()
+    argv0 = tokens[0] if tokens else ""
+    if re.search(r"\{[^{}]*\}", argv0):
+        return None  # program is filled in at run time; cannot check it now
+    binary = Path(argv0).name
+    if binary and binary not in ("python3", "python") and not _shutil.which(argv0):
+        return (f"optimizer {name!r} needs `{binary}` on PATH, and it is not there. "
+                f"{row.get('install_url') or 'Install it'} (or pick another optimizer: "
+                f"{', '.join(known)}).")
+    return None
 
 
 def _doctor_checks(project: Path) -> list[dict]:
@@ -1855,6 +1961,12 @@ def _doctor_checks(project: Path) -> list[dict]:
             f"remove the key, or set algorithm_skill to one of "
             f"{', '.join(sorted(CONVERGENCE_ALGORITHMS))}")
 
+    if (mode == "agent" and str(spec.get("ao_engine") or "") == "conductor"
+            and _resolve_algorithm(algo)[0] != "agent-optimize"):
+        add("ao_engine", "warn",
+            f"ao_engine: conductor always runs agent-optimize, but algorithm_skill is {algo}",
+            f"set algorithm_skill: agent-optimize in {spec_path}, or remove ao_engine")
+
     # Reserved metric keys: documented once as working settings, but nothing reads them.
     # "null" / "~" count as blank too: a spec loaded without PyYAML (or hand-quoted)
     # can carry them as literal strings.
@@ -1906,7 +2018,7 @@ def _doctor_checks(project: Path) -> list[dict]:
     row = _optimizer_row(opt, skills_dir)
     # Distinguish "the registry has no such name" from "there is no registry" — they have
     # OPPOSITE fixes, and conflating them tells the user to edit a spec that is already correct.
-    reg_path = (Path(skills_dir) / "optimizers" / "registry.yaml") if skills_dir else None
+    reg_path = _optimizer_registry(skills_dir) if skills_dir else None
     reg_missing = reg_path is None or not reg_path.exists()
     if opt == "mock":
         add("optimizer", "ok", "mock (deterministic, zero-API)")
@@ -1917,17 +2029,19 @@ def _doctor_checks(project: Path) -> list[dict]:
             "bash install.sh   # or set CAPEVOLVE_SKILLS_DIR to a tree that has "
             "optimizers/registry.yaml")
     elif not row:
-        add("optimizer", "warn", f"{opt or '(unset)'} is not in optimizers/registry.yaml",
-            "cap-evolve algorithms   # then pick a registered optimizer_skill")
+        add("optimizer", "fail", f"{opt or '(unset)'} is not in optimizers/registry.yaml",
+            "set optimizer_skill to one of: " + ", ".join(_registered_optimizers(skills_dir)))
     else:
-        tmpl = str(row.get("command_template") or "")
-        argv0 = next((t for t in tmpl.split() if not t.startswith("{")), "")
-        binary = Path(argv0).name
-        if binary and binary not in ("python3", "python") and not _shutil.which(binary):
-            add("optimizer", "fail", f"{opt}: `{binary}` is not on PATH",
-                str(row.get("install_url") or f"install {binary}"))
+        problem = _optimizer_problem(opt, skills_dir)
+        if problem:
+            fix = str(row.get("install_url") or "")
+            if not fix:
+                _v = re.search(r"\$\{(\w+)\}", str(row.get("command_template") or ""))
+                if _v:
+                    fix = f"export {_v.group(1)}=..."
+            add("optimizer", "fail", problem, fix)
         else:
-            add("optimizer", "ok", f"{opt} ({binary or 'in-process'})")
+            add("optimizer", "ok", f"{opt} (registry: {reg_path})")
         keys = [k.strip() for k in str(row.get("env_keys") or "").split(",") if k.strip()]
         # In agent mode the coding agent IS the optimizer and no optimizer process is spawned, so
         # its credentials are irrelevant. Warning about them there sends the user to configure a
@@ -2095,6 +2209,11 @@ def _cmd_init(argv) -> int:
     offered = tuple(n for n, m in branding.ALGORITHMS.items() if not m.get("deprecated"))
     algorithm = args.algorithm or ask("algorithm", "hill-climb", offered)
     optimizer = args.optimizer or ask("optimizer (mock = zero-API)", "mock")
+    _known_opts = _registered_optimizers(_find_skills_dir())
+    if _known_opts and optimizer not in _known_opts and optimizer not in _NO_REGISTRY_OPTIMIZERS:
+        _screen([f"  {optimizer!r} is not a known optimizer — nothing written.",
+                 f"  → pick one of: {', '.join(_known_opts)}"])
+        return 1
     cap_path = args.capability_path or ask("capability dir (the artifact to optimize)",
                                            "seed_capability")
 
