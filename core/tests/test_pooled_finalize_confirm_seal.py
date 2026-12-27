@@ -79,6 +79,13 @@ def test_pooled_finalize_copies_the_internal_estimate_into_final(tmp_path):
     assert payload["internal_estimate"] == ESTIMATE
 
 
+def test_pooled_finalize_reads_the_conductors_final_estimate(tmp_path):
+    harness, adapter, seed, run_dir = _setup(tmp_path, pooled=True)
+    (run_dir.root / "final_estimate.json").write_text(json.dumps(ESTIMATE), encoding="utf-8")
+    payload = harness.finalize(adapter, run_dir=run_dir, best_dir=seed, baseline_dir=seed)
+    assert payload["internal_estimate"] == ESTIMATE
+
+
 def test_pooled_finalize_with_a_baseline_writes_a_skipped_seed_entry(tmp_path):
     harness, adapter, seed, run_dir = _setup(tmp_path, pooled=True)
     payload = harness.finalize(adapter, run_dir=run_dir, best_dir=seed, baseline_dir=seed)

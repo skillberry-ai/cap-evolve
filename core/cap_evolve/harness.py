@@ -5961,6 +5961,8 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
             payload["seed"] = {"train": dict(skipped), "val": dict(skipped),
                                "test": payload["test_baseline"]}
         est = run_dir.root / "internal_estimate.json"
+        if not est.exists():     # agent-optimize's conductor saves the same P2 estimate under this name
+            est = run_dir.root / "final_estimate.json"
         if est.exists():       # aggregate numbers only (no per-task C ids or scores)
             try:
                 payload["internal_estimate"] = json.loads(est.read_text(encoding="utf-8"))
