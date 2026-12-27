@@ -72,7 +72,7 @@ Then:
 
 ```bash
 cap-evolve run --spec .capevolve/project/capevolve.yaml --project .capevolve/project --run-ts myrun
-# -> prints {"mode":"agent","run_dir":".capevolve/run_myrun","algorithm":"agent-optimize", ...}
+# -> prints {"mode":"agent","run_dir":"/abs/path/to/.capevolve/run_myrun","algorithm":"agent-optimize", ...}
 ```
 
 If a run is interrupted, add `--resume` (with the same `--run-ts`) to reopen the run dir

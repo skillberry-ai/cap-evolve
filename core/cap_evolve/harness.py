@@ -188,7 +188,10 @@ def _parse_optimizer_cost(stdout: str) -> dict | None:
             tokens = c.get("tokens")
             if usd is None and tokens is None:
                 return None
-            return {"cost_usd": float(usd or 0.0), "tokens": int(tokens or 0)}
+            out = {"cost_usd": float(usd or 0.0), "tokens": int(tokens or 0)}
+            if usd is None:
+                out["unpriced"] = True  # tokens but no dollar figure: $ caps cannot see this spend
+            return out
     return None
 
 
@@ -1089,7 +1092,7 @@ def baseline(adapter, seed_dir: Path, *, run_dir: RunDir, n_trials: int = 1, ks=
                                split="val", n_trials=n_trials, ks=ks, tag="seed", workers=workers)
     train_result, train_note = _baseline_train(adapter, run_dir, n_trials=n_trials, ks=ks,
                                                workers=workers)
-    baseline_payload = {"val": result.to_dict(), "best_id": "seed"}
+    baseline_payload = {"val": result.to_dict(), "best_id": "seed", "n_trials": n_trials}
     if train_result is not None:
         baseline_payload["train"] = train_result.to_dict()
     if train_note:
@@ -1213,6 +1216,62 @@ def _carry_eval_surface(prior: Path, run_dir: RunDir) -> None:
     print(f"WARNING: reused baseline: {reason}", file=sys.stderr)
 
 
+def reuse_baseline_mismatches(prior_run_dir: Path, capability_dir: Path, *, n_trials: int,
+                              split_seed: int | None = None, split_mode: str | None = None) -> list[str]:
+    """What differs between the current run's inputs and a prior run's baseline (empty list = safe to reuse).
+
+    Compares the seed capability folder with the prior ``candidates/seed`` (by content hash), the trial
+    count with the one the prior baseline was scored with, and (when given) the split seed and split mode.
+    Reusing a pooled run is refused: the copy would lose the feedback/confirm partition.
+    """
+    prior = Path(prior_run_dir)
+    out: list[str] = []
+    prior_pooled = False
+    try:
+        prior_pooled = json.loads((prior / "baseline.json").read_text(encoding="utf-8")).get("split") == "feedback"
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    try:
+        prior_pooled = prior_pooled or bool(
+            json.loads((prior / "splits.json").read_text(encoding="utf-8")).get("pooled"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    if split_mode is not None:
+        now_pooled = split_mode == "pooled"
+        if now_pooled != prior_pooled:
+            out.append(f"split_mode is {'pooled' if now_pooled else 'legacy'} now but the prior baseline was "
+                       f"{'pooled' if prior_pooled else 'legacy'}")
+    if prior_pooled and (split_mode is None or (split_mode == "pooled") == prior_pooled):
+        out.append("--reuse-baseline does not support pooled runs yet")
+    prior_seed = prior / "candidates" / "seed"
+    if prior_seed.is_dir() and Path(capability_dir).is_dir():
+        if hash_candidate_dir(prior_seed) != hash_candidate_dir(Path(capability_dir)):
+            out.append(f"the seed capability ({capability_dir}) differs from the prior run's seed")
+    try:
+        base = json.loads((prior / "baseline.json").read_text(encoding="utf-8"))
+        if base.get("split") != "feedback":  # pooled runs use max(n_trials, incumbent_trials)
+            prior_n = base.get("n_trials")
+            if prior_n is None:  # older run: the per-task count the baseline itself recorded
+                try:
+                    per_task = RunDir(prior).read_baseline()["val"]["per_task"]
+                    ns = {int(r["raw"]["n_trials"]) for r in per_task}
+                except (OSError, ValueError, AttributeError, TypeError, KeyError):
+                    ns = set()
+                prior_n = ns.pop() if len(ns) == 1 else None
+            if prior_n is not None and int(prior_n) != int(n_trials):
+                out.append(f"num_trials is {n_trials} now but the prior baseline used {prior_n}")
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    if split_seed is not None:
+        try:
+            ps = json.loads((prior / "splits.json").read_text(encoding="utf-8")).get("seed")
+            if ps is not None and int(ps) != int(split_seed):
+                out.append(f"the split seed is {split_seed} now but the prior run used {ps}")
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+    return out
+
+
 def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir) -> SplitResult:
     """Reuse a PRIOR run's baseline instead of recomputing it.
 
@@ -1334,6 +1393,16 @@ def optimizer_from_command(cmd_template: list[str]) -> OptimizerFn:
     # switches optimizer never reuses another optimizer's summaries.
     _run.command = " ".join(cmd_template)  # type: ignore[attr-defined]
     return _run
+
+
+def _note_unpriced_optimizer(run_dir, cid: str, report: dict) -> None:
+    """Log ``optimizer_cost_unpriced`` once per run when an optimizer gave tokens but no dollars."""
+    if (report.get("unpriced") and report.get("tokens")
+            and not getattr(run_dir, "_optimizer_unpriced_logged", False)):
+        run_dir._optimizer_unpriced_logged = True
+        run_dir.log_event("optimizer_cost_unpriced", candidate=cid, tokens=int(report["tokens"]),
+                          note="optimizer reported tokens but no dollar cost; "
+                               "max_optimizer_usd / max_usd cannot bound it")
 
 
 def _record_optimizer_stderr(run_dir, cid: str, text) -> None:
@@ -2620,9 +2689,9 @@ def _pareto_metrics_kwargs(current_val: SplitResult, cand_val: SplitResult) -> d
 
     Hill-climb's per-iteration data (#684 item 8) has exactly one secondary objective
     on offer: per-task ``cost_usd`` (written by ``evaluate_candidate`` into each
-    ``Score.raw``). Mean + between-task SE over the tasks BOTH sides validly measured —
-    same estimator ``aggregate_scores``/``stats.combined_stderr`` use for reward, applied
-    to cost instead. Any other declared objective name (e.g. ``latency``) is left for
+    ``Score.raw``). Mean + between-task SE (``stats.stderr`` of the per-task costs) over the tasks BOTH
+    sides validly measured — the term ``stats.combined_stderr`` is built on for reward,
+    applied to cost instead. Any other declared objective name (e.g. ``latency``) is left for
     ``gate._resolve_pareto_objectives`` to refuse on its own (missing from these dicts),
     rather than fabricated here.
 
@@ -3069,8 +3138,12 @@ def record_iteration(run_dir: RunDir, workdir: Path, cid: str, *,
     run_dir.update_spent(iterations=1 if count_iteration else 0,
                          accepted=None if indecisive or not count_iteration else accepted,
                          best_val=val if accepted and val is not None and val_verified else None)
+    # One explicit parent is the lineage the step names; the gate reference stays beside it.
+    lineage = parents[0] if parents and len(parents) == 1 else parent_id
+    if lineage != parent_id:
+        extra.setdefault("gate_ref", parent_id)
     run_dir.log_event("step", candidate=cid, accept=accepted, reason=reason,
-                      val=val, parent=parent_id, parent_val=parent_val, **extra)
+                      val=val, parent=lineage, parent_val=parent_val, **extra)
     resolve_memory(memory_skill).write_handover(
         run_dir, workdir, cid, accepted=accepted, val=val, parent_val=parent_val,
         reason=reason, indecisive=indecisive)
@@ -3974,14 +4047,53 @@ def _tamper_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path,
     }
 
 
-_MAX_CONSECUTIVE_EVAL_ERRORS = 3  # N raises in a row -> the environment, not the candidates
+_MAX_CONSECUTIVE_EVAL_ERRORS = 3  # N candidates in a row that gave up -> the environment, not the candidates
+_EVAL_RETRIES_PER_CANDIDATE = 1    # extra attempts on the SAME candidate before giving up on it
+_EVAL_RETRY_BACKOFF_S = 0.5        # short pause before a retry (a transient error); x attempt number
+_MAX_CONSECUTIVE_OPTIMIZER_ERRORS = 3  # optimizer calls in a row that raised -> the optimizer itself is broken
+
+
+class OptimizerBroken(RuntimeError):
+    """The optimizer failed ``_MAX_CONSECUTIVE_OPTIMIZER_ERRORS`` times in a row.
+
+    Raised BEFORE finalize so the sealed test split is never spent on a seed that no
+    optimizer ever changed."""
+
+
+def note_optimizer_outcome(run_dir, cid: str, error) -> None:
+    """Track consecutive optimizer failures; raise ``OptimizerBroken`` on the Nth.
+
+    The streak lives on the in-memory run_dir object, so it is not kept across ``--resume``."""
+    if not error:
+        run_dir._consecutive_optimizer_errors = 0
+        return
+    streak = getattr(run_dir, "_consecutive_optimizer_errors", 0) + 1
+    run_dir._consecutive_optimizer_errors = streak
+    if streak >= _MAX_CONSECUTIVE_OPTIMIZER_ERRORS:
+        msg = (f"the optimizer failed {streak} times in a row, so the run was stopped before "
+               f"finalize (the test split was not scored). Last optimizer error: {error}")
+        run_dir.log_event("optimizer_broken", candidate=cid, consecutive=streak,
+                          error=str(error)[:500], error_full=str(error))
+        raise OptimizerBroken(msg)
+
+
+def raise_if_optimizer_never_ran(run_dir, steps: list[dict]) -> None:
+    """A loop that ends with EVERY step a failed no-edit optimizer call (a run too short to reach the
+    streak, e.g. ``max_iterations: 1`` gives 2 turns) must not go on to finalize and score test on the seed."""
+    if steps and all(s.get("optimizer_error") and s.get("eval_error") == s.get("optimizer_error")
+                     for s in steps):
+        err = str(steps[-1]["optimizer_error"])
+        run_dir.log_event("optimizer_broken", candidate=steps[-1]["candidate_id"], consecutive=len(steps),
+                          error=err[:500], error_full=err)
+        raise OptimizerBroken(f"every optimizer call failed ({len(steps)} of {len(steps)}), so the run was "
+                              f"stopped before finalize (the test split was not scored). Last optimizer error: {err}")
 
 
 def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, error: str,
                      current_val: SplitResult, optimizer_seconds: float,
                      opt_cost_usd: float, opt_tokens: int, optimizer_error,
-                     memory_skill: str | None = None) -> dict:
-    """An INDECISIVE step for a candidate whose ``evaluate_candidate`` call raised —
+                     memory_skill: str | None = None, what: str = "candidate evaluation raised") -> dict:
+    """An INDECISIVE step for a candidate whose evaluation could not run —
     e.g. an adapter's ``live()``/rollout setup blew up (#286). The run keeps going
     (that is the whole point: one candidate's cost, not the run's) but the candidate
     was NEVER MEASURED, so it takes the same path as a 0%-coverage eval and a tamper:
@@ -3995,14 +4107,21 @@ def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, err
         rediscovering that a rollout crash was not a content regression);
       * no reward is recorded, so nothing poisons the split mean or the paired gate.
 
-    A genuinely unrunnable environment is caught by ``_MAX_CONSECUTIVE_EVAL_ERRORS``
-    in the caller, which re-raises — not by letting the stall counter guess.
+    ``count_iteration=False`` on purpose: this step and the BudgetExhausted step (which also uses
+    it) do not charge an iteration — nothing was measured, so no iteration of the budget was used.
+
+    The hill-climb loop does not count such a step against ``max_iterations`` (it adds a turn, up to
+    twice the limit in total), so a gave-up candidate does not shorten the run.
+
+    A genuinely unrunnable environment is caught by ``_MAX_CONSECUTIVE_EVAL_ERRORS`` in the caller:
+    ``run_step`` retries the candidate briefly, returns this step when it keeps failing, and raises
+    only when that many DIFFERENT candidates in a row gave up — not by letting the stall counter guess.
     """
-    reason = f"indecisive (evaluation error): candidate evaluation raised: {error}"
+    reason = f"indecisive (evaluation error): {what}: {error}"
     run_dir.snapshot(cid, workdir, ignore=_SNAPSHOT_IGNORE)  # forensics only — never best
     record_iteration(run_dir, workdir, cid, parent_id=parent_id, accepted=False,
                      reason=reason, val=None, parent_val=current_val.reward,
-                     indecisive=True, memory_skill=memory_skill,
+                     indecisive=True, memory_skill=memory_skill, count_iteration=False,
                      optimizer_seconds=round(optimizer_seconds, 2),
                      opt_cost_usd=round(opt_cost_usd, 6), opt_tokens=opt_tokens)
     run_dir.log_event("step_indecisive", candidate=cid, reason=_hide_val_ids(run_dir, reason))
@@ -4101,7 +4220,16 @@ def run_step(
         # Rule P screens on the full UNMASKED vector with the paired k_se gate and nothing else.
         footprint_gate = False
         gate_kwargs.update(mode="paired", k_se=promo.k_se)
-    cid = candidate_id or f"cand_{run_dir.spent.iterations + 1:04d}"
+    if candidate_id:
+        cid = candidate_id
+    else:
+        # A gave-up (eval-error) step does not move ``spent.iterations``, so that count alone would hand
+        # the NEXT candidate the same id and overwrite the failed one's snapshot. Skip ids already on
+        # disk (a snapshot always exists for a gave-up candidate, so this is stable across --resume).
+        n = run_dir.spent.iterations + 1
+        while (run_dir.candidates / f"cand_{n:04d}").exists() or (run_dir.root / "work" / f"cand_{n:04d}").exists():
+            n += 1
+        cid = f"cand_{n:04d}"
     # Lineage edge for the dashboard/report: the parent is the candidate this step
     # was forked from (the current best by default in a global hill-climb). Captured
     # before any accept flips ``best_id`` so the edge points at the true parent.
@@ -4141,6 +4269,7 @@ def run_step(
         if isinstance(opt_report, dict):
             opt_cost_usd = float(opt_report.get("cost_usd") or 0.0)
             opt_tokens = int(opt_report.get("tokens") or 0)
+            _note_unpriced_optimizer(run_dir, cid, opt_report)
             _record_optimizer_stderr(run_dir, cid, opt_report.get("stderr"))
     except Exception as e:  # noqa: BLE001
         # A failed proposal (e.g. a transient optimizer/API error) must not abort a
@@ -4160,6 +4289,22 @@ def run_step(
     optimizer_seconds = time.time() - _opt_t0
     run_dir.update_spent(optimizer_seconds=optimizer_seconds, optimizer_usd=opt_cost_usd,
                          optimizer_tokens=opt_tokens)
+    # A failed call that already edited the candidate (e.g. it hit its own budget cap after
+    # writing a good change) keeps that edit and goes on to the normal checks and gate; only a
+    # failed call that changed nothing is indecisive and counts toward the broken-optimizer streak.
+    no_edit = bool(optimizer_error) and hash_candidate_dir(workdir) == hash_candidate_dir(parent_dir)
+    note_optimizer_outcome(run_dir, cid, optimizer_error if no_edit else None)
+
+    if no_edit:
+        # The optimizer call raised, so the candidate is just the parent. That is not a reject (it
+        # must not feed the stall rule: a broken optimizer is stopped by OptimizerBroken, not by
+        # finalizing on the seed) and evaluating it would only spend rollouts on candidate == parent.
+        return _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
+                                error=optimizer_error, current_val=current_val,
+                                optimizer_seconds=optimizer_seconds,
+                                opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
+                                optimizer_error=optimizer_error, memory_skill=ctx.memory_skill,
+                                what="the optimizer call raised")
 
     # Verify BEFORE evaluate_candidate: still before the gate, and it refuses to pay
     # for a rollout batch whose result is already void.
@@ -4207,49 +4352,62 @@ def run_step(
                             rejected=rejected, memory_skill=ctx.memory_skill)
 
     p2_out = None
-    try:
-        if p2 is not None:
-            cand_val, p2_out = _p2_evaluate(adapter, run_dir, workdir, cid, parent_id, p2,
-                                            errored_policy=sw["errored_trial_policy"])
-        else:
-            cand_val = evaluate_candidate(adapter, workdir, run_dir=run_dir, split="val",
-                                          n_trials=n_trials, tag=cid,
-                                          errored_policy=sw["errored_trial_policy"])
-    except BudgetExhausted as e:
-        # The reservation did not fit: nothing was dispatched. The candidate is unmeasured (pending),
-        # not rejected, and the loop must stop rather than retry what cannot be paid for.
-        run_dir.log_event("budget_reserved", candidate=cid, error=str(e)[:500])
-        run_dir.mark_unfunded(str(e))
-        stopped = _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
-                                   error=str(e), current_val=current_val,
-                                   optimizer_seconds=optimizer_seconds,
-                                   opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
-                                   optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
-        stopped["budget_unfunded"] = True
-        return stopped
-    except Exception as e:  # noqa: BLE001
-        # Mirrors the optimizer-call protection above (#286): an adapter can raise
-        # from live()/rollout setup for a reason specific to ONE candidate (a bad
-        # sandbox, an unrunnable candidate artifact) — that must cost an iteration,
-        # not the run. But N of these IN A ROW means the environment itself is
-        # unrunnable, not that N candidates in a row happened to be unlucky — that
-        # must still fail loudly rather than silently look like N skipped candidates.
-        streak = getattr(run_dir, "_consecutive_eval_errors", 0) + 1
-        run_dir._consecutive_eval_errors = streak
-        eval_error = str(e)
-        _logged = _hide_val_ids(run_dir, eval_error)      # the val eval's error may name a val task
-        run_dir.log_event("evaluate_error", candidate=cid, error=_logged[:500],
-                          error_full=_logged, consecutive=streak)
-        if streak >= _MAX_CONSECUTIVE_EVAL_ERRORS:
-            raise RuntimeError(
-                f"{streak} consecutive candidate evaluations raised — this looks like "
-                f"a broken environment/adapter, not bad candidates. Last error: {eval_error}"
-            ) from e
-        return _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
-                                error=eval_error, current_val=current_val,
-                                optimizer_seconds=optimizer_seconds,
-                                opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
-                                optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
+    # An evaluation that raises is retried a bounded number of times on THIS candidate (#876): a transient
+    # error then costs neither an iteration nor a new optimizer call. The P2 path is never retried: its
+    # ``open_round`` opens a new round on every call, so a retry after rollouts ran would leave the first
+    # attempt's rollouts behind and could charge the metric budget twice.
+    max_attempts = 1 if p2 is not None else 1 + _EVAL_RETRIES_PER_CANDIDATE
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            if p2 is not None:
+                cand_val, p2_out = _p2_evaluate(adapter, run_dir, workdir, cid, parent_id, p2,
+                                                errored_policy=sw["errored_trial_policy"])
+            else:
+                cand_val = evaluate_candidate(adapter, workdir, run_dir=run_dir, split="val",
+                                              n_trials=n_trials, tag=cid,
+                                              errored_policy=sw["errored_trial_policy"])
+            break
+        except BudgetExhausted as e:
+            # The reservation did not fit: nothing was dispatched. The candidate is unmeasured (pending),
+            # not rejected, and the loop must stop rather than retry what cannot be paid for.
+            # Like the eval-error step, this step does not charge an iteration (on purpose).
+            run_dir.log_event("budget_reserved", candidate=cid, error=str(e)[:500])
+            run_dir.mark_unfunded(str(e))
+            stopped = _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
+                                       error=str(e), current_val=current_val,
+                                       optimizer_seconds=optimizer_seconds,
+                                       opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
+                                       optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
+            stopped["budget_unfunded"] = True
+            return stopped
+        except Exception as e:  # noqa: BLE001
+            # Mirrors the optimizer-call protection above (#286): an adapter can raise from live()/rollout
+            # setup for a reason specific to ONE candidate. Retry it briefly; if it keeps failing, give up
+            # on THIS candidate (an indecisive step, no iteration charged, the next iteration proposes a
+            # new one). Only N candidates in a row that all gave up mean the environment itself is
+            # unrunnable, and that must still fail loudly.
+            eval_error = str(e)
+            _logged = _hide_val_ids(run_dir, eval_error)      # the val eval's error may name a val task
+            prior = getattr(run_dir, "_consecutive_eval_errors", 0)
+            run_dir.log_event("evaluate_error", candidate=cid, error=_logged[:500],
+                              error_full=_logged, consecutive=prior + 1, attempt=attempt)
+            if attempt < max_attempts:
+                time.sleep(_EVAL_RETRY_BACKOFF_S * attempt)
+                continue
+            streak = prior + 1
+            run_dir._consecutive_eval_errors = streak
+            if streak >= _MAX_CONSECUTIVE_EVAL_ERRORS:
+                raise RuntimeError(
+                    f"{streak} consecutive candidate evaluations raised — this looks like "
+                    f"a broken environment/adapter, not bad candidates. Last error: {eval_error}"
+                ) from e
+            return _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
+                                    error=eval_error, current_val=current_val,
+                                    optimizer_seconds=optimizer_seconds,
+                                    opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
+                                    optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
     run_dir._consecutive_eval_errors = 0
 
     # Paired gate is the default when per-task data is available: candidate and
@@ -4904,7 +5062,8 @@ def _failures_block(always_fail, flaky, errored, run_dir=None, optimizer=None,
     if flaky:
         lines.append(f"## (b) {len(flaky)} FLAKY task(s) — pass sometimes; make the good "
                      "behavior consistent (full traces in ./trajectories/):")
-        lines.append("(reward is the mean over trials — the honest signal; listed lowest reward first.)")
+        lines.append("(reward is the mean over trials — the honest signal; listed lowest reward first. "
+                     "Each [trial k reward r] block describes only those trials, not the whole task.)")
         lines += [entry(pt) for pt in shown_fl]
         lines.append("")
     if got.rest:
@@ -6046,7 +6205,10 @@ def hill_climb_loop(
     baseline_val = current_val.reward   # the bar every candidate must clear, at loop entry
     convergence_stop = ""
     budget_stop = ""
-    for i in range(max_iterations):
+    gave_up = 0   # candidates whose evaluation kept failing: they cost a turn but score no iteration
+    for i in range(max_iterations * 2):    # hard cap on total steps, whatever the failures
+        if i - gave_up >= max_iterations:
+            break
         exhausted, why = run_dir.budget_exhausted()
         if exhausted:
             break
@@ -6121,6 +6283,8 @@ def hill_climb_loop(
             protected_patterns=protected_patterns, feedback_tag=fb_tag,
         )
         steps.append(step)
+        if step.get("eval_error") and not step.get("budget_unfunded"):
+            gave_up += 1
         if step.get("budget_unfunded"):
             if step["accepted"]:     # accepted, then its champion train eval could not be funded
                 current_val = SplitResult.from_dict(step.get("baseline_val") or step["candidate_val"])
@@ -6138,6 +6302,7 @@ def hill_climb_loop(
                 # then the failure lists and the trajectories both stay the previous champion's (``fb_tag``).
                 retry_tag = step["candidate_id"]
 
+    raise_if_optimizer_never_ran(run_dir, steps)
     _, why = run_dir.budget_exhausted()
     internal = _internal_estimate(adapter, run_dir, gate_kwargs)
     return {
@@ -6261,14 +6426,34 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
 
     # Full bookend: seed AND best on train + val too, so final.json shows the whole
     # seed-vs-best comparison across every split the run has, not only the held-out one.
-    best_tv = _finalize_train_val(adapter, run_dir, run_dir.best_id, run_dir.best_id,
-                                  n_trials=n_trials, ks=ks)
-    payload["best"] = {**best_tv, "test": payload["test"]}
-    if baseline_dir is not None:
-        seed_tv = _finalize_train_val(adapter, run_dir, "seed", "seed",
-                                      n_trials=n_trials, ks=ks)
-        payload["seed"] = {**seed_tv, "test": payload["test_baseline"]}
     splits = run_dir.read_splits()
+    if splits.pooled:
+        # Pooled: train + val = F + the hidden confirm stratum C. Scoring them here would measure C and
+        # write its per-task rollouts outside the sealed dir, so skip; C's estimate is internal_estimate.
+        skipped = {"status": "skipped: split_mode pooled — train/val contain the hidden confirm stratum"}
+        payload["best"] = {"train": dict(skipped), "val": dict(skipped), "test": payload["test"]}
+        if baseline_dir is not None:
+            payload["seed"] = {"train": dict(skipped), "val": dict(skipped),
+                               "test": payload["test_baseline"]}
+        est = run_dir.root / "internal_estimate.json"
+        if not est.exists():     # agent-optimize's conductor saves the same P2 estimate under this name
+            est = run_dir.root / "final_estimate.json"
+        if est.exists():       # aggregate numbers only (no per-task C ids or scores)
+            try:
+                payload["internal_estimate"] = json.loads(est.read_text(encoding="utf-8"))
+            except ValueError as e:     # corrupt file: say so, never hide it
+                run_dir.log_event("internal_estimate_unreadable", path=str(est), error=str(e))
+                payload["internal_estimate"] = {"status": "unreadable: internal_estimate.json is corrupt"}
+        else:
+            payload["internal_estimate"] = {"status": "not computed"}
+    else:
+        best_tv = _finalize_train_val(adapter, run_dir, run_dir.best_id, run_dir.best_id,
+                                      n_trials=n_trials, ks=ks)
+        payload["best"] = {**best_tv, "test": payload["test"]}
+        if baseline_dir is not None:
+            seed_tv = _finalize_train_val(adapter, run_dir, "seed", "seed",
+                                          n_trials=n_trials, ks=ks)
+            payload["seed"] = {**seed_tv, "test": payload["test_baseline"]}
     payload["train_equals_val"] = bool(splits.train) and set(splits.train) == set(splits.val)
 
     run_dir.write_record("final.json", payload)     # a sealed split's per-task results stay sealed
