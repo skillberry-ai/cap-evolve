@@ -143,3 +143,12 @@ def test_accept_bar_counts_the_accept_branches_that_are_on():
     assert 2.50 < z < 2.73, z
     assert decide_reward_gated(P, C).accept
     assert not decide_reward_gated(P, C, [{"name": "cost"}]).accept
+
+
+def test_unsolved_parent_accept_says_cost_was_not_compared():
+    # review round 4: with a cost objective and a parent that solves nothing, the accept must not
+    # quote a matched cost over zero shared successes
+    P = [TrialRec(str(t), k, 0.0, 1.0) for t in range(10) for k in range(3)]
+    C = [TrialRec(str(t), k, 1.0 if t < 8 else 0.0, 100.0) for t in range(10) for k in range(3)]
+    v = decide_reward_gated(P, C, [{"name": "cost", "direction": "minimize"}])
+    assert v.accept and "not compared" in v.reason and "matched cost +0.0%" not in v.reason

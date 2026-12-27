@@ -428,6 +428,11 @@ def decide_reward_gated(P, C, objectives=None, cfg: GateCfg | None = None) -> RG
             if not cost_on:
                 return out("accept", f"reward superior (dR={d:+.4f}, z={d / se_sup:.2f}); no cost objective "
                                      "declared, so cost is not gated")
+            if parent_unsolved and M["n"] == 0:
+                # cost per success: infinite for the parent, finite for the candidate; say so instead of
+                # quoting a matched cost over zero shared successes
+                return out("accept", f"reward superior (dR={d:+.4f}, z={d / se_sup:.2f}); the parent solves no "
+                                     f"task, so cost is not compared (overall cost {A['rel']:+.1%})")
             return out("accept", f"reward superior (dR={d:+.4f}, z={d / se_sup:.2f}) and matched cost "
                                  f"{M['rel']:+.1%} within +{cfg.eps_c:.0%}")
         ev["tradeoff"] = True
