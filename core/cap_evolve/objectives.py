@@ -16,9 +16,9 @@ looks cheaper than it is. ``decide_reward_gated`` asks two questions in order:
    cost win (``< -delta_c``, z <= -1.65, coverage >= 0.7, cost per success not worse) is accepted.
 
 Sequential validity: the verdict is re-run as trials grow (indecisive -> grow). Each ACCEPT branch
-(reward superior; cost win) must clear ``z_accept = Z(1 - alpha_accept / looks)`` -- a
-one-sided Bonferroni split of ``alpha_accept`` (0.05) over ``looks`` (8) evaluations (z = 2.50),
-so the cumulative false-accept rate over up to ``looks`` re-evaluations is <= alpha_accept by the
+(reward superior; cost win) must clear ``z_accept = Z(1 - alpha_accept / (branches * looks))`` -- a
+one-sided Bonferroni split of ``alpha_accept`` (0.05) over ``looks`` (8) evaluations and the accept
+branches that are on: 1 without a cost objective (z = 2.50), 2 with one (z = 2.73). So the cumulative false-accept rate over up to ``looks`` re-evaluations is <= alpha_accept by the
 union bound -- IF the caller re-evaluates one candidate at most ``looks`` times. This module is
 pure and does NOT count looks: nothing here enforces the limit, so past ``looks`` re-runs the
 bound no longer holds (the caller owns the count). ``looks`` is kept at the real maximum: trials
@@ -92,9 +92,10 @@ def cfg_from_spec(spec: dict | None) -> GateCfg:
     return GateCfg(**{k: v for k, v in raw.items() if k in GateCfg.__dataclass_fields__})
 
 
-def z_accept(cfg: GateCfg) -> float:
-    # one-sided: each accept branch tests one direction only, so no factor 2
-    return NormalDist().inv_cdf(1 - cfg.alpha_accept / cfg.looks)
+def z_accept(cfg: GateCfg, branches: int = 1) -> float:
+    # one-sided tests; the union bound splits alpha over the looks AND the accept branches that are on
+    # (reward superior; cost win only when a cost objective is declared)
+    return NormalDist().inv_cdf(1 - cfg.alpha_accept / (branches * cfg.looks))
 
 
 def has_cost_objective(objectives) -> bool:
@@ -360,13 +361,13 @@ def decide_reward_gated(P, C, objectives=None, cfg: GateCfg | None = None) -> RG
     objs = _validate(objectives)
     za = NormalDist().inv_cdf(1 - cfg.alpha)
     theta = success_theta(cfg)
-    zacc = z_accept(cfg)
+    cost_on = has_cost_objective(objectives)
+    zacc = z_accept(cfg, 2 if cost_on else 1)
     k_sup = zacc if cfg.k_sup is None else cfg.k_sup
     R = paired_reward(P, C, cfg.noise_floor, cfg.max_reward)
     d, se, se_sup = R["d"], R["se"], R.get("se_sup", R["se"])
     # Both tests are on (dR + m)/SE. (The design text wrote (dR - m) for infeasible, which would
     # reject a byte-identical candidate sitting at the noise floor.)
-    cost_on = has_cost_objective(objectives)
     zf = (d + cfg.m) / se
     ev: dict = {"reward": {**R, "z_feasible": zf, "z_superior": d / se_sup}, "theta": theta,
                 "displays": {}}

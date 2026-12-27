@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import random
 
+import pytest
+
 from cap_evolve import objectives as ob
 from cap_evolve.objectives import TrialRec, decide_reward_gated
 
@@ -125,3 +127,19 @@ def test_thirty_tasks_with_identical_tiny_gains_are_not_accepted():
     P = [TrialRec(str(t), k, 0.0, 1.0) for t in range(30) for k in range(3)]
     C = [TrialRec(str(t), k, 0.01, 1.0) for t in range(30) for k in range(3)]
     assert not decide_reward_gated(P, C).accept
+
+
+def test_accept_bar_counts_the_accept_branches_that_are_on():
+    # union bound over looks x branches: the cumulative false-accept budget stays alpha_accept
+    cfg = ob.GateCfg()
+    assert ob.z_accept(cfg, 1) == pytest.approx(2.4977, abs=1e-3)
+    assert ob.z_accept(cfg, 2) == pytest.approx(2.7344, abs=1e-3)
+    # z between the two bars: accepted without a cost objective, not with one
+    n, d = 400, 0.065   # one trial per task: se_sup = 1 / (2 sqrt(n)) = 0.025, so z = 2.6
+    P = [TrialRec(f"t{i}", 0, 0.0 if i % 2 else 1.0, 1.0) for i in range(n)]
+    flip = set(range(1, n, 2)[: int(d * n)])
+    C = [TrialRec(f"t{i}", 0, 1.0 if i in flip or i % 2 == 0 else 0.0, 1.0) for i in range(n)]
+    z = ob.paired_reward(P, C)["d"] / ob.paired_reward(P, C)["se_sup"]
+    assert 2.50 < z < 2.73, z
+    assert decide_reward_gated(P, C).accept
+    assert not decide_reward_gated(P, C, [{"name": "cost"}]).accept
