@@ -74,7 +74,9 @@ All notable changes to cap-evolve are documented here. The format follows
 - `LEDGER.md`'s broke/fixed/regressed/improved/unresolved columns and the `JOURNAL.md` RESULT line's matching
   lists now say `+N more` when a candidate moves more task ids than the 20/30 shown inline, instead of silently
   dropping the rest with no marker (#1065). `_build_ledger` and `_reconcile_journal` both now format every such
-  list through `_fmt_ids`/`_fmt_moves`, the one place each list is cut for display.
+  list through `_fmt_ids`/`_fmt_moves`, the one place each list is cut for display. `_stamp_count`, which reads
+  these lists back out of a RESULT line to build the JOURNAL.md `## Index`, now recognizes the trailing `+N more`
+  token and adds N instead of counting it as one more task id.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters

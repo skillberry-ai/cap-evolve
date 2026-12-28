@@ -2934,9 +2934,16 @@ _INDEX_HEADLINE_MAX = 120
 _INDEX_READ_LAST = 3
 
 
+_STAMP_MORE_RE = re.compile(r"^\+(\d+) more$")
+
+
 def _stamp_count(result_line: str, key: str) -> str | None:
     """Number of task ids in a RESULT line's ``key={...}`` list: "0" for "—" (empty), "unknown"
-    when there was no per-task comparison, "n/a" for "n/a ...", None when the key is absent."""
+    when there was no per-task comparison, "n/a" for "n/a ...", None when the key is absent.
+
+    A list ``_fmt_ids``/``_fmt_moves`` cut for display (#1065) ends in a trailing ``+N more``
+    token -- itself comma-separated, so a plain token count would undercount by treating it
+    as one more id instead of N uncounted ones."""
     m = re.search(r"\b" + key + r"=\{([^}]*)\}", result_line)
     if not m:
         return None
@@ -2947,7 +2954,12 @@ def _stamp_count(result_line: str, key: str) -> str | None:
         return "n/a"
     if body == "unknown":
         return "unknown"
-    return str(len([t for t in body.split(",") if t.strip()]))
+    tokens = [t.strip() for t in body.split(",") if t.strip()]
+    count = 0
+    for t in tokens:
+        more = _STAMP_MORE_RE.match(t)
+        count += int(more.group(1)) if more else 1
+    return str(count)
 
 
 def _journal_index(text: str) -> str:

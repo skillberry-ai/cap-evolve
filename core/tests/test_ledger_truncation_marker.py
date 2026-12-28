@@ -72,3 +72,31 @@ def test_journal_result_line_marks_truncated_broke_list():
     assert task_ids[29] in result_line
     assert task_ids[30] not in result_line  # still cut at 30 -- that's unchanged
     assert "+5 more" in result_line, f"no truncation marker in RESULT line: {result_line!r}"
+
+
+def test_stamp_count_adds_the_more_marker_instead_of_counting_it_as_one_task():
+    """``_stamp_count`` reads a RESULT line's ``key={...}`` list for the JOURNAL.md index.
+
+    The ``+N more`` marker _fmt_ids/_fmt_moves append (#1065) is itself a comma-separated
+    token, so a naive comma-split undercounts: 35 broken tasks rendered as "t000, ..., t029,
+    +5 more" must still report 35, not 31 (30 shown tokens, the last of which is the marker
+    counted as one task)."""
+    from cap_evolve import harness
+
+    shown = ", ".join(f"t{i:03d}" for i in range(30))
+    result_line = f"broke={{{shown}, +5 more}}"
+    assert harness._stamp_count(result_line, "broke") == "35"
+
+
+def test_journal_index_counts_the_full_broke_total_past_the_cutoff():
+    """End-to-end: the ``## Index`` line built from a truncated RESULT stamp must show the
+    TRUE broke count (35), not the number of ids literally printed inline (30)."""
+    from cap_evolve import harness
+
+    rd, task_ids = _make_run_with_broken_tasks(35)
+    workdir = Path(tempfile.mkdtemp())
+    harness._reconcile_journal(workdir, rd, "cand_0001", accepted=False, val=0.0, delta=-1.0,
+                                reason="broke everything", indecisive=False)
+    journal = (rd.root / "JOURNAL.md").read_text(encoding="utf-8")
+    index = harness._journal_index(journal)
+    assert "broke 35" in index, f"index undercounted broke: {index!r}"
