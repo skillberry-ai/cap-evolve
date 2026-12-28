@@ -2846,8 +2846,8 @@ _INDEX_READ_LAST = 3
 
 
 def _stamp_count(result_line: str, key: str) -> str | None:
-    """Number of task ids in a RESULT line's ``key={...}`` list: "0" for "—", the list's own
-    text when it is not a list of ids (e.g. "n/a ..."), None when the key is absent."""
+    """Number of task ids in a RESULT line's ``key={...}`` list: "0" for "—" (empty), "unknown"
+    when there was no per-task comparison, "n/a" for "n/a ...", None when the key is absent."""
     m = re.search(r"\b" + key + r"=\{([^}]*)\}", result_line)
     if not m:
         return None
@@ -2856,6 +2856,8 @@ def _stamp_count(result_line: str, key: str) -> str | None:
         return "0"
     if body.startswith("n/a"):
         return "n/a"
+    if body == "unknown":
+        return "unknown"
     return str(len([t for t in body.split(",") if t.strip()]))
 
 
@@ -2876,7 +2878,7 @@ def _journal_index(text: str) -> str:
         cid, verdict, val, delta = m.groups()
         block = text[prev_end:m.start()]
         prev_end = m.end()
-        heads = list(re.finditer(r"(?m)^## Iteration\s+\S+\s*(.*)$", block))
+        heads = list(re.finditer(r"(?m)^## Iteration[ \t]+\S+[ \t]*(.*)$", block))
         headline = heads[-1].group(1).strip().lstrip("—–-:").strip() if heads else ""
         if len(headline) > _INDEX_HEADLINE_MAX:
             headline = headline[:_INDEX_HEADLINE_MAX - 1].rstrip() + "…"
@@ -2885,8 +2887,8 @@ def _journal_index(text: str) -> str:
         if rpos >= 0:
             result = block[rpos:]
         counts = {k: _stamp_count(result, k) for k in ("fixed", "broke", "regressed")}
-        if counts["fixed"] == "n/a":
-            moved = "per-task moves n/a"
+        if counts["fixed"] in ("n/a", "unknown"):
+            moved = f"per-task moves {counts['fixed']}"
         else:
             moved = " · ".join(f"{k} {c}" for k, c in counts.items() if c is not None)
         parts = [f"{n}. `{cid}`", f"{verdict.upper()} val={val} Δ={delta}"]
@@ -2990,11 +2992,14 @@ def _reconcile_journal(workdir: Path, run_dir: RunDir, cid: str, *,
     fb = feedback_split(run_dir)
     impact = _candidate_task_impact(run_dir, cid, fb) or {}
     reason = _hide_val_ids(run_dir, reason)
-    broke = ", ".join(str(t) for t in (impact.get("broke") or [])[:30]) or "—"
-    fixed = ", ".join(str(t) for t in (impact.get("fixed") or [])[:30]) or "—"
-    regr = _fmt_moves(impact, "regressed", 30, "—")
-    impr = _fmt_moves(impact, "improved", 30, "—")
-    unres = ", ".join(str(t) for t in (impact.get("unresolved") or [])[:30]) or "—"
+    # "—" is an empty list; with no per-task comparison at all (one side has no rollouts, or a
+    # rejected candidate under train feedback) the lists are UNKNOWN, and must not read as empty.
+    none = "—" if impact else "unknown"
+    broke = ", ".join(str(t) for t in (impact.get("broke") or [])[:30]) or none
+    fixed = ", ".join(str(t) for t in (impact.get("fixed") or [])[:30]) or none
+    regr = _fmt_moves(impact, "regressed", 30, none)
+    impr = _fmt_moves(impact, "improved", 30, none)
+    unres = ", ".join(str(t) for t in (impact.get("unresolved") or [])[:30]) or none
     if impact.get("causal") is False:
         broke = fixed = regr = impr = "n/a (too few trials per task for a causal claim)"
         unres = (f"{impact['n_flips']} tasks differ vs ~{impact['null_flips']:.0f} expected from "

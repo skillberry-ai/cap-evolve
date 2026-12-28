@@ -210,3 +210,28 @@ def test_insights_md_is_not_seeded_or_folded(tmp_path):
     MdFilesMemory().write_handover(rd, work, "cand_1", accepted=False, val=0.5, parent_val=0.6,
                                    reason="r")
     assert (rd.root / "INSIGHTS.md").read_text(encoding="utf-8") == "# old insights\n"
+
+
+def test_no_per_task_comparison_reads_unknown_not_zero(tmp_path):
+    """A candidate with no comparable rollouts has UNKNOWN moves. The stamp and the index must
+    not print them as an empty list / "fixed 0 · broke 0", which reads as "harmless"."""
+    rd = _run_dir(tmp_path)
+    _book(tmp_path, rd, "cand_1", "no rollouts on disk")
+    stamp = rd.root.joinpath("JOURNAL.md").read_text(encoding="utf-8")
+    stamp = stamp[stamp.rindex("RESULT (framework"):]
+    assert "fixed={unknown}" in stamp and "broke={unknown}" in stamp, stamp
+    _, text = _seeded(tmp_path, rd)
+    line = next(ln for ln in text.splitlines() if ln.startswith("1. `cand_1`"))
+    assert "per-task moves unknown" in line and "broke 0" not in line, line
+    assert harness._stamp_count("broke={unknown}", "broke") == "unknown"
+
+
+def test_an_empty_headline_does_not_take_the_next_line():
+    text = (harness._JOURNAL_SEED.rstrip()
+            + "\n\n## Iteration cand_1\nfirst body line\n"
+            "\n> **RESULT (framework, measured):** REJECTED (champion unchanged) · val=0.500 "
+            "Δ=-0.040 · fixed={—} · broke={t3} · improved={—} · regressed={—} · unresolved={—}\n"
+            "<!-- cand_1: rejected val=0.500 Δ=-0.040 -->\n")
+    line = next(ln for ln in harness._journal_index(text).splitlines() if ln.startswith("1."))
+    assert "first body line" not in line, line
+    assert "fixed 0 · broke 1 · regressed 0" in line, line
