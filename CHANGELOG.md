@@ -8,6 +8,12 @@ All notable changes to cap-evolve are documented here. The format follows
 [0.1.0]: https://github.com/skillberry-ai/cap-evolve/releases/tag/v0.1.0
 
 ## [Unreleased]
+### Fixed
+- `run-optimizer` (#338): removed `scripts/run.py`'s dead `_LEGACY_ALIASES` set — 8 of the
+  registry's 14 vendor names, never read by any code path, left over from before
+  `registry.get(name)` started resolving every optimizer name directly. The discarded-stderr
+  (#251) and missing-`--prompt`-file (#252) bugs the issue also named, and the
+  `_SNAPSHOT_IGNORE`/`.cursor` drift, were already fixed on `main`.
 ### Added
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
