@@ -215,15 +215,6 @@ def propose(a, ctx):
         ctx.warn(f"hypothesis ignored: {e}")
         h = None
     out = {"parent": parent, "work": str(work)}
-    # A change to a file only an UNSELECTED capability owns is logged, never undone: the brief
-    # told the agent the file is read-only, and the candidate is measured as produced.
-    from cap_evolve import capability_scope
-    oos = capability_scope.log_violations(run_dir, tag, ctx.spec.get("capabilities") or [],
-                                          digest.cand_dir(run_dir, parent), work)
-    if oos:
-        ctx.warn(f"{tag} changed {len(oos)} file(s) outside the run's capabilities "
-                 f"(read-only per the brief): {', '.join(h['path'] for h in oos[:5])}")
-        out["capability_scope_violation"] = [h["path"] for h in oos]
     if ctx.cfg["failure_clustering"]:
         if h is None and not lenient:
             raise Refused("a hypothesis is required (--hypothesis-file: {id, cluster_ids, claim, "
@@ -251,6 +242,16 @@ def propose(a, ctx):
             rep = hypotheses.repeat_of(h, hypotheses.load(run_dir))
             if rep:
                 out["repeat_of"] = rep
+    # A change to a file only an UNSELECTED capability owns is logged, never undone: the brief
+    # told the agent the file is read-only, and the candidate is measured as produced. After the
+    # hypothesis checks, so a refused hypothesis (and the re-run of propose) does not log it twice.
+    from cap_evolve import capability_scope
+    oos = capability_scope.log_violations(run_dir, tag, ctx.spec.get("capabilities") or [],
+                                          digest.cand_dir(run_dir, parent), work)
+    if oos:
+        ctx.warn(f"{tag} changed {len(oos)} file(s) outside the run's capabilities "
+                 f"(read-only per the brief): {', '.join(h['path'] for h in oos[:5])}")
+        out["capability_scope_violation"] = [h["path"] for h in oos]
     pg = {"skipped": "ablation pregate=false"}
     if ctx.cfg["pregate"]:
         cmd = [PY, HERE / "pregate.py", "--candidate", work, "--parent", digest.cand_dir(run_dir, parent),

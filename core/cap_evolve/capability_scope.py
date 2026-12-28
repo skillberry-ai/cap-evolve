@@ -31,18 +31,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .types import NON_CAPABILITY_DIRS
+from .types import NON_CAPABILITY_DIRS, NON_CAPABILITY_FILES
 
 #: Patterns that mean "the whole candidate".
 _CATCH_ALL = frozenset({"*", "**", "**/*"})
 
 #: Root-level scratch the harness writes into every optimizer workdir. Never a capability's
 #: file, whatever a glob says: the optimizer writes PROCESS.md and the others every iteration.
-_SCRATCH_FILES = frozenset({
-    "INSTRUCTIONS.md", "MEMORY.md", "STATE.md", "LEDGER.md", "JOURNAL.md", "PROCESS.md",
-    "RUNMAP.md", "INSIGHTS.md", "META_INSIGHTS.md", "FRAMEWORK_IMPROVEMENTS.md",
-    "CLAUDE.md", "AGENTS.md", "GEMINI.md", "hypothesis.json",
-})
+_SCRATCH_FILES = NON_CAPABILITY_FILES | {"hypothesis.json"}
 
 
 def _is_capability(meta: Path) -> bool:
@@ -126,12 +122,9 @@ class Scope:
             return "out"
         return "unclaimed"
 
-    def owner_of(self, rel: str) -> str | None:
-        """The unselected capability that owns ``rel`` (for the log line), if any."""
-        for cap, globs in sorted(self.foreign.items()):
-            if _match(rel, globs):
-                return cap
-        return None
+    def owners_of(self, rel: str) -> list[str]:
+        """Every unselected capability that owns ``rel`` (tools and mcp-tool share ``tools/*``)."""
+        return [cap for cap, globs in sorted(self.foreign.items()) if _match(rel, globs)]
 
 
 def resolve(selected: Sequence[str], *, root: Path | None = None) -> Scope:
@@ -210,7 +203,7 @@ def out_of_scope(scope: Scope, parent_dir: Path, cand_dir: Path) -> list[dict]:
     """The candidate's changes to files only an unselected capability owns."""
     if not scope.active:
         return []
-    return [{"path": rel, "change": how, "owner": scope.owner_of(rel)}
+    return [{"path": rel, "change": how, "owners": scope.owners_of(rel)}
             for rel, how in changed_files(parent_dir, cand_dir).items()
             if scope.classify(rel) == "out"]
 
@@ -219,10 +212,11 @@ def log_violations(run_dir, candidate: str, capabilities, parent_dir: Path, cand
     """Log a ``capability_scope_violation`` event for ``cand_dir``'s out-of-scope changes.
 
     Returns them (empty when the candidate stayed in scope). Changes nothing on disk."""
-    hits = out_of_scope(resolve(capabilities), parent_dir, cand_dir)
+    scope = resolve(capabilities)
+    hits = out_of_scope(scope, parent_dir, cand_dir)
     if hits:
         run_dir.log_event("capability_scope_violation", candidate=candidate,
-                          capabilities=list(resolve(capabilities).selected),
+                          capabilities=list(scope.selected),
                           files=hits[:50], n_files=len(hits))
     return hits
 
@@ -244,6 +238,9 @@ def brief(scope: Scope, files: Sequence[str] | None = None) -> str:
         if not ro:
             return ""
         listing = ", ".join(f"`{f}`" for f in ro[:20]) + (f" (+{len(ro) - 20} more)" if len(ro) > 20 else "")
+        # name the owners' globs too: "do not create" must cover a file the parent lacks
+        globs = sorted({g for f in ro for c in scope.owners_of(f) for g in scope.foreign[c]} - set(scope.allowed))
+        listing += ", or any new file matching " + ", ".join(f"`{g}`" for g in globs)
     else:
         globs = sorted({g for gs in scope.foreign.values() for g in gs} - set(scope.allowed))
         if not globs:
@@ -253,4 +250,5 @@ def brief(scope: Scope, files: Sequence[str] | None = None) -> str:
             f"This run optimizes only: {', '.join(scope.selected)}. These belong to another "
             f"capability and are read-only — do NOT create, edit or delete them: {listing}.\n"
             "Put every change in the files of the capabilities above; if a fix seems to need a "
-            "read-only file, solve it in an editable one or say so in PROCESS.md instead.")
+            "read-only file, solve it in an editable one or say so in PROCESS.md instead. This "
+            "overrides any guidance file (e.g. ./guidance/optimizer/) that suggests editing them.")

@@ -107,6 +107,9 @@ def test_capability_brief_names_the_read_only_files(tmp_path):
     (tmp_path / "prompt.txt").write_text("p")
     b = harness._capability_brief(["system-prompt"], root=tmp_path)
     assert "`tools/tools.py`" in b and "harness.json" not in b
+    # "do not create" needs the globs too: a new tools/x.py is not in the parent
+    assert "any new file matching" in b and "`tools/*`" in b
+    assert "overrides any guidance file" in b
     (tmp_path / "tools" / "tools.py").unlink()
     assert "Read-only" not in harness._capability_brief(["system-prompt"], root=tmp_path)
 
@@ -167,7 +170,7 @@ def test_run_step_logs_and_does_not_touch_the_candidate(tmp_path):
     events = [json.loads(ln) for ln in (rd.root / "events.jsonl").read_text().splitlines() if ln.strip()]
     viol = [e for e in events if e.get("kind") == "capability_scope_violation"]
     assert len(viol) == 1 and viol[0]["files"][0]["path"] == "tools/tools.json"
-    assert viol[0]["files"][0]["owner"] in ("tools", "mcp-tool")
+    assert viol[0]["files"][0]["owners"] == ["mcp-tool", "tools"]
     # measured as produced: the out-of-scope bytes are still in the scored candidate
     assert step.get("accepted") is True
     assert "OUT_OF_SCOPE" in (rd.candidate_dir(rd.best_id) / "tools" / "tools.json").read_text()
@@ -281,3 +284,43 @@ def test_gepa_logs_an_out_of_scope_change_and_measures_the_child(tmp_path):
     viol = [e for e in events if e.get("kind") == "capability_scope_violation"]
     assert len(viol) == 1 and viol[0]["files"][0]["path"] == "tools/tools.json"
     assert "tamper_detected" not in text and "step_indecisive" not in text
+
+
+def test_prompt_md_is_the_system_prompt():
+    """swe_bench/template keeps its system prompt in prompt.md."""
+    assert cs.resolve(["tools"]).classify("prompt.md") == "out"
+    assert cs.resolve(["system-prompt"]).classify("prompt.md") == "in"
+
+
+def test_hc2_tells_and_logs_an_out_of_scope_edit(tmp_path):
+    """hill-climb with hc2: true proposes through hc2._propose_round, not run_step: it must log too."""
+    sys.path.insert(0, str(Path(__file__).parent))
+    import test_hc2 as T
+    from cap_evolve import Budget, RunDir, harness, hc2
+    rd = RunDir.create(tmp_path, ts="t", budget=Budget(max_iterations=5))
+    seed = tmp_path / "seed"
+    (seed / "tools").mkdir(parents=True)
+    (seed / "prompt.txt").write_text("base rule one\n")
+    (seed / "tools" / "helpers.py").write_text("def f():\n    return 1\n")
+    rd.snapshot("seed", seed)
+    rd.set_best("seed")
+    for t in T.F_IDS:
+        T._write(rd, "feedback", t, "seed", 0, 0.0, T.FEEDBACK[t])
+    seen = []
+
+    def opt(workdir, instructions):
+        seen.append(instructions)
+        n = Path(workdir).name
+        (Path(workdir) / "tools" / "helpers.py").write_text(f"def f():\n    return 2  # {n}\n")
+        (Path(workdir) / "prompt.txt").write_text(f"edit {n} " + "x" * len(n) + "\n")
+        return {"cost_usd": 0.0, "tokens": 1}
+
+    ev = T.FakeEvaluator()
+    ev.run_dir = rd
+    hc2.hc2_loop(None, run_dir=rd, optimizer=opt, evaluator=ev,
+                 params=hc2.HC2Params(k=2, per_cluster=2),
+                 ctx=harness.OptimizerContext(capabilities=("system-prompt",)), max_iterations=1, workers=2)
+    assert any("Read-only" in s and "tools/helpers.py" in s for s in seen)
+    events = [json.loads(ln) for ln in (rd.root / "events.jsonl").read_text().splitlines()]
+    viol = [e for e in events if e["kind"] == "capability_scope_violation"]
+    assert viol and viol[0]["files"][0]["path"] == "tools/helpers.py"
