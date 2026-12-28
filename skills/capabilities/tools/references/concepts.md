@@ -111,7 +111,7 @@ conditions to shorten a description removes guidance and is a common
 
 ## 5. The action policy is the safety boundary
 
-`inputs/policy.json` lists the allowed edit kinds. It exists because the same
+`policy.json` (in the capability dir) lists the allowed edit kinds. It exists because the same
 artifact is edited in different trust settings. Rewording a description is low
 risk; rewriting a handler's `code` or changing a `schema` other systems depend on
 is high risk. The policy lets you grant exactly the blast radius you intend:

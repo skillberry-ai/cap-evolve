@@ -32,7 +32,7 @@ human must see that in the diff).
 Edit ops (mirrored by the mock optimizer):
 ``{"file", "op": set|append|ensure_contains|remove, "text", "kind"?}``. ``kind``
 defaults to the file's location (frontmatter/body/reference/script/asset) and is
-checked against the action policy (``inputs/policy.json`` overrides
+checked against the action policy (``policy.json`` in the capability dir overrides
 ``DEFAULT_POLICY``), so a run can allow prose edits while forbidding new code.
 """
 
@@ -80,9 +80,22 @@ DEFAULT_POLICY = {"allow": ["frontmatter", "body", "reference", "script", "asset
 
 
 def load_policy(capability_dir: Path) -> dict:
-    """``policy.json`` in the capability dir if present (it overrides), else the default."""
+    """``policy.json`` in the capability dir if present (it overrides), else the default.
+
+    A stray ``inputs/policy.json`` found when the real ``policy.json`` is absent raises
+    instead of silently falling back to the default policy (#352).
+    """
     f = Path(capability_dir) / "policy.json"
-    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else dict(DEFAULT_POLICY)
+    if f.exists():
+        return json.loads(f.read_text(encoding="utf-8"))
+    stray = Path(capability_dir) / "inputs" / "policy.json"
+    if stray.exists():
+        raise ValueError(
+            f"{stray} exists but the policy loader reads {f} (not inputs/policy.json, #352) — "
+            f"move the file to {f}, or it is silently ignored and the capability runs under its "
+            "default policy"
+        )
+    return dict(DEFAULT_POLICY)
 
 
 def _parse_frontmatter(text: str) -> tuple[dict, str]:

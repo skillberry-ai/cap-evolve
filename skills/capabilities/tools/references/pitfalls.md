@@ -124,7 +124,7 @@ the name is read first and weighs heavily.
 `apply()` never silently drops a disallowed edit — it records it under
 `refused`. An optimizer that "did nothing" is usually hitting a too-tight policy.
 - **Detect:** `apply()` returns `changed: []` and a non-empty `refused`.
-- **Fix:** widen `inputs/policy.json` deliberately, or re-express the change as an
+- **Fix:** widen `policy.json` deliberately, or re-express the change as an
   allowed edit kind.
 
 ## The positive mirror — what actually moves accuracy and cuts calls

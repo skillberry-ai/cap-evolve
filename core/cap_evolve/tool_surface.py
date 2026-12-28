@@ -37,10 +37,22 @@ def load_policy(capability_dir: Path, default_policy: dict) -> dict:
     """``<capability_dir>/policy.json`` if present (it overrides), else the default.
 
     The file sits in the capability dir itself, NOT in an ``inputs/`` subdirectory —
-    a policy written to ``inputs/policy.json`` is silently ignored (#352).
+    a policy written to ``inputs/policy.json`` is silently ignored (#352). To make
+    sure that mistake is never silent, a stray ``inputs/policy.json`` found when the
+    real ``policy.json`` is absent raises instead of falling back to the (possibly
+    permissive) default.
     """
     f = Path(capability_dir) / "policy.json"
-    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else dict(default_policy)
+    if f.exists():
+        return json.loads(f.read_text(encoding="utf-8"))
+    stray = Path(capability_dir) / "inputs" / "policy.json"
+    if stray.exists():
+        raise ValueError(
+            f"{stray} exists but the policy loader reads {f} (not inputs/policy.json, #352) — "
+            f"move the file to {f}, or it is silently ignored and the capability runs under its "
+            "default policy"
+        )
+    return dict(default_policy)
 
 
 def materialize(capability_dir: Path) -> dict:
