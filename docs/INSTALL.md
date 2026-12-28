@@ -67,6 +67,12 @@ pip install ./core           # or: export CAPEVOLVE_CORE="$PWD/core"
 Destination precedence: `$CAPEVOLVE_SKILLS_DIR` > `--host` mapping > `./.claude/skills` >
 `~/.claude/skills` > `~/.capevolve/skills`.
 
+The `cap-evolve` CLI's own read-side lookup (`cap-evolve run`/`doctor`/`init`/`estimate` run
+straight from a source checkout, no `install.sh`) follows the same order, with the checkout's
+own `skills/` slotted between `./.claude/skills` and `~/.claude/skills`: `$CAPEVOLVE_SKILLS_DIR`
+> `./.claude/skills` > the checkout's own `skills/` > `~/.claude/skills` > `~/.capevolve/skills`.
+This keeps a stale `~/.claude/skills` from an old `install.sh` run from shadowing the checkout.
+
 `install.sh` verifies the installed tree before it reports success, and **exits non-zero**
 naming what is missing if anything did not land — so `./install.sh && pip install ./core`
 stops instead of leaving you with an install that cannot run an optimizer.

@@ -61,8 +61,10 @@ All notable changes to cap-evolve are documented here. The format follows
   `NOTICE.md` describes the new upstream refresh procedure.
 ### Fixed
 - `cli._find_skills_dir()` now prefers the source checkout's own `skills/` over a possibly-stale
-  `~/.claude/skills` copy (#1089). A `cap-evolve run` from a checkout no longer silently runs an old
-  `install.sh` copy's skills with no warning; `CAPEVOLVE_SKILLS_DIR` still overrides both.
+  `~/.claude/skills`/`~/.capevolve/skills` copy (#1089). A `cap-evolve run` from a checkout no
+  longer silently runs an old `install.sh` copy's skills with no warning. The checkout tree ranks
+  below `CAPEVOLVE_SKILLS_DIR` and a built project-local `./.claude/skills` (same precedence
+  `docs/INSTALL.md` gives `install.sh`'s destination), and above any home-dir copy.
 ### Removed
 - `examples/tau2_custom` (the direct and blackbox approaches on the Skillberry tau2 fork). It is superseded by
   `examples/tau2_sierra_airline`, the same two approaches on vanilla tau2 pinned at `TAU2_REFERENCE_SHA`, which the
