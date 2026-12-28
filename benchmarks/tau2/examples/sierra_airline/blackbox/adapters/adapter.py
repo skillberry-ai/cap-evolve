@@ -348,14 +348,16 @@ def _feedback(ri: dict, messages: list) -> str:
             continue
         # The last call the tool accepted (a refused call changed nothing); the last call when
         # every one was refused.
-        last = ([a for a, err in mine if not err] or [a for a, _ in mine])[-1]
+        accepted = [a for a, err in mine if not err]
+        last = (accepted or [a for a, _ in mine])[-1]
+        last_desc = "your last accepted call" if accepted else "your last call"
         diffs = [k for k in keys if not _covers(last.get(k), gold_args.get(k))]
         if not diffs:
             if any(last.get(k) != gold_args.get(k) for k in keys):
                 # Every required value is there; the call only adds keys, which the exact-match
                 # check rejects. Reported only when actions are scored.
                 if actions_count:
-                    action_lines.append(f"{name}: your last accepted call held every required value; it "
+                    action_lines.append(f"{name}: {last_desc} held every required value; it "
                                         "only added extra fields, which the exact-match action "
                                         "check rejects.")
             else:
@@ -384,6 +386,8 @@ def _feedback(ri: dict, messages: list) -> str:
     for chk in ri.get("nl_assertions") or []:
         if not chk.get("met"):
             lines.append("a natural-language assertion about the conversation was not met.")
+    if not actions_count and not (db and not db.get("db_match")):
+        action_lines = []
     if action_lines:
         if not actions_count:
             lines.append("action checks below do NOT count toward this task's reward (it is scored "

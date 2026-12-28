@@ -928,7 +928,7 @@ class Adapter(CapabilityAdapter):
             reward_info.get("info"), dict) else None
         graded = any(reward_info.get(k) for k in (
             "db_check", "action_checks", "communicate_checks", "nl_assertions", "env_assertions"))
-        if note and not graded:
+        if note and not graded and reward < 1.0:
             lines.append(
                 f"The rollout was not graded: {str(note).rstrip('.')}. Every graded check is "
                 "therefore null, so "
@@ -999,7 +999,7 @@ class Adapter(CapabilityAdapter):
             if actions_count:
                 lines.append("Action-level defects (your own wrong values): "
                              + "; ".join(details) + ".")
-            else:
+            elif db_mismatch:
                 lines.append("Action-trace detail (DIAGNOSTIC ONLY - this task is scored on "
                              + "/".join(basis) + ", so action checks do NOT affect your reward, "
                              "and they also fail on harmless extra fields; use these only as a "

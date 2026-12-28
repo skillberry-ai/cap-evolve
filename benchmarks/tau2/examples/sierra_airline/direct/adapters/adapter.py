@@ -420,7 +420,8 @@ def _feedback(trace: dict, ri: dict, reward: float) -> str:
         lines.append(f"note: {info['note']}")
 
     db = ri.get("db_check") or {}
-    if db and not db.get("db_match"):
+    db_failed = bool(db) and not db.get("db_match")
+    if db_failed:
         lines.append("DB check FAILED: the final database differs from the expected end state "
                      "(a write was missing, extra, or had a wrong argument).")
 
@@ -443,7 +444,7 @@ def _feedback(trace: dict, ri: dict, reward: float) -> str:
     scored = _scored_components(ri)
     actions_count = not scored or "ACTION" in scored
     action_lines: list = []
-    if actions_count or reward < 1.0:
+    if actions_count or (reward < 1.0 and db_failed):
         action_lines = _action_lines(ri, pairs_s, prof, actions_count)
     if action_lines:
         if not actions_count:

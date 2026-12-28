@@ -82,7 +82,12 @@ All notable changes to cap-evolve are documented here. The format follows
   - `examples/airline`: "See the per-action detail below" appears only when such detail follows; otherwise the
     feedback lists the agent's own writes, as the template does.
   - `examples/airline` and `template`: a trial with no graded check (e.g. MAX_STEPS) states tau2's
-    `reward_info.info.note`, whatever its `reward_basis`.
+    `reward_info.info.note`, whatever its `reward_basis`, but only when `reward < 1.0` — a reward-1.0 trial is
+    not a zero.
+  - All four adapters: when ACTION isn't scored and the DB matched (the trial failed only on COMMUNICATE), no
+    write is wrong, so action-check lines are dropped instead of printed as a clue.
+  - `examples/sierra_airline/blackbox`: the extra-fields message says "your last call" when every call to the
+    tool was refused, instead of misnaming it "your last accepted call".
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

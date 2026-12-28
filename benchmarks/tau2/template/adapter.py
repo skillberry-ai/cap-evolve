@@ -1004,7 +1004,7 @@ class Adapter(CapabilityAdapter):
         note = ((reward_info.get("info") or {}) or {}).get("note")
         graded = any(reward_info.get(k) for k in (
             "db_check", "action_checks", "communicate_checks", "nl_assertions", "env_assertions"))
-        if note and not graded:
+        if note and not graded and reward < 1.0:
             lines.append(
                 f"The rollout did not complete: {str(note).rstrip('.')}. Every graded check is "
                 "therefore null, so "
@@ -1095,7 +1095,7 @@ class Adapter(CapabilityAdapter):
             if "ACTION" in basis:
                 lines.append("Action-level defects (your own wrong values): "
                              + "; ".join(details) + ".")
-            else:
+            elif db_mismatch:
                 lines.append("Action-trace detail (DIAGNOSTIC ONLY - this task is scored on "
                              + "/".join(basis or ["DB"]) + ", so action checks do NOT affect "
                              "your reward; use these only as a clue to the wrong write): "

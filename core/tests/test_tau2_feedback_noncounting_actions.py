@@ -186,3 +186,54 @@ def test_max_steps_zero_states_its_cause(arm, basis, build):
           "communicate_checks": None, "info": {"note": note}}
     fb = build(arm, 0.0, ri)
     assert "MAX_STEPS. Every graded check is therefore null" in fb, fb
+
+
+# ---- finding 1: a "not graded" note on a reward-1.0 trial is not a zero -----------------------
+
+@pytest.mark.parametrize("arm", ["airline", "template"])
+def test_not_graded_note_on_full_reward_is_not_called_a_zero(arm, build):
+    ri = {"reward": 1.0, "reward_basis": None, "info": {"note": "No evaluation criteria"}}
+    fb = build(arm, 1.0, ri, messages=[])
+    assert "zero" not in fb, fb
+
+
+# ---- finding 2: a DB-matched failing trial (ACTION not scored) has no action-check clue -------
+
+def _ri_db_matched_comm_failed():
+    return {
+        "reward": 0.0,
+        "reward_basis": ["DB", "COMMUNICATE"],
+        "reward_breakdown": {"DB": 1.0, "COMMUNICATE": 0.0},
+        "db_check": {"db_match": True},
+        "action_checks": [{"action": GOLD, "action_match": False, "tool_type": "write"}],
+        "communicate_checks": [{"met": False}],
+    }
+
+
+@pytest.mark.parametrize("arm", ["airline", "template"])
+def test_db_matched_failing_trial_has_no_action_clue(arm, build):
+    fb = build(arm, 0.0, _ri_db_matched_comm_failed())
+    assert not any(d in fb for d in DEFECT), fb
+    assert "DIAGNOSTIC ONLY" not in fb and "Action-trace detail" not in fb
+
+
+@pytest.mark.parametrize("arm", ["direct", "blackbox"])
+def test_db_matched_failing_trial_has_no_action_clue_sierra(arm, load):
+    ri = _ri_db_matched_comm_failed()
+    msgs = _messages((_call(500.0), '{"reservation_id": "ABC123"}', False))  # a real, accepted mismatch
+    mod = load(arm)
+    if arm == "direct":
+        fb = mod._feedback({"messages": msgs, "termination_reason": "user_stop"}, ri, 0.0)
+    else:
+        fb = mod._feedback(ri, msgs)
+    assert not any(d in fb for d in DEFECT), fb
+    assert "do NOT count" not in fb
+
+
+# ---- finding 3: when every call was refused, the fallback is "your last call" -----------------
+
+def test_blackbox_wrong_wording_when_every_call_was_refused(load):
+    msgs = _messages((_call(348.0), '{"reservation_id": "ABC123"}', True))
+    fb = load("blackbox")._feedback(_ri(0.0, basis=("DB", "ACTION")), msgs)
+    assert "your last call held every required value" in fb, fb
+    assert "last accepted call" not in fb, fb
