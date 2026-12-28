@@ -64,7 +64,7 @@ capability_sources: []                   # (default: []) list of file paths
 #  cap-evolve's own per-rollout JSON. No config needed.)
 
 # --- data + splits ----------------------------------------------------------
-dataset_source: tasks.jsonl              # (no default: read by your adapter; cap-evolve only records it) file/dir, or "adapter" to use tasks()
+dataset_source: tasks.jsonl              # (no default: informational; cap-evolve only records it; your adapter's tasks() decides the source) file/dir, or "adapter"
 split_seed: 0                            # integer (default: 0); seed for the split
 split_train: 0.5                         # fraction 0..1 (default: 0.5); the three fractions should sum to 1
 split_val: 0.25                          # fraction 0..1 (default: 0.25); the promotion rule is decided on val

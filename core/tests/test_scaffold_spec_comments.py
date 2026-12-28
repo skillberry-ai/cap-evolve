@@ -1,4 +1,5 @@
 """The scaffold capevolve.yaml states each gate key's default in a comment; it must match the code (#971/#972)."""
+import ast
 import re
 from dataclasses import fields
 from pathlib import Path
@@ -106,3 +107,49 @@ def _safe_params(fn):
         return inspect.signature(fn).parameters.items()
     except (TypeError, ValueError):
         return []
+
+
+def test_required_keys_are_marked_required():
+    """cli.py reads these with spec[...] (no fallback), so the scaffold must not state a default."""
+    from cap_evolve import cli
+    src = Path(cli.__file__).read_text()
+    for k in ("optimizer_skill", "algorithm_skill"):
+        assert f'spec["{k}"]' in src, k
+        line = _line_for(k)
+        assert "(required" in line and "(default" not in line, line
+
+
+def test_cli_fallbacks_match_scaffold():
+    """Every literal spec.get("key", <default>) in cli.py agrees with the scaffold's stated default,
+    and no key the scaffold marks (required) has a fallback there. Read from the AST, so a
+    reformat of cli.py does not break it."""
+    from cap_evolve import cli
+    fallbacks = {}
+    for n in ast.walk(ast.parse(Path(cli.__file__).read_text())):
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get"
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == "spec"
+                and len(n.args) == 2 and isinstance(n.args[0], ast.Constant)):
+            try:
+                fallbacks.setdefault(n.args[0].value, set()).add(ast.literal_eval(n.args[1]))
+            except ValueError:
+                pass  # a computed fallback: nothing to compare
+    alias = {"auto": "paired", "auto (paired)": "paired"}  # gate_mode auto resolves to paired
+    checked = 0
+    for key, vals in fallbacks.items():
+        try:
+            line = _line_for(key)
+        except AssertionError:
+            continue  # not a scaffold key
+        assert "(required" not in line, f"{key}: marked (required) but cli.py falls back to {vals}"
+        m = re.search(r"\(default: ([^;)=.]+?(?:\.\d+)?)\s*[;)=.]", line)
+        if not m:
+            continue
+        stated = m.group(1).strip()
+        for v in vals:
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                assert float(stated) == float(v), (key, stated, v)
+                checked += 1
+            elif isinstance(v, str) and v:
+                assert stated == alias.get(v, v), (key, stated, v)
+                checked += 1
+    assert checked >= 5, checked  # the walk still finds cli.py's fallbacks
