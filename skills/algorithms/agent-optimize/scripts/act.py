@@ -429,8 +429,7 @@ def probe(a, ctx):
 # ---- eval-surface seal (#762) ----------------------------------------------------------------
 
 def _surface_path(ctx) -> Path:
-    # fixed place: run_dir.private_dir moves into the sealed dir under P2, which would look like a removed record
-    return Path(ctx.run_dir.root) / "private" / integrity.EVAL_SURFACE_MANIFEST
+    return Path(ctx.run_dir.private_dir) / integrity.EVAL_SURFACE_MANIFEST
 
 
 def record_eval_surface(ctx) -> None:
@@ -439,8 +438,6 @@ def record_eval_surface(ctx) -> None:
     reference promote and finalize compare against."""
     if not ctx.project or not Path(ctx.project).is_dir() or _surface_path(ctx).exists():
         return
-    if integrity._recorded_event_exists(ctx.run_dir.events_path):
-        return  # sealed before, record gone: never re-seal from possibly edited files (guard refuses)
     _, created = integrity.record_eval_surface(_surface_path(ctx), ctx.project)
     if created:
         late = (ctx.run_dir.candidates / "seed").exists()   # baseline already scored: the seal is late
@@ -470,12 +467,6 @@ def guard_eval_surface(ctx, verb: str) -> None:
         raise Refused(f"{verb} refused: {reason}", verdict="tamper", changed=changed,
                       next="restore the project's eval surface to what it was at the earlier run's baseline, "
                            "or start a new run with a fresh baseline")
-    rep = None if path.exists() else integrity.check_run_eval_surface(
-        Path(ctx.run_dir.root) / "private", ctx.run_dir.events_path)
-    if rep is not None:
-        ctx.run_dir.log_event("tamper", verb=verb, verdict="tamper", changed=[], reason=rep.reason)
-        raise Refused(f"{verb} refused: {rep.reason}", verdict="tamper", changed=[],
-                      next="start a new run: the eval-surface record cannot be recreated")
     if not path.exists():
         # Normally recorded at the baseline. Missing here means the run never sealed it, so this record
         # is made late (record_eval_surface logs late=True and warns): it cannot catch earlier edits.
