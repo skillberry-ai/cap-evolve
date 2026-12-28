@@ -5427,8 +5427,12 @@ def skills_path(component: str, name: str, root=None) -> Path:
 
 
 def optimizer_registry_path(here=None) -> Path:
-    """``optimizers/registry.yaml``: ``CAPEVOLVE_SKILLS_DIR`` first, then the tree the
-    calling script lives in (``here``), then the source checkout."""
+    """``optimizers/registry.yaml``: ``$CAPEVOLVE_OPTIMIZER_REGISTRY`` when set and present (as the
+    CLI and run-optimizer read it), then ``CAPEVOLVE_SKILLS_DIR``, then the tree the calling
+    script lives in (``here``), then the source checkout."""
+    reg = os.environ.get("CAPEVOLVE_OPTIMIZER_REGISTRY")
+    if reg and Path(reg).is_file():
+        return Path(reg)
     src = Path(__file__).resolve().parents[2] / "skills" / "optimizers" / "registry.yaml"
     roots = []
     env = os.environ.get("CAPEVOLVE_SKILLS_DIR")

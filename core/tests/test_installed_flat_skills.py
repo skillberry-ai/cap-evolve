@@ -114,3 +114,13 @@ def test_venv_inside_project_with_skills_folder(tmp_path, monkeypatch):
         __import__("os").environ.pop("CAPEVOLVE_SKILLS_DIR", None)
         for m in [m for m in sys.modules if m == "cap_evolve" or m.startswith("cap_evolve.")]:
             sys.modules.pop(m, None)
+
+
+def test_optimizer_registry_path_honors_the_registry_override(tmp_path, monkeypatch):
+    from cap_evolve import harness
+    reg = tmp_path / "custom.yaml"
+    reg.write_text("mock: {}\n", encoding="utf-8")
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(reg))
+    assert harness.optimizer_registry_path() == reg
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_REGISTRY", str(tmp_path / "missing.yaml"))
+    assert harness.optimizer_registry_path() != tmp_path / "missing.yaml"
