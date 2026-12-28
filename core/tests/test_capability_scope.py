@@ -114,6 +114,28 @@ def test_capability_brief_names_the_read_only_files(tmp_path):
     assert "Read-only" not in harness._capability_brief(["system-prompt"], root=tmp_path)
 
 
+def test_capability_brief_names_protected_paths(tmp_path):
+    """#1041 item 1: `protected_paths` (a hard lock, no owning capability) must be named in
+    the brief too, not just capability_scope's read-only note."""
+    from cap_evolve import harness
+    # glob-only (no candidate root): names the pattern itself
+    b = harness._capability_brief(["system-prompt"], protected_patterns=("reference/*",))
+    assert "Hard-locked" in b and "`reference/*`" in b
+    assert "Hard-locked" not in harness._capability_brief(["system-prompt"])
+    # with a real candidate: the actual files, silent when none match
+    (tmp_path / "reference").mkdir()
+    (tmp_path / "reference" / "data_model.py").write_text("x")
+    (tmp_path / "prompt.txt").write_text("p")
+    b = harness._capability_brief(["system-prompt"], root=tmp_path, protected_patterns=("reference/*",))
+    assert "`reference/data_model.py`" in b and "discards your WHOLE candidate" in b
+    assert "Hard-locked" not in harness._capability_brief(["system-prompt"], root=tmp_path,
+                                                           protected_patterns=("nomatch/*",))
+    # also reachable with capabilities=[] (no selected capability, but protected_paths still set)
+    b = harness._capability_brief([], root=tmp_path, protected_patterns=("reference/*",))
+    assert "`reference/data_model.py`" in b
+    assert harness._capability_brief([], root=tmp_path) == ""
+
+
 def _host_editable(run: Path, project: Path, caps: list[str]) -> list[str]:
     """host._editable_files, in a subprocess: its scripts/ dir holds generic module names
     (policy.py, run.py, check.py) that would shadow other tests' imports in this process."""

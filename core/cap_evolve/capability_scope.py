@@ -252,3 +252,58 @@ def brief(scope: Scope, files: Sequence[str] | None = None) -> str:
             "Put every change in the files of the capabilities above; if a fix seems to need a "
             "read-only file, solve it in an editable one or say so in PROCESS.md instead. This "
             "overrides any guidance file (e.g. ./guidance/optimizer/) that suggests editing them.")
+
+
+def protected_brief(patterns: Sequence[str] | None, files: Sequence[str] | None = None) -> str:
+    """The "hard-locked, do not touch" block for ``protected_paths`` — a seal with no owning
+    capability, content-hashed before the optimizer's turn and re-verified before anything is
+    scored (unlike :func:`brief`'s read-only note: an edit here discards the WHOLE candidate as
+    indecisive, not just a logged violation). ``""`` when ``patterns`` is empty/None.
+
+    With ``files`` (the candidate's real paths) it names the concrete locked files when the
+    candidate actually has any, and says nothing otherwise — same convention as :func:`brief`.
+    Without ``files`` it names the raw globs.
+    """
+    if not patterns:
+        return ""
+    if files is not None:
+        hit = sorted(f for f in files if _match(f, patterns))
+        if not hit:
+            return ""
+        listing = ", ".join(f"`{f}`" for f in hit[:20]) + (f" (+{len(hit) - 20} more)" if len(hit) > 20 else "")
+    else:
+        listing = ", ".join(f"`{p}`" for p in patterns)
+    return ("## Hard-locked: do not touch these at all\n"
+            f"These paths are sealed for this run: {listing}. They are content-hashed before "
+            "your turn and re-verified before anything is scored — ANY change (edit, delete, "
+            "or a new file matching one of these globs) discards your WHOLE candidate: it is "
+            "not scored, not a 0, simply void. Put every fix in the editable files above "
+            "instead.")
+
+
+def lineage_violations(run_dir, best_id: str | None = None) -> list[dict]:
+    """Every ``capability_scope_violation`` event logged for a candidate in ``best_id``'s
+    lineage — its chain of parents back to the seed, walked over ``graph.jsonl``.
+
+    The lineage is the only part of a run that actually reaches the final sealed capability:
+    an out-of-scope edit on a candidate that was later rejected (or superseded by a sibling)
+    never made it into ``best_id``'s own bytes, so it is not reported here — ``events.jsonl``
+    still has it for anyone auditing the whole run. Returns ``[]`` when there is no graph to
+    walk (``best_id`` unset, or no ``graph.jsonl``) or nothing was ever flagged.
+    """
+    from .candidate_graph import CandidateGraph
+    from . import eventstream
+    from . import lineage as _lineage
+
+    best_id = best_id or getattr(run_dir, "best_id", None)
+    if not best_id:
+        return []
+    g = CandidateGraph.load(run_dir)
+    ids = set(_lineage.ancestors(g, best_id))
+    events, _ = eventstream.read_new_events(run_dir.events_path, 0)
+    out = []
+    for ev in events:
+        if ev.get("kind") == "capability_scope_violation" and ev.get("candidate") in ids:
+            out.append({"candidate": ev.get("candidate"), "files": ev.get("files") or [],
+                        "n_files": ev.get("n_files", len(ev.get("files") or []))})
+    return out

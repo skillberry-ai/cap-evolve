@@ -42,6 +42,7 @@ Exit 0 ok, 1 not applied (gate says no / merge conflict), 2 refused.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import random
@@ -206,6 +207,18 @@ def propose(a, ctx):
         return 0, {"stage": "proposed", "parent": parent, "work": str(work),
                    "next": f"edit {work} (one coherent edit for ONE hypothesis), then re-run: "
                            f"act.py propose {tag} --parent {parent} --hypothesis-file H.json"}
+    # A hard lock (the spec's `protected_paths`, no owning capability) is checked before any
+    # other check spends anything: unlike capability_scope's read-only note below, which only
+    # logs, a protected-path edit discards the whole candidate — the same "indecisive, not
+    # scored" discipline hill-climb/skillopt/gepa give their own content-hash seal.
+    from cap_evolve import capability_scope
+    protected = harness.parse_protected_paths(ctx.spec.get("protected_paths"))
+    if protected:
+        changed = capability_scope.changed_files(digest.cand_dir(run_dir, parent), work)
+        hit = sorted(rel for rel in changed if any(fnmatch.fnmatch(rel, pat) for pat in protected))
+        if hit:
+            raise Refused(f"{tag} changed {len(hit)} protected file(s) (sealed by protected_paths): "
+                          + ", ".join(hit[:10]), stage="proposed", protected_files=hit)
     lenient = bool(getattr(a, "lenient_hypothesis", False))
     try:
         h = _hypothesis(a, ctx)
@@ -266,7 +279,6 @@ def propose(a, ctx):
     # told the agent the file is read-only, and the candidate is measured as produced. Logged once,
     # for the proposal that goes on to evaluation: after every refusal (hypothesis, pregate,
     # duplicate), each of which makes the agent re-run propose for the same tag.
-    from cap_evolve import capability_scope
     oos = capability_scope.log_violations(run_dir, tag, ctx.spec.get("capabilities") or [],
                                           digest.cand_dir(run_dir, parent), work)
     if oos:
