@@ -246,7 +246,9 @@ def test_gate_check_pareto_wiring_actually_reaches_gate_decide(tmp_path, monkeyp
     monkeypatch.setattr(gate_check.harness, "movement",
                         lambda *a, **k: {"broke": [], "fixed": [], "unresolved": []})
     monkeypatch.setattr(gate_check, "regressions", lambda *a, **k: [])
-    monkeypatch.setattr(gate_check, "_frozen_coverage", lambda *a, **k: 1.0)
+    # Coverage is computed from `run_dir.read_splits().ids("val")` (empty below) and the two
+    # `_Res` stubs above, via `harness.joint_coverage`/`n_dropped_pairs` directly -- no gate_check
+    # helper left to isolate this pareto-wiring test from, so nothing to monkeypatch here anymore.
 
     class _FakeRunDir:
         best_id = "seed"

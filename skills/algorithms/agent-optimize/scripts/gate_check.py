@@ -119,25 +119,6 @@ GATE_MODES = ["paired", "significant", "strict", "threshold", "pareto", "epsilon
               "reward_gated"]
 
 
-def _frozen_coverage(run_dir, per_task, split: str = "val") -> float:
-    """Real coverage against the FROZEN split, not just the tasks a rollout exists for.
-
-    ``SplitResult.coverage`` is ``n_scored / n_tasks`` where ``n_tasks`` counts only
-    tasks that have a rollout file under this tag — reconstructed purely from disk
-    (``harness.split_result_from_rollouts``). A candidate evaluated on a SUBSET of val
-    (deliberately via ``--ids``, or by an eval that died partway through) therefore
-    reads back ``coverage == 1.0``: every task it DID measure, it measured. That is
-    exactly the blind spot ``gate.decide``'s low-coverage guard exists to catch, and it
-    cannot see through it unless coverage is computed against the split cap-evolve
-    actually froze, not against whatever happened to land on disk.
-    """
-    frozen = {str(i) for i in (run_dir.read_splits().ids(split) or [])}
-    if not frozen:
-        return 1.0
-    scored = {str(pt.get("task_id")) for pt in (per_task or []) if has_valid_trials(pt)}
-    return len(scored & frozen) / len(frozen)
-
-
 def effective_objectives(objectives_arg, spec):
     """reward_gated only gates on cost when an objective declares it. Without ``--objectives``, take
     the spec's (as round.py does), so a direct gate_check.py run cannot silently skip a declared cost."""
@@ -251,11 +232,19 @@ def main(argv=None) -> int:
             tags=[*cur_tags, args.candidate], split="val",
             all_task_ids=[pt.get("task_id") for pt in (cand.per_task or [])])
 
-    # Real coverage against the frozen split (see `_frozen_coverage`): the JOINT fraction with a
-    # valid paired comparison on BOTH sides (issue #758), not each side's own marginal coverage —
-    # a candidate and a reference can each look 70% covered while sharing a valid pair on only 40%
-    # of the split, if their errors fall on different tasks. min(marginal, marginal) cannot see
-    # that; `harness.joint_coverage` can, and is never more lenient than the old min().
+    # Real coverage against the FROZEN split, not just the tasks a rollout exists for:
+    # `SplitResult.coverage` is n_scored/n_tasks where n_tasks counts only tasks that have a
+    # rollout file under this tag, reconstructed purely from disk. A candidate evaluated on a
+    # SUBSET of val (deliberately via `--ids`, or by an eval that died partway through) reads
+    # back coverage == 1.0 -- every task it DID measure, it measured -- invisible to
+    # `gate.decide`'s low-coverage guard unless coverage is computed against the split
+    # cap-evolve actually froze (`planned=frozen_ids` below), not against whatever landed on disk.
+    #
+    # And it's the JOINT fraction with a valid paired comparison on BOTH sides (issue #758), not
+    # each side's own marginal coverage against that frozen set — a candidate and a reference can
+    # each look 70% covered while sharing a valid pair on only 40% of the split, if their errors
+    # fall on different tasks. min(marginal, marginal) cannot see that; `harness.joint_coverage`
+    # can, and is never more lenient than that old min().
     frozen_ids = {str(i) for i in (run_dir.read_splits().ids("val") or [])}
     frozen_coverage = harness.joint_coverage(cur, cand, planned=frozen_ids or None)
     n_dropped = harness.n_dropped_pairs(cur, cand, planned=frozen_ids or None)
