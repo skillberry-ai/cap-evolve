@@ -59,8 +59,15 @@ def _find_skills_dir() -> Path | None:
     # .claude/skills/ (or ~/.claude/skills/) can hold unrelated, non-cap-evolve
     # skills (editor/agent UX skills with no _registry/manifest.json), and an
     # is_dir()-only check would wrongly pick that over the real skills tree.
+    #
+    # Running from a source checkout, the checkout's own skills/ is checked right after
+    # CAPEVOLVE_SKILLS_DIR (an explicit override still wins) and before any home-dir copy,
+    # so a stale ~/.claude/skills left by an old install.sh never shadows it (#1089). Same
+    # manifest-marker test as harness._own_skills_tree; cli.py lives at <repo>/core/cap_evolve,
+    # so parents[2] is <repo>.
     for cand in [
         os.environ.get("CAPEVOLVE_SKILLS_DIR"),
+        Path(__file__).resolve().parents[2] / "skills",
         "./.claude/skills",
         os.path.expanduser("~/.claude/skills"),
         os.path.expanduser("~/.capevolve/skills"),
