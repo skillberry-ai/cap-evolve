@@ -1800,8 +1800,13 @@ def _main(argv=None) -> int:
                 continue
             # POOLED over every control replicate this round has, not just the one carrying
             # the round-scoped tag — the same reference the primary verdict above now uses.
+            # ``purpose="control_relative"`` (#1038 review): distinct from the primary gate's
+            # default "round" purpose, so gate_check.py can tell this REDUNDANT re-gate of the
+            # SAME (candidate, reference) pair apart from the primary verdict and not spend a
+            # second reward_gated look on data the primary call already looked at.
             g_ctl = _gate(Path(args.run_dir), r["tag"], args.k_se, args.mode,
-                         args.veto_regressions, current=",".join(ctl_tags))
+                         args.veto_regressions, current=",".join(ctl_tags),
+                         purpose="control_relative")
             r["control_relative"] = {
                 "reference": ctl_tags if len(ctl_tags) > 1 else CTL,
                 "gate_delta": (g_ctl.get("gate") or {}).get("delta"),

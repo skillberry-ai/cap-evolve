@@ -316,6 +316,52 @@ def test_a_candidate_re_evaluated_past_looks_is_refused_as_indecisive(tmp_path):
     assert d.accept and not d.indecisive
 
 
+def _load_gate_check():
+    import importlib.util
+    import sys
+    scripts = Path(__file__).resolve().parents[2] / "skills" / "algorithms" / "agent-optimize" / "scripts"
+    sys.path.insert(0, str(scripts))
+    s = importlib.util.spec_from_file_location("_gc_looks", scripts / "gate_check.py")
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    return m
+
+
+def test_counts_as_look_only_for_the_deciding_purpose():
+    """#1038 review: round.py's primary gate (``--advisory`` unset, or "round") decides the
+    round table's verdict and must count; its own ``control_relative`` duplicate, the
+    ``raw_vs_parent`` secondary diagnostic, and act.py's ``pooled_confirm`` sanity check
+    re-gate data a different call already decided with and must NOT."""
+    gc = _load_gate_check()
+    assert gc.counts_as_look(None) and gc.counts_as_look("round")
+    for purpose in ("control_relative", "raw_vs_parent", "pooled_confirm"):
+        assert not gc.counts_as_look(purpose), purpose
+
+
+def test_a_rounds_duplicate_and_diagnostic_re_gates_do_not_burn_the_primarys_looks(tmp_path):
+    """#1038 review (pre-review probe): round.py gates one candidate tag up to 3 times per round
+    -- the primary verdict (``--advisory`` unset), the redundant ``control_relative`` duplicate,
+    and the ``raw_vs_parent`` secondary diagnostic -- all under the SAME ``candidate_id``. Before
+    this fix, every one of the 3 calls counted a look, so a genuinely superior candidate went
+    permanently indecisive by round 4 at the default ``looks=8``. Only the primary call may spend
+    a look: a candidate re-gated this way must still read a real verdict after 8 rounds (24 total
+    gate_check calls, 8 real looks)."""
+    from cap_evolve import RunDir
+    gc = _load_gate_check()
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="looks_round")
+    P, C = _superior(1.02)   # reward superior, cheap -> accepted on its own every time
+    cfg = ob.GateCfg(looks=8)
+    primary_verdicts = []
+    for _round in range(8):
+        for purpose in ("round", "control_relative", "raw_vs_parent"):
+            cid = "cand_x" if gc.counts_as_look(purpose) else None
+            d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
+                             reward_gated_cfg=cfg, run_dir=run_dir, candidate_id=cid)
+            if purpose == "round":
+                primary_verdicts.append(d)
+    assert all(d.accept and not d.indecisive for d in primary_verdicts), primary_verdicts
+
+
 def test_legacy_decision_dict_is_unchanged():
     d = gate.decide(0.5, 0.6, mode="paired", paired_deltas=[0.1, 0.2, 0.15]).to_dict()
     assert "evidence" not in d and "tradeoff" not in d

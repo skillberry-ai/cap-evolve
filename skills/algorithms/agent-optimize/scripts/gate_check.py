@@ -38,6 +38,21 @@ from cap_evolve.specfile import spec_for_run
 
 EPS = 1e-9
 
+# ``--advisory`` purposes that re-gate data a DIFFERENT call already decided with this round:
+# round.py's ``control_relative`` (the SAME (candidate, reference) pair as its own primary
+# gate, "round", literally redundant by design) and ``raw_vs_parent`` (a secondary diagnostic
+# against the parent instead of the control); act.py's ``pooled_confirm`` sanity check next to
+# its own real confirm call. None of these decide anything on their own, so under
+# ``--mode reward_gated`` they must not additionally spend one of the candidate's ``looks``
+# (#1038 review) -- only the primary call (``--advisory`` unset, or "round") does.
+NON_DECIDING_ADVISORY_PURPOSES = frozenset({"control_relative", "raw_vs_parent", "pooled_confirm"})
+
+
+def counts_as_look(advisory: str | None) -> bool:
+    """Whether this gate_check.py invocation should spend one of its candidate's reward_gated
+    ``looks`` (see ``NON_DECIDING_ADVISORY_PURPOSES``)."""
+    return advisory not in NON_DECIDING_ADVISORY_PURPOSES
+
 
 def regressions(current, candidate) -> list[str]:
     """Val tasks the current best measured-and-PASSED that got worse. REPORTED, not a veto.
@@ -277,8 +292,12 @@ def main(argv=None) -> int:
                                 objectives.load_trials(run_dir, args.candidate,
                                                        min_trial=args.candidate_min_trial)),
                   reward_gated_cfg=objectives.cfg_from_spec(spec),
-                  cost_gating=objectives.cost_gating_enabled(spec),
-                  candidate_id=args.candidate)   # #1038: lets gate.decide count this candidate's looks
+                  cost_gating=objectives.cost_gating_enabled(spec))
+        # #1038: lets gate.decide count this candidate's looks -- but only for the call that
+        # actually decides (see NON_DECIDING_ADVISORY_PURPOSES); a duplicate/diagnostic re-gate
+        # of data a different call already decided with must not spend a second look.
+        if counts_as_look(args.advisory):
+            rg["candidate_id"] = args.candidate
     try:
         d = decide(cur.reward, cand.reward, split="val", mode=args.mode, k_se=args.k_se,
                    candidate_stderr=cand.stderr, current_stderr=cur.stderr,

@@ -274,6 +274,10 @@ def decide(
     ``reward_gated_cfg.looks`` the verdict is ``indecisive`` without even running the statistics —
     the false-accept bound no longer holds past that many looks. Without ``candidate_id``/``run_dir``
     (a direct caller with no durable identity, e.g. a unit test) nothing is counted, as before.
+    Callers that re-gate the SAME data a different call already decided with (a duplicate or
+    diagnostic cross-check) must omit ``candidate_id`` rather than spend it a second look — see
+    ``gate_check.py``'s ``NON_DECIDING_ADVISORY_PURPOSES``. The count is keyed on ``candidate_id``
+    alone, so a candidate tag reused (e.g. via ``commit.py --force``) carries over its old count.
     """
     if mode == "reward_gated" and not cost_gating:
         # ablation ``optimizer.ablation.cost_gating: false``: the reward_gated code is never entered.

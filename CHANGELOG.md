@@ -155,9 +155,14 @@ All notable changes to cap-evolve are documented here. The format follows
   re-evaluation counter, persisted on `run_dir` so it survives the separate `gate_check.py`
   subprocess each re-run is, and returns `indecisive` once a candidate's count passes
   `reward_gated_cfg.looks` — the one point every `reward_gated` caller passes through.
-  `gate_check.py` forwards the candidate tag as its id. Corrected the stale "nothing counts
-  re-runs" wording this left in `act.py`'s `judge()` docstring and in `objectives.py`'s module
-  docstring.
+  `gate_check.py` forwards the candidate tag as its id, but only for the call that actually
+  decides: `round.py` gates one candidate up to 3 times per round under the same tag (the
+  primary verdict, the redundant `control_relative` duplicate, and the secondary
+  `raw_vs_parent` diagnostic), and only the first of those may spend a look —
+  `gate_check.counts_as_look` (keyed on the call's `--advisory` purpose) is what the other two,
+  and act.py's `pooled_confirm` sanity check, are now excluded by. Corrected the stale "nothing
+  counts re-runs" wording this left in `act.py`'s `judge()` docstring and in `objectives.py`'s
+  module docstring.
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the
