@@ -276,6 +276,7 @@ def write_cluster_context(workdir: Path, *, cluster, failed: dict, traces, param
 
     ``cluster`` tasks come first (``limit`` of them, default ``per_cluster``); ``others`` are the tasks of
     the other clusters, one failing trace each, so the proposer sees every failure type."""
+    from .harness import copy_rollout_for_optimizer  # hidden metrics never reach the optimizer
     dst = workdir / "trajectories"
     if dst.exists():
         shutil.rmtree(dst)
@@ -283,14 +284,14 @@ def write_cluster_context(workdir: Path, *, cluster, failed: dict, traces, param
     shown = []
     for tid in list(cluster)[:limit or params.per_cluster]:
         tr = failed[tid][0]
-        shutil.copyfile(tr.path, dst / tr.path.name)
+        copy_rollout_for_optimizer(tr.path, dst / tr.path.name)
         shown.append(tid)
     extra = []
     for tid in others:
         if tid in shown or tid not in failed:
             continue
         tr = failed[tid][0]
-        shutil.copyfile(tr.path, dst / tr.path.name)
+        copy_rollout_for_optimizer(tr.path, dst / tr.path.name)
         extra.append(tid)
     contrast = workdir / "contrast"
     if contrast.exists():
@@ -299,8 +300,8 @@ def write_cluster_context(workdir: Path, *, cluster, failed: dict, traces, param
     for i, (good, bad) in enumerate(pairs):
         d = contrast / f"pair_{i}_{good.task_id}"
         d.mkdir(parents=True)
-        shutil.copyfile(good.path, d / ("PASS__" + good.path.name))
-        shutil.copyfile(bad.path, d / ("FAIL__" + bad.path.name))
+        copy_rollout_for_optimizer(good.path, d / ("PASS__" + good.path.name))
+        copy_rollout_for_optimizer(bad.path, d / ("FAIL__" + bad.path.name))
     scrub_confirm_traces(workdir, confirm_ids)
     return {"tasks": shown, "others": extra, "pairs": [g.task_id for g, _ in pairs]}
 
