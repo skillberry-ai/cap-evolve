@@ -366,6 +366,52 @@ def test_cache_hit_carries_output_trace_for_reflection(tmp_path):
     assert "- Agent output: \n" not in md               # no empty output lines
 
 
+def test_cache_hit_still_writes_a_rollout_file_for_its_own_tag(tmp_path):
+    """issue #376 — a cache HIT must still materialize a rollout file under its tag.
+
+    ``_copy_step_trajectories`` resolves "the parent's traces" by globbing
+    ``rollouts/train/*__<tag>__t*.json``. A MISS writes that file; a HIT (same
+    candidate re-evaluated under a later tag, e.g. gepa's parent on iteration 2+)
+    must too, or the tag never resolves on disk and callers silently fall back to
+    the whole mixed rollouts dir.
+    """
+    from cap_evolve import Budget, CapabilityAdapter, EvalCache, Rollout, RunDir, Score, Task
+    from cap_evolve import gepa, harness
+
+    class _A(CapabilityAdapter):
+        def tasks(self, split):  # noqa: ARG002
+            return [Task(id="t0", input="in0", target="ok")]
+
+        def run_target(self, task, ctx, *, seed=0):  # noqa: ARG002
+            return Rollout(task_id=task.id, output="WRONG", trace="step1")
+
+        def score(self, task, rollout):
+            return Score(task_id=task.id, reward=0.0, feedback="nope", trial_rewards=[0.0])
+
+        def materialize(self, candidate_dir, edits=None):  # noqa: ARG002
+            return None
+
+    adapter = _A()
+    cand = tmp_path / "cand"
+    cand.mkdir()
+    (cand / "prompt.txt").write_text("v1", encoding="utf-8")
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="c1", budget=Budget(max_iterations=2))
+    harness.ensure_splits(adapter, run_dir, seed=0)
+    cache = EvalCache(run_dir.root / "eval_cache.json")
+    ids = [t.id for t in adapter.tasks("all")]
+
+    gepa._eval_minibatch(adapter, cand, ids, run_dir=run_dir, cache=cache,
+                         tag="mb_p_0000", seed=0, workers=1)
+    gepa._eval_minibatch(adapter, cand, ids, run_dir=run_dir, cache=cache,
+                         tag="mb_p_0001", seed=0, workers=1)
+
+    out_dir = run_dir.rollouts / "train"
+    assert sorted(p.name for p in out_dir.glob("t0__mb_p_0000__t*.json")), \
+        "the first (miss) tag's rollout is missing"
+    assert sorted(p.name for p in out_dir.glob("t0__mb_p_0001__t*.json")), \
+        "a cache-hit tag never gets a rollout file on disk, so the tag can't resolve later"
+
+
 def test_gepa_state_error_is_a_normal_exception():
     # Library code must not raise SystemExit: in-process callers catching Exception
     # must see it. The gepa skill's run.py turns it into a clean exit 1.
