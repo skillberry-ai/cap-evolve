@@ -676,7 +676,7 @@ def _score_from_report(
         return out
 
     if instance_id in _ids("resolved_ids"):
-        return 1.0, "Instance resolved — the patch makes the tests pass.", False
+        return 1.0, "This trial resolved the instance — the patch makes the tests pass.", False
 
     # Order matters, and this is the same trap as everything else in this file's history.
     # `error_ids` / `incomplete_ids` must be consulted BEFORE any "it ran" signal, because
@@ -701,7 +701,7 @@ def _score_from_report(
     # treating it as evidence of a verdict would silently turn ungraded instances into 0.0s.
     if instance_id in _ids("unresolved_ids", "completed_ids"):
         return 0.0, (
-            "Instance NOT resolved: the patch applied/ran but did not make "
+            "This trial did NOT resolve the instance: the patch applied/ran but did not make "
             "the failing tests pass. Guide the model toward a correct, "
             "minimal fix for the described issue."
         ), False
@@ -800,10 +800,10 @@ if __name__ == "__main__":
         "incomplete_ids": [],
     }
     assert _score_from_report("repo__a-1", fake_report, 0) == (
-        1.0, "Instance resolved — the patch makes the tests pass.", False)
+        1.0, "This trial resolved the instance — the patch makes the tests pass.", False)
     # ran and genuinely failed -> REAL 0.0, stays in the mean
     reward, feedback, ungradeable = _score_from_report("repo__b-2", fake_report, 0)
-    assert reward == 0.0 and "NOT resolved" in feedback and ungradeable is False
+    assert reward == 0.0 and "did NOT resolve" in feedback and ungradeable is False
     # empty patch -> REAL capability failure, stays in the mean
     reward, feedback, ungradeable = _score_from_report("repo__e-5", fake_report, 0)
     assert reward == 0.0 and "Empty patch" in feedback and ungradeable is False

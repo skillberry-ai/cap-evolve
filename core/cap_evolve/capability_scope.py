@@ -45,14 +45,23 @@ _SCRATCH_FILES = frozenset({
 })
 
 
+def _is_capability(meta: Path) -> bool:
+    return meta.is_file() and "component: capability" in meta.read_text(encoding="utf-8")
+
+
 def capabilities_root() -> Path:
-    """Where the capability skills live: ``CAPEVOLVE_SKILLS_DIR`` if set, else the repo's own
-    ``skills/``. An installed tree does not sit next to this module, so a lookup relative to
-    ``__file__`` alone finds no capability there."""
+    """The folder holding ``<capability>/meta.yaml``: ``CAPEVOLVE_SKILLS_DIR`` if set, else the
+    repo's own ``skills/``. Both layouts: ``<skills>/capabilities/<cap>`` (source checkout) and
+    the flat ``<skills>/<cap>`` install.sh makes, like ``harness._skill_dir``. An installed tree
+    does not sit next to this module, so a lookup relative to ``__file__`` alone finds none."""
     env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
-    if env and (Path(env) / "capabilities").is_dir():
-        return Path(env) / "capabilities"
-    return Path(__file__).resolve().parents[2] / "skills" / "capabilities"
+    roots = ([Path(env)] if env else []) + [Path(__file__).resolve().parents[2] / "skills"]
+    for r in roots:
+        if (r / "capabilities").is_dir():
+            return r / "capabilities"
+        if any(_is_capability(m) for m in r.glob("*/meta.yaml")):
+            return r
+    return roots[-1] / "capabilities"
 
 
 def _parse_owns(meta_text: str) -> list[str] | None:
@@ -89,7 +98,8 @@ def default_owns(capability: str, root: Path | None = None) -> tuple[str, ...] |
 
 def known_capabilities(root: Path | None = None) -> list[str]:
     r = root or capabilities_root()
-    return sorted(p.name for p in r.iterdir() if (p / "meta.yaml").is_file()) if r.is_dir() else []
+    # a flat install keeps every skill side by side: list only the capabilities
+    return sorted(p.name for p in r.iterdir() if _is_capability(p / "meta.yaml")) if r.is_dir() else []
 
 
 @dataclass(frozen=True)

@@ -207,8 +207,20 @@ def test_capabilities_root_follows_capevolve_skills_dir(tmp_path, monkeypatch):
         (alt / cap).mkdir(parents=True)
         shutil.copy(REPO / "skills" / "capabilities" / cap / "meta.yaml", alt / cap / "meta.yaml")
     monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(tmp_path / "skills"))
-    from cap_evolve import harness
-    assert cs.capabilities_root() == alt == harness._capabilities_root()
+    assert cs.capabilities_root() == alt
+    assert cs.known_capabilities() == ["system-prompt", "tools"]
+    assert cs.resolve(["system-prompt"]).classify("tools/x.py") == "out"
+
+
+def test_a_flat_install_finds_its_capabilities(tmp_path, monkeypatch):
+    """install.sh puts every skill side by side (<root>/<skill>); only capabilities count."""
+    for cap in ("system-prompt", "tools"):
+        (tmp_path / cap).mkdir()
+        shutil.copy(REPO / "skills" / "capabilities" / cap / "meta.yaml", tmp_path / cap / "meta.yaml")
+    (tmp_path / "gepa").mkdir()
+    shutil.copy(REPO / "skills" / "algorithms" / "gepa" / "meta.yaml", tmp_path / "gepa" / "meta.yaml")
+    monkeypatch.setenv("CAPEVOLVE_SKILLS_DIR", str(tmp_path))
+    assert cs.capabilities_root() == tmp_path
     assert cs.known_capabilities() == ["system-prompt", "tools"]
     assert cs.resolve(["system-prompt"]).classify("tools/x.py") == "out"
 
