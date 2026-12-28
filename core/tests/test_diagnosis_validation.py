@@ -274,3 +274,33 @@ def test_process_seed_does_not_restate_diagnose_tag_taxonomy():
     assert "tag (KNOWLEDGE" not in harness._PROCESS_SEED
     assert '"tag": "KNOWLEDGE' not in harness._PROCESS_SEED
     assert "guidance/diagnose/SKILL.md" in harness._PROCESS_SEED
+
+
+class _Run:
+    """Minimal RunDir stand-in: records log_event calls instead of writing to disk."""
+
+    def __init__(self):
+        self.events = []
+
+    def log_event(self, kind, **fields):
+        self.events.append((kind, fields))
+
+
+def test_missing_diagnose_skill_dir_warns_instead_of_silently_skipping(tmp_path, monkeypatch):
+    """#390 follow-up: PROCESS.md now points only at ./guidance/diagnose/SKILL.md, so if
+    ``stage_capability_guidance`` can't find the diagnose skill to copy there, that must
+    be visible (an event), not a silent skip — matching the adjacent ``except`` branch,
+    which already warns via ``optimizer_context_warning``.
+    """
+    monkeypatch.setattr(harness, "_skill_dir",
+                         lambda component, name: tmp_path / "nowhere" / component / name)
+
+    run = _Run()
+    dest = tmp_path / "work"
+    dest.mkdir()
+    harness.stage_capability_guidance(run, dest, capabilities=[])
+
+    assert not (dest / "guidance" / "diagnose").exists()
+    warnings = [f for kind, f in run.events
+                if kind == "optimizer_context_warning" and f.get("what") == "guidance/diagnose"]
+    assert warnings, f"no warning event logged for a missing diagnose skill dir; got {run.events}"

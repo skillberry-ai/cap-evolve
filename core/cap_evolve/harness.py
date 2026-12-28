@@ -3856,6 +3856,9 @@ def stage_capability_guidance(run_dir: RunDir, dest: Path, *, capabilities=None,
             _scrub_history_guidance(dst)
         except Exception as e:  # noqa: BLE001
             run_dir.log_event("optimizer_context_warning", what="guidance/diagnose", error=str(e)[:300])
+    else:
+        run_dir.log_event("optimizer_context_warning", what="guidance/diagnose",
+                          error=f"diagnose skill dir not found: {diag_src}")
 
 
 def _inject_optimizer_context(adapter, run_dir: RunDir, workdir: Path, *, split: str,

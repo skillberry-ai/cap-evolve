@@ -76,6 +76,9 @@ All notable changes to cap-evolve are documented here. The format follows
   — the taxonomy's sole owner — defines a fourth, `DECISION / PERMISSION`, specifically so a wrong act-vs-refuse
   call isn't mis-filed as BEHAVIORAL and "fixed" with a class-wide rule (#381 hit exactly this). Both spots now
   point to `./guidance/diagnose/SKILL.md` instead of restating the set, so there is one source of truth (#390).
+  `stage_capability_guidance` also silently skipped copying `guidance/diagnose/` when the diagnose skill dir
+  couldn't be found — no event, unlike the adjacent `except` branch — which is now the only place that path is
+  documented, so a missing dir now logs the same `optimizer_context_warning` event.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters
