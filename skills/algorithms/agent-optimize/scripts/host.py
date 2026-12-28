@@ -1157,7 +1157,7 @@ def main(argv=None) -> int:
         print(json.dumps({"error": f"project dir not found: {project}"}, indent=2))
         return 2
 
-    from cap_evolve.specfile import SpecError
+    from cap_evolve.specfile import DEFAULT_MAX_ITERATIONS, SpecError
     try:
         spec = _spec(project, Path(args.spec).resolve() if args.spec else None, run_dir)
     except SpecError as e:
@@ -1166,7 +1166,7 @@ def main(argv=None) -> int:
                                   else "fix the spec at that line" if e.line
                                   else "fix the spec file")}, indent=2))
         return 2
-    rounds = int(spec.get("max_iterations", 0) or 0) or 10
+    rounds = int(spec.get("max_iterations", DEFAULT_MAX_ITERATIONS) or 0) or DEFAULT_MAX_ITERATIONS
 
     if args.seal_only:
         out = _seal(run_dir, project, spec, timeout=args.timeout)

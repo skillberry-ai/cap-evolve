@@ -20,7 +20,7 @@ from pathlib import Path
 
 import _bootstrap  # noqa: F401
 
-from cap_evolve.specfile import SpecError, read_spec_file
+from cap_evolve.specfile import DEFAULT_MAX_ITERATIONS, SpecError, read_spec_file
 
 # Tokens not produced by any skill — supplied by intake / the project adapter.
 EXTERNAL_TOKENS = {"project", "tasks"}
@@ -114,7 +114,8 @@ def main(argv=None) -> int:
         "algorithm": _resolve_algorithm(spec.get("algorithm_skill", "hill-climb")),
         "focus": spec.get("algorithm_focus"),
         "gate_mode": spec.get("gate_mode", "auto"),  # auto → harness uses the paired per-task gate
-        "budget": {"max_iterations": spec.get("max_iterations"), "stall": spec.get("stall")},
+        "budget": {"max_iterations": spec.get("max_iterations", DEFAULT_MAX_ITERATIONS),
+                   "stall": spec.get("stall")},
         "rule": "cap-evolve check must be green before baseline; test scored once at finalize.",
     }
 

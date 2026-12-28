@@ -764,6 +764,22 @@ def test_doctor_budget_matches_the_default_run_actually_uses(tmp_path):
     assert json.loads(out)["budget"]["max_iterations"] == DEFAULT_MAX_ITERATIONS
 
 
+def test_no_stray_max_iterations_default_outside_the_shared_constant():
+    """#1090 drift guard: every ``spec.get("max_iterations", N)`` in core/ and skills/
+    must read the shared default, not a private literal copy of it (that's exactly how
+    doctor and run disagreed before)."""
+    pattern = re.compile(r'get\(\s*["\']max_iterations["\']\s*,\s*[0-9]')
+    hits = []
+    for base in (REPO / "core", REPO / "skills"):
+        for path in base.rglob("*.py"):
+            if "/tests/" in path.as_posix() or path.name.startswith("test_"):
+                continue
+            for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if pattern.search(line):
+                    hits.append(f"{path}:{i}: {line.strip()}")
+    assert not hits, "hardcoded max_iterations default, use specfile.DEFAULT_MAX_ITERATIONS:\n" + "\n".join(hits)
+
+
 def test_init_finds_the_packaged_template_without_a_clone(tmp_path, monkeypatch):
     import shutil
     from cap_evolve import cli as cli_mod
