@@ -140,3 +140,22 @@ describe('TaskMatrix', () => {
     })
   })
 })
+
+describe('SealedTestMatrix and KpiStrip reuse', () => {
+  it('shows the reuse warning, and the old text for a clean run', async () => {
+    const { SealedTestMatrix } = await import('../components/TaskMatrix')
+    const base = { test_per_task: { t1: 1 }, test_baseline_per_task: { t1: 0 } }
+    const r = render(<SealedTestMatrix summary={summary({ ...base, test_reuse_count: 3 })} />)
+    expect(screen.getByText(/already scored by 3 other run\(s\)/)).toBeInTheDocument()
+    expect(screen.queryByText(/scored once/)).toBeNull()
+    r.unmount()
+    render(<SealedTestMatrix summary={summary(base)} />)
+    expect(screen.getByText(/scored once/)).toBeInTheDocument()
+  })
+
+  it('KpiStrip labels a reused test split', async () => {
+    const { KpiStrip } = await import('../components/KpiStrip')
+    render(<KpiStrip summary={summary({ test_sealed: true, test_reward: 0.5, test_reuse_count: 1 })} />)
+    expect(screen.getByText(/already scored by 1 other run\(s\)/)).toBeInTheDocument()
+  })
+})

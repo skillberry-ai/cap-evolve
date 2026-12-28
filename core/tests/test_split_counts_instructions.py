@@ -210,3 +210,13 @@ def test_more_n_task_claims():
               "Run 5 tasks each.", "Splits are shuffled; 5 tasks each iteration run",
               "Compare splits with 3 tasks each round."]:
         assert f(s) is None, s
+
+
+def test_tightened_wordings():
+    from cap_evolve.specfile import _find_n_tasks_claim as n, _find_single_task_claim as one
+    for s in ["Each split has one task per domain.", "Every split has a single task type."]:
+        assert one(s) is None, s
+    for s in ["In the train split, pick 3 tasks each.", "For each split, sample 5 tasks each."]:
+        assert n(s) is None, s
+    m = n("Don't write 10 tasks in every split. The truth: 5 tasks in every split.")
+    assert m is not None and m.group(1) == "5"

@@ -93,9 +93,10 @@ Per CLI (verify with `<cli> --help`):
   contains `--output-format`.
 - **codex** — `json_flag: --json` (a JSONL stream); pair with
   `codex exec --json --output-last-message <file>` when you want the final message
-  on disk. The runner parses the last JSON line for cost/usage.
-- **gemini-cli** — `json_flag: --output-format json`; `total_cost_usd`/`usage` are
-  parsed when present.
+  on disk. The JSON carries tokens but no dollar cost, so spend is unpriced (the $ caps
+  do not bound it; the run logs `optimizer_cost_unpriced`).
+- **gemini-cli** — `json_flag: --output-format json`; tokens are parsed but
+  there is no dollar cost, so it is unmetered like codex.
 
 **This is strictly additive.** With no `--json`, or for a row whose `json_flag` is
 empty (`mock`, `generic`, `opencode`, `openclaw`, `ibm-bob`), nothing changes —

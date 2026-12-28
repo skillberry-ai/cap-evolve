@@ -56,7 +56,9 @@ from . import integrity
 from . import selection
 from .cache import EvalCache, hash_candidate_dir
 from .harness import (
+    note_optimizer_outcome,
     OptimizerContext,
+    _note_unpriced_optimizer,
     move_is_resolved,
     _init_memory_store,
     _live,
@@ -651,11 +653,29 @@ def gepa_loop(
             if isinstance(opt_report, dict):
                 opt_cost_usd = float(opt_report.get("cost_usd") or 0.0)
                 opt_tokens = int(opt_report.get("tokens") or 0)
+                _note_unpriced_optimizer(run_dir, cid, opt_report)
         except Exception as e:  # noqa: BLE001
             opt_error = str(e)
             run_dir.log_event("optimizer_error", candidate=cid, error=opt_error[:500])
         run_dir.update_spent(optimizer_seconds=time.time() - _t0, optimizer_usd=opt_cost_usd,
                              optimizer_tokens=opt_tokens)
+        # An edit made before the call failed is kept and goes on to the normal checks.
+        no_edit = bool(opt_error) and hash_candidate_dir(workdir) == hash_candidate_dir(parent_dir)
+        note_optimizer_outcome(run_dir, cid, opt_error if no_edit else None)
+
+        if no_edit:
+            # The child is just the parent: indecisive, and no rollouts are spent on it.
+            _reason = "indecisive (evaluation error): the optimizer call raised: " + opt_error
+            record_iteration(run_dir, workdir, cid, parent_id=parent["id"],
+                             accepted=False, reason=_reason, indecisive=True,
+                             memory_skill=ctx.memory_skill, count_iteration=False)
+            run_dir.log_event("step_indecisive", candidate=cid, reason=_reason)
+            steps.append({"candidate_id": cid, "parent_id": parent["id"], "minibatch": mb,
+                          "accepted": False, "candidate_val": None, "optimizer_error": opt_error,
+                          "focus": focus_label, "workdir": str(workdir)})
+            run_dir.record_spend_warnings()
+            _save()
+            continue
 
         # Verify BEFORE the child minibatch eval — the first rollout spend of this
         # iteration. A tampered child is INDECISIVE: no reward is recorded (not even
@@ -867,7 +887,9 @@ def _full_val_gate(
     # Only when both sides shared a measured task, so ``broke: []`` cannot be read as
     # "broke nothing" on a step where there was nothing to compare (see ``movement``).
     _mv_extra = ({"broke": mv["broke"], "fixed": mv["fixed"],
-                  "n_broke": len(mv["broke"]), "n_fixed": len(mv["fixed"])}
+                  "regressed": mv["regressed"], "improved": mv["improved"],
+                  "n_broke": len(mv["broke"]), "n_fixed": len(mv["fixed"]),
+                  "n_regressed": len(mv["regressed"]), "n_improved": len(mv["improved"])}
                  if mv["n_shared"] else {})
     # Same statistics hill-climb logs (masked == full here: gepa never masks).
     _mv_extra.update(gate_statistics(parent_result, cand_val, None, planned=planned))

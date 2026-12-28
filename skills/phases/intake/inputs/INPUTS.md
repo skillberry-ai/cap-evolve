@@ -95,8 +95,10 @@ path, how to obtain it, and the alternatives. Never invent a NEEDED input.
   `optimizer_max_turns` (per-iteration WORK cap passed to the agent CLI, e.g.
   claude-code `--max-turns N`), and `optimizer_usd_per_iter` (per-iteration DOLLAR cap
   passed to the agent CLI and enforced by it where supported, e.g. claude-code
-  `--max-budget-usd N`; optimizers without a native $ cap, e.g. ibm-bob, ignore it and
-  rely on `optimizer_max_turns` / `max_optimizer_usd`). Write all of these into
+  `--max-budget-usd N`; optimizers without a native $ cap, e.g. ibm-bob, ignore it. Optimizers whose
+  output has no dollar cost (ibm-bob, codex, ...) are not metered, so `max_optimizer_usd` /
+  `max_usd` cannot stop them, and `optimizer_max_turns` works only where the row has a turn flag;
+  `max_iterations` is then the only bound and `doctor` warns). Write all of these into
   `capevolve.yaml` — the template has slots for each. Suggest the user run
   `cap-evolve estimate --spec capevolve.yaml` to preview call counts and a $ range
   before the first run.

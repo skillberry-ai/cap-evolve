@@ -123,3 +123,9 @@ def test_docs_do_not_claim_cost_gating_off_is_the_plain_paired_gate_or_that_the_
     assert "used only when `dag_parallel` AND `active_eval` are both on" in flat
     assert "What the stock defaults really do" not in flat
     assert "legacy loop instead" in flat
+
+
+def test_docs_do_not_hardcode_the_look_count():
+    base = REPO / "skills" / "algorithms" / "agent-optimize"
+    for p in [base / "SKILL.md", *(base / "references").glob("*.md")]:
+        assert "split for 8 looks" not in p.read_text(), p

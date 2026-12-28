@@ -18,7 +18,8 @@
   prune    TAG --reason R   commit.py --decision reject (driver_judgement), stage `pruned`.
   merge    A B [C..] [--tag T]   merge_n.plan (fold + interaction + probe price); builds
            work/T and records the merge node; the probe it asks for is yours to run (`probe T ...`).
-  finalize [--n-confirm 3] [--n-trials N] [--seal-anyway REASON]   confirm-evaluate the champion's
+  finalize [--n-confirm 3] [--n-trials N] [--seal-anyway REASON]
+           [--reason "<why you stop>"]   confirm-evaluate the champion's
            committed snapshot on full val with fresh seeds, test it against the seed, seal test ONCE
            (phases/finalize), write final.json. A confirm that does not accept refuses to seal unless
            --seal-anyway REASON (then the result is recorded as "no accepted change").
@@ -32,10 +33,10 @@ records whether the verb followed the last digest's suggestions, and prints the 
 Ablations (optimizer_config.py): dag_parallel off => propose parents on best_id; active_eval off
 => probe --auto means full val; smart_merge off => merge refuses (use merge_search.py);
 cost_gating off => the posterior rule (posterior.py) in `promote`
-(the legacy loop's gate_check falls back to its legacy mode); failure_clustering off => no hypothesis rule; pregate off =>
-skipped; context_digest off => no digest. Infra errors fail OPEN with a loud warning
-(`warnings` in the output); --strict turns them into refusals. Exit 0 ok, 1 not applied (gate
-says no / merge conflict), 2 refused.
+(the legacy loop's gate_check falls back to its legacy mode); failure_clustering off => no
+hypothesis rule; pregate off => skipped; context_digest off => no digest. Infra errors fail
+OPEN with a loud warning (`warnings` in the output); --strict turns them into refusals.
+Exit 0 ok, 1 not applied (gate says no / merge conflict), 2 refused.
 """
 
 from __future__ import annotations
@@ -55,9 +56,10 @@ from pathlib import Path
 import _bootstrap  # noqa: F401  # side-effect import: seeds sys.path for cap_evolve
 
 import digest
-from cap_evolve import (RunDir, eval_index, graph, harness, hypotheses, optimizer_config, posterior, sched,
-                        schema_v2)
+from cap_evolve import (RunDir, eval_index, graph, harness, hypotheses, integrity, optimizer_config, posterior,
+                        sched, schema_v2)
 from cap_evolve.candidate_graph import CandidateGraph
+from cap_evolve.dashboard import write_dashboard_safe
 from cap_evolve.rundir import _file_lock
 from cap_evolve import helpers as helpers_mod
 from cap_evolve.specfile import spec_for_run
@@ -107,6 +109,9 @@ class Ctx:
         self.spec = spec_for_run(self.run_dir, self.project)
         self.cfg = optimizer_config.resolve(self.spec)
         self.warnings: list[str] = []
+        # #762: the first act call (or conductor backend) of a run seals the project's eval surface
+        if self.project and self.project.is_dir():
+            record_eval_surface(self)
 
     def warn(self, msg):
         self.warnings.append(msg)
@@ -150,7 +155,7 @@ class Ctx:
     def node(self, tag, status, **extra):
         return graph.append_node(self.run_dir, node_id=tag, parents=None, status=status, **extra)
 
-    def decision(self, verb, tag, near=(), **evidence):
+    def decision(self, verb, tag, near=(), rationale=None, **evidence):
         """Log the decision; ``followed_digest`` = the last digest suggested this verb on ``tag``
         (or on one of ``near``, e.g. the cluster a proposal targets)."""
         followed = False
@@ -161,7 +166,7 @@ class Ctx:
         except (OSError, ValueError, KeyError):
             pass
         schema_v2.emit(self.run_dir, "decision", id=tag, decision=DECISION[verb],
-                       evidence=evidence, followed_digest=followed,
+                       evidence=evidence, followed_digest=followed, rationale=rationale,
                        optimizer_usd=round(self.run_dir.spent.optimizer_usd, 4))
         return followed
 
@@ -409,8 +414,9 @@ def probe(a, ctx):
     P = digest.pair(run_dir, tag, parent, val_ids)
     st = digest.stats(P)
     cost = round(sum(r.get("cost") or 0.0 for r in eval_index.rows(run_dir) if r["cap_hash"] == h), 4)
+    covered = [t for t, n in zip(val_ids, P.nc) if n > 0]   # cumulative, not just this probe's ids
     ctx.node(tag, "proposed", stage="probed", eval_state="full" if st["cov"] == st["T"] else "partial",
-             coverage={"split": "val", "task_ids": ids, "n_tasks": len(ids), "n_val_tasks": st["T"],
+             coverage={"split": "val", "task_ids": covered, "n_tasks": len(covered), "n_val_tasks": st["T"],
                        "full": st["cov"] == st["T"]},
              post={"mean": st["mean"], "se": st["se"], "p_beat_parent": digest.p_beat(P)},
              cost_ledger={"eval_agent_usd": cost})
@@ -420,12 +426,74 @@ def probe(a, ctx):
     return 0, out
 
 
+# ---- eval-surface seal (#762) ----------------------------------------------------------------
+
+def _surface_path(ctx) -> Path:
+    return Path(ctx.run_dir.private_dir) / integrity.EVAL_SURFACE_MANIFEST
+
+
+def record_eval_surface(ctx) -> None:
+    """At the first act call of a run that names --project, hash the project's adapter/scorer/tasks
+    files into the run's private area. Never overwritten afterwards: that first snapshot is the
+    reference promote and finalize compare against."""
+    if not ctx.project or not Path(ctx.project).is_dir() or _surface_path(ctx).exists():
+        return
+    _, created = integrity.record_eval_surface(_surface_path(ctx), ctx.project)
+    if created:
+        late = (ctx.run_dir.candidates / "seed").exists()   # baseline already scored: the seal is late
+        ctx.run_dir.log_event("eval_surface_recorded", project=str(Path(ctx.project).resolve()), late=late)
+        if late:
+            print("act WARNING: eval surface sealed only now, after the baseline was scored (the run did not "
+                  "record it at the baseline); edits made before this call are not detected", file=sys.stderr)
+
+
+def guard_eval_surface(ctx, verb: str) -> None:
+    """Refuse ``verb`` (promote / finalize) when the project's eval surface changed since the run's
+    first act call: log a ``tamper`` event naming the changed files and raise. ``best_id`` and the
+    test seal are untouched."""
+    path = _surface_path(ctx)
+    marker = path.parent / "eval_surface_tampered.json"
+    if marker.is_file():   # --reuse-baseline found the scorer changed since the earlier run's baseline
+        try:
+            m = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            m = {}
+        m = m if isinstance(m, dict) else {}
+        mod, add, rem = (list(m.get(k) or []) for k in ("modified", "added", "removed"))
+        changed = sorted({*mod, *add, *rem})
+        reason = m.get("reason") or "the eval surface changed since the reused baseline was scored"
+        ctx.run_dir.log_event("tamper", verb=verb, verdict="tamper", changed=changed, modified=mod,
+                              added=add, removed=rem, reason=reason)
+        raise Refused(f"{verb} refused: {reason}", verdict="tamper", changed=changed,
+                      next="restore the project's eval surface to what it was at the earlier run's baseline, "
+                           "or start a new run with a fresh baseline")
+    if not path.exists():
+        # Normally recorded at the baseline. Missing here means the run never sealed it, so this record
+        # is made late (record_eval_surface logs late=True and warns): it cannot catch earlier edits.
+        record_eval_surface(ctx)
+        if not path.exists():
+            raise Refused(f"{verb} needs the run's eval-surface record: pass --project (no act call of this "
+                          "run named the project, so the adapter/scorer cannot be checked)")
+    try:
+        man = integrity.read_manifest(path)
+    except (OSError, ValueError):
+        man = {}
+    rep = integrity.verify_eval_surface(man if isinstance(man, dict) else {}, ctx.project)
+    if rep.ok:
+        return
+    changed = sorted({*rep.modified, *rep.added, *rep.removed})
+    ctx.run_dir.log_event("tamper", verb=verb, verdict="tamper", changed=changed, modified=rep.modified,
+                          added=rep.added, removed=rep.removed, reason=rep.reason)
+    raise Refused(f"{verb} refused: {rep.reason}", verdict="tamper", changed=changed,
+                  next="restore the project's eval surface to what it was at the run's start, or start a new run")
+
+
 # ---- promote / prune -------------------------------------------------------------------------
 
 GATE_KEYS = ("accept", "indecisive", "delta", "se", "z", "reason")
 
 
-def judge(ctx, tag, ref, cand_min_trial: int = 0) -> dict:
+def judge(ctx, tag, ref, cand_min_trial: int = 0, advisory: str | None = None) -> dict:
     """The accept test for ``tag`` vs ``ref``. Default (stock spec: cost_gating on, active_eval off) is
     reward_gated. Each rule is designed for repeated looks at ONE fixed candidate/champion pair; neither
     covers many candidates, merges, adaptive proposals or generalization. cost_gating on: gate_check --mode
@@ -442,7 +510,8 @@ def judge(ctx, tag, ref, cand_min_trial: int = 0) -> dict:
     if ctx.cfg["cost_gating"]:
         rc, so, se = sh([PY, HERE / "gate_check.py", "--run-dir", ctx.root, "--candidate", tag,
                          "--current", ref, "--mode", "reward_gated",
-                         *(["--candidate-min-trial", str(cand_min_trial)] if cand_min_trial else [])])
+                         *(["--candidate-min-trial", str(cand_min_trial)] if cand_min_trial else []),
+                         *(["--advisory", advisory] if advisory else [])])
         g = jload(so)
         if g is None or "error" in g:
             raise Refused(f"gate_check could not judge {tag}: {(g or {}).get('error') or se[-300:]}")
@@ -545,9 +614,38 @@ def judge_p(ctx, a, tag, ref, params) -> dict:
             "reward": reward, "gate": gate, "full_gate": out}
 
 
-def commit(ctx, tag, decision, note, extra: list[str]) -> tuple[int, dict]:
+def built_from(ctx, tag) -> list[str]:
+    """The parent(s) `tag` was built from: its first graph node's parents, else the `.parent_<tag>`
+    file propose writes, else none ([]): commit.py then keeps the champion as the parent. Passing
+    the real parent matters because the champion is wrong for a candidate built from another (#1079)."""
+    first = next((n for n in graph.read_nodes(ctx.run_dir) if n.get("id", n.get("node_id")) == tag), None)
+    ps = [p for p in ((first or {}).get("parents") or []) if p]
+    if ps:
+        return ps
+    saved = Path(ctx.work(tag)).parent / f".parent_{tag}"
+    if saved.is_file() and saved.read_text().strip():
+        return [saved.read_text().strip()]
+    return []
+
+
+def commit(ctx, tag, decision, note, extra: list[str], verdict=None, reference=None) -> tuple[int, dict]:
+    rd = RunDir.open(ctx.root)
+    ps = built_from(ctx, tag)
+    if len(ps) == 1 and "--parents" not in extra:    # a merge keeps its two parents as recorded
+        extra = [*extra, "--parents", ps[0]]
+    if decision == "accept":
+        # best_id only moves on the eval surface the run started with (#762); also covers the conductor
+        guard_eval_surface(ctx, "promote")
+        # The caller passes the verdict it really measured and the champion it measured it against;
+        # we log exactly those so commit.py's accept-needs-a-gate check (#763) sees the truth.
+        # No verdict/reference from the caller = no gate record, and commit.py refuses the accept.
+        if verdict is not None and reference is not None:
+            rd.log_event("promote_gate", candidate=tag, verdict=verdict, reference=reference)
     rc, so, se = sh([PY, HERE / "commit.py", "--run-dir", ctx.root, "--candidate-id", tag,
                      "--from-dir", ctx.work(tag), "--decision", decision, "--note", note, *extra])
+    if decision == "accept" and rc != 0:
+        # commit.py refused: cancel the gate record so it cannot be reused by a later accept.
+        rd.log_event("promote_gate", candidate=tag, verdict="cancelled", reference=reference or rd.best_id)
     return rc, (jload(so) or {"stdout": so[-500:], "stderr": se[-300:]})
 
 
@@ -574,6 +672,7 @@ def promote(a, ctx):
     if miss:
         raise Refused(f"{tag} lacks full-val ledger coverage ({len(miss)} tasks unmeasured)",
                       next=f"act.py probe {tag} --tasks {','.join(list(miss)[:10])} --n 1")
+    guard_eval_surface(ctx, "promote")   # #762: before any gate spend
     params = promotion_params(ctx)
     j = judge_p(ctx, a, tag, champ, params) if params else judge(ctx, tag, champ)
     out = {"champion": champ, "verdict": j["verdict"], "p_beat_champion": j["p_beat"],
@@ -584,7 +683,8 @@ def promote(a, ctx):
     accept = j["verdict"] == "accept"
     if accept:
         ctx.check_budget(a)
-        rc, res = commit(ctx, tag, "accept", a.note or "act.py promote", ["--val", str(j["reward"]), *extra])
+        rc, res = commit(ctx, tag, "accept", a.note or "act.py promote", ["--val", str(j["reward"]), *extra],
+                        verdict=j["verdict"], reference=champ)
         if rc != 0:
             raise Refused("commit.py refused the accept", commit=res)
         out["best_id"] = RunDir.open(ctx.root).best_id
@@ -616,7 +716,7 @@ def prune(a, ctx):
     for h in digest.hyp_latest(run_dir):
         if h.get("candidate") == tag or h.get("id") == node.get("hypothesis_id"):
             hypotheses.append(run_dir, {**h, "status": "pruned"})
-    ctx.decision("prune", tag, reason=a.reason)
+    ctx.decision("prune", tag, rationale=a.reason, reason=a.reason)
     return 0, {"stage": "pruned", "reason": a.reason}
 
 
@@ -813,8 +913,9 @@ def complete_finalize(ctx, intent: dict) -> dict:
         base = harness.split_result_from_rollouts(run_dir, "FINAL_seed", "test")
         if not base.per_task:
             raise Refused("the earlier finalize died between the champion's and the seed's test scoring; the seed's "
-                          "test rollouts (FINAL_seed) are missing. Scoring them now continues the same sealed finalize "
-                          "but needs CAPEVOLVE_ALLOW_TEST_RESCORE=1, which is recorded in the run")
+                          "test rollouts (FINAL_seed) are missing. The test split is sealed and was already "
+                          "scored, so it cannot be scored again from here; report the FINAL test rollouts "
+                          "on disk and stop")
         payload.update(test_baseline=base.to_dict(), baseline_id="seed", test_delta=round(test.reward - base.reward, 6))
     else:
         payload.update(test_baseline=test.to_dict(), baseline_id=best, test_delta=0.0)
@@ -830,6 +931,28 @@ def complete_finalize(ctx, intent: dict) -> dict:
     return payload
 
 
+def _keep_rescore_mark(ctx, out):
+    """Carry the seal-bypass mark into the final.json we are about to write (#799).
+
+    commit_test stamps it on the on-disk final.json and state.json records every use,
+    but the payloads from the finalize phase and complete_finalize lack it."""
+    try:
+        prev = json.loads((ctx.root / "final.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        prev = None
+    if not isinstance(prev, dict):
+        prev = {}
+    if "test_reuse_count" in prev:     # test split already scored by another run (#761)
+        out["test_reuse_count"] = prev["test_reuse_count"]
+    uses = RunDir.open(ctx.root).test_rescore_overrides()
+    if uses:
+        out["test_rescore_override"] = {"used": True, "count": len(uses), "uses": uses}
+        return
+    mark = prev.get("test_rescore_override")
+    if isinstance(mark, dict) and mark.get("used"):
+        out["test_rescore_override"] = mark
+
+
 def finalize(a, ctx):
     run_dir = ctx.run_dir
     project = ctx.need_project()
@@ -838,10 +961,14 @@ def finalize(a, ctx):
         if final_path.exists():       # idempotent: a relaunch after DONE reports the sealed result
             return 0, {"already_finalized": True, "final": jload(final_path.read_text(encoding="utf-8"))}
         raise Refused("test is already sealed (scored once) but final.json is missing: a second finalize is refused")
+    guard_eval_surface(ctx, "finalize")
     if intent_path.exists() and (run_dir.rollouts / "test").is_dir() and any((run_dir.rollouts / "test").glob("*.json")):
-        out = {"final": complete_finalize(ctx, jload(intent_path.read_text(encoding="utf-8")) or {}),
-               "champion": ctx.champion(), "completed_from_existing": True}
+        flat = complete_finalize(ctx, jload(intent_path.read_text(encoding="utf-8")) or {})
+        out = {**flat, "champion": ctx.champion(), "completed_from_existing": True, "final": flat}
+        _keep_rescore_mark(ctx, out)
         final_path.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
+        ctx.decision("finalize", out["champion"], rationale=(a.reason or None), completed_from_existing=True)
+        write_dashboard_safe(run_dir)
         return 0, out
     champ = ctx.champion()
     d = digest.cand_dir(run_dir, champ)   # the committed snapshot: the bytes the finalize phase seals
@@ -859,7 +986,11 @@ def finalize(a, ctx):
                           "nothing was spent")
         ctx.check_budget(a)
         have = eval_index.counts(run_dir, eval_index.cap_hash(d), "val")
-        fresh_only = bool(a.confirm_fresh_only or ctx.spec.get("confirm_fresh_only"))
+        # #759: the confirmation is judged on the fresh trials only whenever the judge can isolate them
+        # (reward_gated). The selection-era trials that picked the champion are never pooled into the
+        # verdict; the pooled one is recorded as a secondary field. The posterior rule (cost_gating off)
+        # pools the ledger by hash and cannot isolate them, so it stays pooled and says so (fresh_only False).
+        fresh_only = bool(ctx.cfg["cost_gating"])
         # first trial index the top-up will write (evaluate/run.py --topup-to: 1 + max existing)
         fresh_from = 1 + max((int(f.stem.rsplit("__t", 1)[1])
                               for f in (run_dir.rollouts / "val").glob(f"*__{champ}__t*.json")), default=-1)
@@ -873,7 +1004,7 @@ def finalize(a, ctx):
         if fresh_only:
             # the pooled verdict stays on record as the secondary statistic
             out["confirm"]["fresh_from_trial"] = fresh_from
-            out["confirm"]["pooled_verdict_vs_seed"] = judge(ctx, champ, "seed")["verdict"]
+            out["confirm"]["pooled_verdict_vs_seed"] = judge(ctx, champ, "seed", advisory="pooled_confirm")["verdict"]
         if j["verdict"] != "accept":
             if not (a.seal_anyway or "").strip():
                 raise Refused(f"confirm gate says {j['verdict']} vs the seed: test NOT sealed", confirm=out["confirm"],
@@ -883,14 +1014,24 @@ def finalize(a, ctx):
             out["claim"] = ("the champion did NOT beat the seed on confirmation: report this run as having no "
                             "accepted change (the test score below is for the best-so-far, not an improvement)")
     n_trials = a.n_trials or int(ctx.spec.get("num_trials") or 1)
+    guard_eval_surface(ctx, "finalize")   # again, right before test is scored
     intent_path.write_text(json.dumps({"champion": champ, "n_trials": n_trials, "ts": time.time()}), encoding="utf-8")
     rc, so, se = sh([PY, SKILLS / "phases" / "finalize" / "scripts" / "run.py", "--run-dir", ctx.root,
                      "--project", project, "--n-trials", str(n_trials)])
     if rc != 0:
         raise Refused(f"finalize phase failed rc={rc}", stderr=(se or so)[-500:])
-    out["final"] = jload(so) or so[-500:]
+    flat = jload(so)
+    if isinstance(flat, dict):
+        # the phase result goes at the TOP level (report/dashboard read final.json["test"]);
+        # "final" keeps a copy for older readers
+        out = {**flat, **out, "final": flat}
+    else:
+        out["final"] = flat or so[-500:]
+    _keep_rescore_mark(ctx, out)
     (ctx.root / "final.json").write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
-    ctx.decision("finalize", champ, verdict=(out.get("confirm") or {}).get("verdict_vs_seed"))
+    ctx.decision("finalize", champ, rationale=(a.reason or None),
+                 verdict=(out.get("confirm") or {}).get("verdict_vs_seed"))
+    write_dashboard_safe(run_dir)
     return 0, out
 
 
@@ -931,8 +1072,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--n-confirm", type=int, default=3, help="extra full-val trials on the champion (0 = skip)")
     s.add_argument("--n-trials", type=int, default=0, help="test trials (default: spec num_trials)")
     s.add_argument("--confirm-fresh-only", action="store_true",
-                   help="gate the confirmation on the FRESH trials only (also spec confirm_fresh_only); "
+                   help="(default whenever cost_gating is on) gate the confirmation on the FRESH trials only; "
                         "the pooled verdict is recorded as secondary")
+    s.add_argument("--reason", metavar="TEXT", help="why you are stopping (shown as the stop rationale)")
     s.add_argument("--seal-anyway", metavar="REASON", help="seal test although the confirm gate did not accept (recorded)")
     s.add_argument("--over-budget", metavar="REASON")
     return p

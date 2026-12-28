@@ -16,16 +16,15 @@ noise for a plateau — a run genuinely climbing 0.05/iteration with ±0.03 of t
 noise will, in any window where noise happens to eat the gain, be told to abandon
 a working direction. cap-evolve carries a standard error on every ``SplitResult``,
 so here "non-improving" is **variance-aware**: a gain counts only when it clears a
-noise bar built from the observations' own stderr (via ``stats.combined_stderr``),
+noise bar built from the observations' own stderr,
 in addition to the relative ``improvement_threshold``. Real progress hidden under
 noise is therefore *not* reported as a plateau — the same discipline
 ``gate.decide`` already applies to acceptance, extended to trend detection.
 
-The pooled noise bar deliberately feeds ``combined_stderr`` a *flat* mean vector,
-which isolates its within-task (trial) term. The between-task term measures the
-spread of the rewards themselves, and on a genuinely rising sequence that spread
-*is* the signal — counting it as noise would suppress exactly the trend we want
-to detect.
+The pooled noise bar combines only the observations' own SEs (their trial
+noise), never the spread of the rewards themselves: on a genuinely rising
+sequence that spread *is* the signal — counting it as noise would suppress
+exactly the trend we want to detect.
 
 :func:`assess` is a **pure function recomputed from the observation list on every
 call** — no accumulated mutable state. That is what makes it crash-safe and
@@ -107,9 +106,8 @@ def _bar(cand_se: float, best_se: float, window_ses: Sequence[float],
          scale: float, cfg: ConvergenceConfig) -> float:
     """Noise + threshold bar a gain must clear to count as an improvement."""
     pair_se = math.sqrt(cand_se ** 2 + best_se ** 2)
-    # Flat mean vector ⇒ combined_stderr returns only its within-task term: the
-    # metric's own noise floor, not the spread of a real trend.
-    pooled = stats.combined_stderr([0.0] * len(window_ses), list(window_ses)) if window_ses else 0.0
+    # The window's own noise floor (trial noise only), not the spread of a real trend.
+    pooled = math.sqrt(sum(s * s for s in window_ses)) / len(window_ses) if window_ses else 0.0
     return max(cfg.k_se * max(pair_se, pooled), cfg.improvement_threshold * scale)
 
 
