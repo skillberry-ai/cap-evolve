@@ -316,3 +316,32 @@ def test_slow_update_focus_carries_real_val_status(tmp_path):
     assert "slow/meta update" in rendered
     assert "No actionable failures in focus" not in rendered
     assert "## (a)" in rendered and "ALWAYS-failing" in rendered
+
+
+def test_empty_val_still_runs_a_mini_batch_step_per_epoch(tmp_path):
+    """Regression: with an empty VAL split (``make_splits`` can give a tiny ``n``
+    a 0-sized val — n=2 here gives train=1/val=0/test=1), the per-step focus
+    source became val (#371's fix) and the mini-batch window must degrade to an
+    UNFOCUSED step (``focus_ids=None``, mirroring hill-climb's ``_focus_order``
+    fallback) rather than breaking the epoch outright. Breaking silently ran
+    ZERO mini-batch steps per epoch — worse than the pre-#371 behavior, which
+    always ran one (sourced from train, which is non-empty here)."""
+    from cap_evolve import skillopt
+    adapter, run_dir, base = _fresh_evenodd(tmp_path, "emptyval", n=2)
+    assert run_dir.read_splits().val == []
+    assert run_dir.read_splits().train, "train must be non-empty for this test to mean anything"
+
+    captured = []
+
+    def capturing_optimizer(workdir, instructions):
+        captured.append(instructions)
+
+    result = skillopt.skillopt_loop(
+        adapter, run_dir=run_dir, optimizer=capturing_optimizer,
+        current_val=base, epochs=3, batch_size=3, accumulation=1,
+        edit_budget=4, min_edit_budget=2, slow_update=False, store=None,
+    )
+    # One mini-batch step must run per epoch, same as before #371's fix.
+    assert [s["steps"] for s in result["epoch_stats"]] == [1, 1, 1]
+    assert len(result["steps"]) == 3
+    assert captured, "the optimizer was never invoked"

@@ -381,18 +381,26 @@ def skillopt_loop(
             # mini-batch(es): the accumulation window of the shuffled order, over VAL
             # ids (see ``val_ids`` above). The window itself is still paced by the
             # TRAIN-sized ``group``/``steps_per_epoch``, so it wraps (modulo) rather
-            # than running out partway through an epoch when val is the smaller split.
+            # than running out partway through an epoch when val is the smaller split
+            # (the window also simply repeats whole when ``group`` is a multiple of
+            # ``len(order)``, same as any other wrap). An EMPTY val (``make_splits``
+            # can give a tiny ``n`` a 0-sized val) degrades to an unfocused step
+            # (``focus_ids=None``, mirroring hill-climb's ``_focus_order`` fallback)
+            # rather than breaking the epoch — breaking silently ran ZERO mini-batch
+            # steps per epoch, a bigger regression than an unfocused prompt.
             if not order:
-                break
-            start = s * group
-            # ``dict.fromkeys`` dedupes (preserving order) the wraparound window —
-            # needed when ``group`` exceeds ``len(order)`` (val smaller than the
-            # train-paced batch), so a short val split names each id once, not twice.
-            minibatch_ids = list(dict.fromkeys(order[(start + k) % len(order)] for k in range(group)))
+                minibatch_ids = None
+            else:
+                start = s * group
+                # ``dict.fromkeys`` dedupes (preserving order) the wraparound window —
+                # needed when ``group`` exceeds ``len(order)`` (val smaller than the
+                # train-paced batch), so a short val split names each id once, not twice.
+                minibatch_ids = list(dict.fromkeys(order[(start + k) % len(order)] for k in range(group)))
             L = schedule[global_step] if global_step < len(schedule) else (schedule[-1] if schedule else edit_budget)
 
             label = f"epoch {epoch}/{epochs} step {s + 1}/{steps_per_epoch} "
-            label += f"(mini-batch of {len(minibatch_ids)} val tasks, L={L})"
+            label += (f"(mini-batch of {len(minibatch_ids)} val tasks, L={L})" if minibatch_ids is not None
+                      else f"(whole val split — val is empty, unfocused, L={L})")
             cid = _unused_id(run_dir, f"so_e{epoch:02d}s{s + 1:02d}")
             parent_dir = run_dir.candidate_dir(run_dir.best_id)  # single lineage: always best
             instructions = ctx.instructions(current_val, minibatch_ids, label,
