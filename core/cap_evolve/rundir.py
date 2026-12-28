@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .splits import Splits, TestSealError
+from .types import rooted_ignore
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -988,7 +989,9 @@ class RunDir:
         dst = self.candidates / candidate_id
         if dst.exists():
             shutil.rmtree(dst)
-        ig = shutil.ignore_patterns(*ignore) if ignore else None
+        # rooted, not shutil.ignore_patterns: a basename match at every depth would drop a
+        # capability file that happens to share a name with injected read-context (#378).
+        ig = rooted_ignore(src_dir, ignore) if ignore else None
         shutil.copytree(src_dir, dst, ignore=ig)
         if candidate_id == "seed" and seal_eval_surface:
             self._seal_eval_surface_at_baseline()

@@ -265,7 +265,9 @@ def test_scaffolding_lists_cannot_drift_apart():
     buried the two real changed lines under 33 lines of gepa's own bookkeeping."""
     from cap_evolve import cache, diffview, gepa, types
     assert set(diffview.SKIP_FILES) == set(types.NON_CAPABILITY_FILES)
-    assert set(cache._IGNORE_NAMES) == set(types.NON_CAPABILITY_FILES)
+    # cache.py no longer keeps its own copy of the list — it filters through
+    # types.is_noncapability_path directly, so there is nothing left to drift (#378).
+    assert cache.is_noncapability_path is types.is_noncapability_path
     assert set(gepa._NON_COMPONENT) == set(types.NON_CAPABILITY_FILES)
     for d in types.NON_CAPABILITY_DIRS:
         assert d in diffview.SKIP_DIRS

@@ -125,6 +125,13 @@ All notable changes to cap-evolve are documented here. The format follows
   and constraints) as a delimited section of the job prompt, as the hill-climb path and the agent host already
   did; template placeholders are dropped and the section is capped at 6 KiB. `ao_project_instructions: false`
   turns it off.
+- `types.NON_CAPABILITY_FILES`/`NON_CAPABILITY_DIRS` and `harness._SNAPSHOT_IGNORE` matched by basename at ANY
+  depth, so a capability that nested a file/dir sharing one of those names (e.g. its own `AGENTS.md` under a
+  subdirectory, or a `.claude/` subtree) was silently dropped from the eval cache's content hash
+  (`cache.hash_candidate_dir`), GEPA's component list (`gepa._components`), and every candidate snapshot
+  (`RunDir.snapshot`, `helper_gate`'s copies) — those names are only ever injected at the candidate ROOT.
+  New `types.is_noncapability_path`/`types.rooted_ignore` match only there; `cache.py`, `gepa.py`, `rundir.py`,
+  `helper_gate.py`, and `skills/algorithms/agent-optimize/scripts/merge.py` now use them (#378).
 ### Added
 - **HC-2/AO-2 gain fixes (search-time diagnosis)**: `hc2_broad_slot` (one proposal per round sees the failing
   traces of ALL clusters), `hc2_cross_traces` (cluster slots also see traces of the other clusters; the
