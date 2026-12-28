@@ -84,4 +84,35 @@ describe('layoutLineage merge edges', () => {
     const merge = edges.find((e) => e.merge)!
     expect(merge.onSpine).toBe(false)
   })
+
+  it('uses parents[0] over a stale parent: one derive edge from seed, no merge edge', () => {
+    const g: RunGraph = {
+      root: 'seed',
+      best_id: 'seed',
+      nodes: [
+        node({ id: 'seed', status: 'seed', iteration: 0 }),
+        node({ id: 'cand_2', parent: 'seed', iteration: 1 }),
+        node({ id: 'x', parent: 'cand_2', parents: ['seed'], iteration: 2 }),
+      ],
+    }
+    const into = layoutLineage(g).edges.filter((e) => e.to === 'x')
+    expect(into).toHaveLength(1)
+    expect(into[0]).toMatchObject({ from: 'seed', merge: false })
+  })
+
+  it('merge node: derive edge from parents[0], merge edge from the other parent', () => {
+    const g: RunGraph = {
+      root: 'a',
+      best_id: 'a',
+      nodes: [
+        node({ id: 'a', status: 'seed', iteration: 0 }),
+        node({ id: 'b', parent: 'a', iteration: 1 }),
+        node({ id: 'm', parent: 'b', parents: ['a', 'b'], merge_of: ['a', 'b'], iteration: 2 }),
+      ],
+    }
+    const into = layoutLineage(g).edges.filter((e) => e.to === 'm')
+    expect(into).toHaveLength(2)
+    expect(into.find((e) => e.from === 'a')).toMatchObject({ merge: false })
+    expect(into.find((e) => e.from === 'b')).toMatchObject({ merge: true })
+  })
 })
