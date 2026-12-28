@@ -9,6 +9,10 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Added
+- `core/tests/conftest.py` now fails fast, naming both paths, when the imported `cap_evolve`
+  doesn't resolve to the checkout under test — e.g. an editable install pointing at a different
+  worktree/clone (#349). Previously a second importable tree surfaced only as confusing
+  downstream failures in tests that rely on module identity or monkeypatching.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.
