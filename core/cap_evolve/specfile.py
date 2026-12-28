@@ -1045,6 +1045,11 @@ def spec_for_run(run_dir, project: Path | None = None, *, warn: bool = True) -> 
         return data if isinstance(data, dict) else {}
 
 
+#: The cap `run`/`estimate` apply when a spec has no `max_iterations` key. The single
+#: source of truth for that default — `doctor` must read it too, or it warns "no cap
+#: set" on a run that `run` will actually cap at this value (#1090).
+DEFAULT_MAX_ITERATIONS = 10
+
 # Numeric spec keys the run/estimate/doctor code reads, and the kind each must be.
 _SPEC_INT_KEYS = ("max_iterations", "max_metric_calls", "num_trials", "stall", "workers",
                   "split_seed")

@@ -686,6 +686,8 @@ def _cmd_run(argv):
     import argparse
     import subprocess
 
+    from .specfile import DEFAULT_MAX_ITERATIONS
+
     p = argparse.ArgumentParser(prog="cap-evolve run",
         description=_summary("run"),
         epilog=_epilog("run"),
@@ -985,7 +987,7 @@ def _cmd_run(argv):
                           "target_model": spec.get("target_model", ""),
                           "orchestration_mode": orchestration_mode,
                           "gate_mode": spec.get("gate_mode", "auto (paired)"),
-                          "budget": {"max_iterations": spec.get("max_iterations", 10),
+                          "budget": {"max_iterations": spec.get("max_iterations", DEFAULT_MAX_ITERATIONS),
                                      "stall": spec.get("stall", 0),
                                      "max_metric_calls": spec.get("max_metric_calls", 0),
                                      "max_usd": spec.get("max_usd", 0.0),
@@ -1098,7 +1100,7 @@ def _cmd_run(argv):
     # 1) baseline (creates the run dir; capture its relative path)
     base_cmd = [py, skill_run("baseline"), "--base", base, "--project", project,
                 "--capability", cap_path, "--seed", str(spec.get("split_seed", 0)),
-                "--ratios", ratios, "--max-iterations", str(spec.get("max_iterations", 10)),
+                "--ratios", ratios, "--max-iterations", str(spec.get("max_iterations", DEFAULT_MAX_ITERATIONS)),
                 "--stall", str(spec.get("stall", 0)), "--n-trials", str(spec.get("num_trials", 1)),
                 "--max-metric-calls", str(spec.get("max_metric_calls", 0)),
                 "--max-usd", str(spec.get("max_usd", 0.0)),
@@ -1237,7 +1239,7 @@ def _cmd_run(argv):
 
     # 2) algorithm (hill-climb variants select their schedule via --focus)
     alg_cmd = [py, skill_run(algorithm_name), "--run-dir", run_dir, "--project", project,
-               "--optimizer", opt_cmd, "--max-iterations", str(spec.get("max_iterations", 10)),
+               "--optimizer", opt_cmd, "--max-iterations", str(spec.get("max_iterations", DEFAULT_MAX_ITERATIONS)),
                "--n-trials", str(spec.get("num_trials", 1)),
                "--gate-mode", str(spec.get("gate_mode", "auto")),
                "--k-se", str(spec.get("gate_k_se", 0.2)),
@@ -1608,10 +1610,11 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
                    price_out: float | None = None) -> dict:
     """Pre-run cost estimate: call counts + a $ range (most-accurate source first)."""
     from . import pricing as _pricing
+    from .specfile import DEFAULT_MAX_ITERATIONS
 
     val = _val_size(spec, project)
     trials = int(spec.get("num_trials", 1) or 1)
-    iters = int(spec.get("max_iterations", 10) or 10)
+    iters = int(spec.get("max_iterations", DEFAULT_MAX_ITERATIONS) or DEFAULT_MAX_ITERATIONS)
     # The optimizer's cost is priced for the "propose" routing role (#665 ws5), matching
     # how the actual optimizer invocation resolves its model (see opt_cmd above, ~line 725)
     # instead of reading optimizer_model directly — same fallback when model_routing is absent.
@@ -2075,7 +2078,7 @@ def _doctor_checks(project: Path) -> list[dict]:
     readiness check that only says "not ready" makes the user guess.
     """
     import shutil as _shutil
-    from .specfile import read_yaml
+    from .specfile import DEFAULT_MAX_ITERATIONS, read_yaml
 
     project = Path(project)
     rows: list[dict] = []
@@ -2265,7 +2268,7 @@ def _doctor_checks(project: Path) -> list[dict]:
     budget_keys = {"max_iterations", "max_metric_calls", "max_usd", "max_optimizer_usd", "stall"}
     if any(e["key"] in budget_keys for e in bad_numbers):
         return rows  # the FAIL rows above already name the bad budget key
-    it = int(spec.get("max_iterations") or 0)
+    it = int(spec.get("max_iterations", DEFAULT_MAX_ITERATIONS) or 0)
     if it <= 0 and not (spec.get("max_metric_calls") or spec.get("max_usd")):
         add("budget", "warn", "no cap set (max_iterations/max_metric_calls/max_usd all 0)",
             "cap-evolve estimate   # then set a cap you are willing to spend")
