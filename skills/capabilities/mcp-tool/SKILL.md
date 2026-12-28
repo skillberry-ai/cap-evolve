@@ -38,22 +38,21 @@ The reason is not politeness: a candidate carrying a schema or handler edit is
 `tools/call`, and the run still pays full rollout cost to score it. The safe
 levers below are the whole edit space.
 
-**The policy checks the edit's LABEL, not its effect — so stay inside the
-boundary deliberately.** `apply()` refuses any edit whose `kind` is outside the
-policy and reports the refusal, so a `{"kind": "schema"}` or `{"kind": "code"}`
-edit comes back as a visible refusal rather than a silent no-op. But two allowed
-kinds can carry a forbidden change through:
+**The policy checks the edit's effect, not just its label.** `apply()` refuses
+any edit whose `kind` is outside the policy, so a `{"kind": "schema"}` or
+`{"kind": "code"}` edit comes back as a visible refusal rather than a silent
+no-op. It also refuses the two ways an allowed kind could carry a forbidden
+change through, when `schema`/`code` are not in the policy (#372):
 
-- a `params` value is **shallow-merged** into `parameters`, so a value containing
-  `properties`, `type`, `required`, or `enum` rewrites the wire schema and is
-  *not* refused. Write `params` values that touch only
-  `properties.<field>.description`.
-- an `add` value is appended **verbatim**, so a `code` key on it lands unrefused.
-  `add` means *expose a tool the server already serves*; never invent one.
+- a `params` value may only touch `properties.<field>.description`. A value
+  carrying `type`, `required`, `enum`, or a bare `properties` replacement is
+  refused, not shallow-merged into the wire schema.
+- an `add`/`compose` value carrying a `code` key is refused. `add` means
+  *expose a tool the server already serves*; never invent one.
 
-`validate()` will not catch either — it checks well-formedness only (see
-"Artifact + handlers"), and reports `ok: true` on a schema-rewritten artifact.
-Nothing downstream re-checks the boundary, so the discipline is yours.
+`validate()` still does not know about the policy — it checks well-formedness
+only (see "Artifact + handlers") — but the boundary above is now enforced in
+`apply()` itself, not left to discipline.
 
 The effective policy is `policy.json` **in the capability dir** (not
 `inputs/policy.json`) — that is the path `cap_evolve.tool_surface.load_policy`

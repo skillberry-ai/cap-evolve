@@ -149,6 +149,13 @@ All notable changes to cap-evolve are documented here. The format follows
   being set), permanently orphaning the manifest and making the new finalize check refuse a clean
   run as tampered. A move that still fails is logged (`private_dir_migration_incomplete`), not
   swallowed.
+- `tool_surface.apply` enforced the `mcp-tool` / `tools` edit policy by the edit's LABEL only, so two allowed
+  edit kinds could carry a forbidden change through unrefused (#372): a `params` value was shallow-merged into
+  the wire `parameters`, so a value containing `properties`, `type`, `required`, or `enum` rewrote the schema
+  without a refusal; an `add`/`compose` value was appended verbatim, so a `code` key on it landed unrefused.
+  `apply` now refuses a `params` value outside `properties.<field>.description` and an `add`/`compose` value
+  carrying `code`, in either case only when `schema`/`code` is not itself in the effective policy — so the
+  `tools` capability, whose default policy allows both, is unaffected.
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

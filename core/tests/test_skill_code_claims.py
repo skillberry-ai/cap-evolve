@@ -60,33 +60,65 @@ def test_load_policy_docstrings_name_the_path_it_actually_reads():
                 f"{where} names inputs/policy.json without ruling it out"
 
 
-# ---- #373: apply() filters the LABEL, not the effect ---------------------
+# ---- #373/#372: apply() filters the LABEL, not the effect ----------------
 
-def test_apply_does_not_refuse_a_schema_rewrite_smuggled_through_params(tmp_path):
-    """`mcp-tool/SKILL.md`: "a `params` value is shallow-merged into `parameters`, so a
-    value containing `properties`, `type`, `required`, or `enum` rewrites the wire
-    schema and is *not* refused" (#372). If apply() ever starts refusing this, that
-    sentence must change from a warning into a description of a guard."""
+def test_apply_refuses_a_schema_rewrite_smuggled_through_params(tmp_path):
+    """`mcp-tool/SKILL.md`: when a policy does not allow `schema`, a `params` value
+    may only touch `properties.<field>.description` — a value carrying `type`,
+    `required`, `enum`, or a bare `properties` replacement is refused, not
+    shallow-merged into the wire schema (#372)."""
     (tmp_path / "tools.json").write_text(json.dumps({"tools": [
         {"name": "t", "description": "d",
-         "parameters": {"type": "object", "properties": {"n": {"type": "integer"}}},
+         "parameters": {"type": "object", "properties": {"n": {"type": "integer"}},
+                        "required": ["n"]},
          "examples": []}]}))
     policy = {"allow": ["description", "params", "examples", "add", "remove"]}
     report = tool_surface.apply(tmp_path, policy, [
         {"tool": "t", "kind": "params",
          "value": {"type": "array", "required": ["x"], "properties": {}}}])
-    assert report["refused"] == [], "apply() gained a guard the SKILL.md says it lacks"
+    assert report["refused"], "a params value carrying type/required must be refused"
     params = json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"]
-    assert params["type"] == "array" and params["required"] == ["x"], \
-        "the wire schema was NOT rewritten — SKILL.md's warning is now wrong"
+    assert params == {"type": "object", "properties": {"n": {"type": "integer"}},
+                       "required": ["n"]}, "the wire schema must NOT be rewritten"
 
+    # the documented safe shape - a per-field description - still applies.
     report = tool_surface.apply(tmp_path, policy, [
-        {"tool": "u", "kind": "add",
+        {"tool": "t", "kind": "params",
+         "value": {"properties": {"n": {"description": "count of items"}}}}])
+    assert report["refused"] == []
+    params = json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"]
+    assert params["properties"]["n"] == {"type": "integer", "description": "count of items"}
+
+    # a policy that DOES allow schema (the `tools` capability) keeps the full merge.
+    full_policy = {"allow": ["params", "schema"]}
+    report = tool_surface.apply(tmp_path, full_policy, [
+        {"tool": "t", "kind": "params", "value": {"type": "array", "required": ["x"]}}])
+    assert report["refused"] == []
+    params = json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"]
+    assert params["type"] == "array" and params["required"] == ["x"]
+
+
+def test_apply_refuses_a_code_key_smuggled_through_add(tmp_path):
+    """`mcp-tool/SKILL.md`: `add` means "expose a tool the server already serves" —
+    a value carrying a `code` key is refused when `code` is not in the policy,
+    instead of landing on the artifact verbatim (#372)."""
+    (tmp_path / "tools.json").write_text(json.dumps({"tools": []}))
+    policy = {"allow": ["add"]}
+    report = tool_surface.apply(tmp_path, policy, [
+        {"kind": "add",
+         "value": {"name": "u", "description": "d", "parameters": {}, "code": "x"}}])
+    assert report["refused"], "an add carrying a 'code' key must be refused"
+    assert not json.loads((tmp_path / "tools.json").read_text())["tools"]
+
+    # a policy that DOES allow code (the `tools` capability) keeps add/compose+code.
+    full_policy = {"allow": ["add", "code"]}
+    report = tool_surface.apply(tmp_path, full_policy, [
+        {"kind": "add",
          "value": {"name": "u", "description": "d", "parameters": {}, "code": "x"}}])
     assert report["refused"] == []
     added = [t for t in json.loads((tmp_path / "tools.json").read_text())["tools"]
              if t["name"] == "u"][0]
-    assert "code" in added, "an `add` no longer carries a `code` key through unrefused"
+    assert "code" in added
 
 
 def test_validate_does_not_consult_the_policy():

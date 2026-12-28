@@ -55,6 +55,18 @@ def materialize(capability_dir: Path) -> dict:
     return parts
 
 
+def _is_safe_params_edit(val: object) -> bool:
+    """True when ``val`` only touches ``properties.<field>.description`` — the one
+    ``params`` shape that cannot rewrite the wire schema (no ``type``, ``required``,
+    ``enum``, or a bare ``properties`` replacement)."""
+    if not isinstance(val, dict) or set(val) - {"properties"}:
+        return False
+    props = val.get("properties", {})
+    if not isinstance(props, dict):
+        return False
+    return all(isinstance(spec, dict) and set(spec) <= {"description"} for spec in props.values())
+
+
 def apply(capability_dir: Path, default_policy: dict, edits: list[dict] | None = None) -> dict:
     """Apply edits honoring the action policy. Returns {changed, refused}.
 
@@ -75,6 +87,10 @@ def apply(capability_dir: Path, default_policy: dict, edits: list[dict] | None =
         name = e.get("tool")
         val = e.get("value")
         if kind in ("add", "compose"):
+            if "code" not in policy and isinstance(val, dict) and "code" in val:
+                report["refused"].append(
+                    {"edit": e, "reason": "value carries a 'code' key, not allowed by policy"})
+                continue
             data.setdefault("tools", []).append(val)
             report["changed"].append(f"{kind}:{val.get('name')}")
         elif kind == "remove":
@@ -85,7 +101,17 @@ def apply(capability_dir: Path, default_policy: dict, edits: list[dict] | None =
             if kind == "description":
                 tool["description"] = val
             elif kind == "params":
-                tool.setdefault("parameters", {}).update(val if isinstance(val, dict) else {})
+                if "schema" in policy:
+                    tool.setdefault("parameters", {}).update(val if isinstance(val, dict) else {})
+                elif _is_safe_params_edit(val):
+                    props = tool.setdefault("parameters", {}).setdefault("properties", {})
+                    for field, spec in val.get("properties", {}).items():
+                        props.setdefault(field, {})["description"] = spec.get("description", "")
+                else:
+                    report["refused"].append(
+                        {"edit": e, "reason": "params value must be limited to "
+                                               "properties.<field>.description"})
+                    continue
             elif kind == "examples":
                 tool["examples"] = val
             elif kind == "schema":
