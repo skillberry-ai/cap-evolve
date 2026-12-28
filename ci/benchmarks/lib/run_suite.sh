@@ -1155,6 +1155,12 @@ PY
   rm -rf "$RESCORED" && mkdir -p "$RESCORED" && cp -a "$PRIOR" "$RESCORED/run_suite" || exit 1
   "$PY" "$REPO/ci/benchmarks/spreadsheetbench/utils/rescore_run.py" "$RESCORED/run_suite" \
         --metric "$SB_REWARD_METRIC" >&2 || { echo "::error:: could not re-score the kept run" >&2; exit 1; }
+  # rescore_run.py needed the per-task test rollouts on disk to rebuild final.json's aggregated
+  # test score, but harness.reuse_baseline (below) reads that score from final.json only and
+  # never copies test rollouts itself (see test_reuse_baseline_carries_seed_train_and_test.py).
+  # Leaving them in this copy would hand the optimizer, which can read anywhere under $WORK, a
+  # prior run's full per-task sealed-test evaluation (issue #784).
+  rm -rf "$RESCORED/run_suite/rollouts/test"
   REUSE_YAML="reuse_baseline:     \"$RESCORED/run_suite\""
 fi
 
