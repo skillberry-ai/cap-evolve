@@ -7,6 +7,13 @@ import os
 os.environ.setdefault("SPREADSHEETBENCH_AGENT_VIEW", "0")
 os.environ.setdefault("SPREADSHEETBENCH_ALLOW_GOLD_IN_MOUNT", "1")
 
+# The CLI looks for skills in ~/.claude/skills before the repo, so on a machine with an older
+# `install.sh` copy there the tests ran against that copy, not this checkout's skills (seen as
+# local-only failures in test_budget_cost / test_unmetered_optimizer_caps). Test this checkout.
+# Tests of the lookup itself delete the variable (test_find_skills_dir.py).
+os.environ.setdefault("CAPEVOLVE_SKILLS_DIR",
+                      os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, "skills"))
+
 
 # Several test sessions can run at the same time on one machine (for example parallel checkouts of this
 # repo). By default each pytest session deletes all but the newest 3 "pytest-N" folders under the shared
