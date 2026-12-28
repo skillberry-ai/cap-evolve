@@ -106,3 +106,16 @@ def test_prior_iteration_trajectories_strip_hidden_metrics(tmp_path):
     assert harness._prior_trajectories(rd, "cand_0001", dst) == 2
     for c in (dst / "trajectories").glob("*.json"):
         assert "self_score_calibration" not in c.read_text()
+
+
+def test_agent_optimize_taskeval_drops_hidden_metrics_from_component_rates():
+    """agent-optimize's taskeval output is read by the optimizing agent: a hidden metric is not a
+    component rate there either."""
+    import importlib.util
+    from types import SimpleNamespace
+    p = Path(__file__).resolve().parents[2] / "skills/algorithms/agent-optimize/scripts/taskeval.py"
+    spec = importlib.util.spec_from_file_location("taskeval_hidden", p)
+    te = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(te)
+    sc = SimpleNamespace(raw={}, metrics=_record()["score"]["metrics"])
+    assert te.component_rates(sc, SimpleNamespace(metadata={})) == {"reward": 0.85, "quality": 0.85}
