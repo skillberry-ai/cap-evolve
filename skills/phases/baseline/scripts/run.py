@@ -128,7 +128,7 @@ def main(argv=None) -> int:
         reuse_err = reuse_baseline_error(Path(args.reuse_baseline))
         if reuse_err:
             print(json.dumps({"step": "baseline", "error": reuse_err}), file=sys.stderr)
-            return 1
+            return 2   # same code as the other --reuse-baseline refusals below (#1074)
 
     Path(args.base).mkdir(parents=True, exist_ok=True)
     budget = Budget(max_iterations=args.max_iterations, stall=args.stall,
