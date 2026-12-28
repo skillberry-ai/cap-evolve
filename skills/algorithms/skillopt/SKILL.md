@@ -1,6 +1,6 @@
 ---
 name: skillopt
-description: Runs the SkillOpt single-lineage optimization loop, which organizes a hill-climb into epochs over mini-batches of train tasks under a textual learning rate — an integer edit budget that decays on a constant|linear|cosine schedule — and ends each epoch with one extra gated consolidation step. Parent is always the current best; acceptance is the val significance gate. Use when a run should anneal from broad early edits to small late ones and consolidate once per epoch, rather than hill-climb's one-shot whole-trainset proposals or gepa's Pareto frontier.
+description: Runs the SkillOpt single-lineage optimization loop, which organizes a hill-climb into epochs over mini-batches of val tasks (paced off the train count) under a textual learning rate — an integer edit budget that decays on a constant|linear|cosine schedule — and ends each epoch with one extra gated consolidation step. Parent is always the current best; acceptance is the val significance gate. Use when a run should anneal from broad early edits to small late ones and consolidate once per epoch, rather than hill-climb's one-shot whole-trainset proposals or gepa's Pareto frontier.
 component: algorithm
 argument-hint: "--run-dir DIR --project DIR --optimizer CMD [--epochs 4] [--batch-size N] [--accumulation 1] [--edit-budget 4] [--min-edit-budget 2] [--lr-schedule cosine] [--no-slow-update]"
 allowed-tools: Read, Write, Bash
@@ -51,8 +51,11 @@ epoch. It is prompt shaping and step scheduling, not a different search.
    A fourth bucket, `improved`, is computed and logged but is *not* exclusive
    with the others and never reaches the prompt (`skillopt.py:184-191`, `:139-166`).
 
-Epochs shuffle the train ids seeded by epoch number, so a rerun is reproducible.
-`steps_per_epoch = ceil(len(train) / (batch_size × accumulation))`.
+Epochs shuffle the val ids seeded by epoch number, so a rerun is reproducible
+(the focus content must be val — it is filtered against `current_val`'s rows).
+`steps_per_epoch = ceil(len(train) / (batch_size × accumulation))`: the *pacing*
+stays keyed off the train count; the window wraps (modulo) over the shuffled
+val ids when val is the smaller split.
 
 ## The textual learning rate, stated without the analogy
 
@@ -85,20 +88,6 @@ describes what the code does today, not what it intends to do. Line numbers are
 against current `main` — check them; if one no longer says what it is cited for,
 the gap has moved and this section is what needs re-deriving.
 
-- **The mini-batch never reaches the optimizer** (issue #371). Mini-batch ids come
-  from **train** (`skillopt.py:237`, sliced at `:291`) but are handed to
-  `ctx.instructions` (`:300`) to filter the parent's **val** rows
-  (`harness.py:2270-2272`; the same train-vs-val mismatch at `:323`, `:327`), and
-  splits are disjoint slices (`splits.py:117-119`). So the focus summary always
-  renders `0 solid / 0 flaky / 0 failing of 0 focused task(s) of N on val`, the
-  failure index is empty, and `## Failure patterns still unsolved` never appears —
-  while the `(mini-batch of N train tasks, L=…)` label still prints, which is why it
-  looked healthy. (The whole-val protect-these-ids block *is* populated, from
-  `harness.py:2279` — that is the only per-task content a step gets, and #391 added
-  the `of N on val` scope precisely so those two numbers stop contradicting each
-  other.) Until #371 lands the per-step signal is the label plus the `L` sentence, so
-  the epoch/mini-batch structure is bookkeeping rather than focus. PR #370 fixed the
-  same defect in hill-climb's `cyclic`/`hardest-first` modes.
 - **The epoch-boundary re-evaluation scores the whole train split, not a sample.**
   `skillopt.py:467-472` calls `evaluate_candidate(..., split="train")` twice with
   no `ids=`, then discards everything outside the ~20 sampled ids

@@ -315,6 +315,13 @@ def skillopt_loop(
 
     train_ids = list(run_dir.read_splits().train)
     n_train = len(train_ids)
+    # The per-step focus content must come from VAL: it is filtered against
+    # ``current_val``/``cand_val``, whose per-task rows are val's, and train/val
+    # are disjoint slices of one id list (``splits.py``) — a train-sourced focus
+    # set can never match a single val row (#371). Only the *pacing* (steps per
+    # epoch, the LR schedule) stays keyed off the train count, unaffected by the
+    # bug and documented as such in the SkillOpt skill.
+    val_ids = list(run_dir.read_splits().val)
     if batch_size is None:
         batch_size = min(8, n_train) or 1
     batch_size = max(1, int(batch_size))
@@ -355,7 +362,7 @@ def skillopt_loop(
         # Per-epoch: shuffle ids (seeded by epoch for reproducibility), reset the
         # within-epoch rejected-edit buffer, snapshot the epoch-start skill.
         rng = random.Random(1000 + epoch)
-        order = list(train_ids)
+        order = list(val_ids)
         rng.shuffle(order)
         step_buffer: list[dict] = []          # bounded, per-epoch
         rejected_this_epoch: list[dict] = []  # rejected candidate ids + deltas, per-epoch
@@ -371,15 +378,21 @@ def skillopt_loop(
                 stop_reason = why
                 break
 
-            # mini-batch(es): the accumulation window of the shuffled order.
-            start = s * group
-            minibatch_ids = order[start:start + group]
-            if not minibatch_ids:
+            # mini-batch(es): the accumulation window of the shuffled order, over VAL
+            # ids (see ``val_ids`` above). The window itself is still paced by the
+            # TRAIN-sized ``group``/``steps_per_epoch``, so it wraps (modulo) rather
+            # than running out partway through an epoch when val is the smaller split.
+            if not order:
                 break
+            start = s * group
+            # ``dict.fromkeys`` dedupes (preserving order) the wraparound window —
+            # needed when ``group`` exceeds ``len(order)`` (val smaller than the
+            # train-paced batch), so a short val split names each id once, not twice.
+            minibatch_ids = list(dict.fromkeys(order[(start + k) % len(order)] for k in range(group)))
             L = schedule[global_step] if global_step < len(schedule) else (schedule[-1] if schedule else edit_budget)
 
             label = f"epoch {epoch}/{epochs} step {s + 1}/{steps_per_epoch} "
-            label += f"(mini-batch of {len(minibatch_ids)} train tasks, L={L})"
+            label += f"(mini-batch of {len(minibatch_ids)} val tasks, L={L})"
             cid = _unused_id(run_dir, f"so_e{epoch:02d}s{s + 1:02d}")
             parent_dir = run_dir.candidate_dir(run_dir.best_id)  # single lineage: always best
             instructions = ctx.instructions(current_val, minibatch_ids, label,
@@ -578,7 +591,11 @@ def _run_slow_update(
     budget = feedback_digest.Budget()      # ONE feedback budget for the whole prompt
     extra = (_slow_update_instructions(epoch, categories, run_dir, optimizer, budget) + "\n"
              + _buffer_block(edit_budget, [], []))
-    instructions = ctx.instructions(current_val, sample_ids, f"epoch {epoch} slow/meta update",
+    # ``sample_ids`` are TRAIN ids (the longitudinal subset categorized above, already
+    # fully rendered into ``extra``); ``current_val`` holds VAL rows, so focusing on
+    # them here would filter to an always-empty intersection (#371). Pass ``None`` —
+    # the whole-val failure index, same as an unfocused iteration.
+    instructions = ctx.instructions(current_val, None, f"epoch {epoch} slow/meta update",
                                    algorithm="skillopt", parent_dir=parent_dir, extra=extra,
                                    run_dir=run_dir, optimizer=optimizer, feedback_budget=budget)
     step = harness.run_step(

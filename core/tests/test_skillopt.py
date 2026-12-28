@@ -25,6 +25,43 @@ def _fresh(tmp_path, ts, *, n=8, level=0, max_iterations=50):
     return adapter, run_dir, base
 
 
+class _EvenOddAdapter:
+    """Deterministic adapter whose per-task outcome depends only on the task id
+    (even-numbered tasks pass, odd fail), never on the candidate — so val always
+    has a genuine mix of passing/failing tasks regardless of which edit lands.
+    Used to prove the rendered prompt carries real val content (#371)."""
+
+    def __init__(self, n=12):
+        self.n = n
+
+    def tasks(self, split):
+        from cap_evolve.types import Task
+        return [Task(id=f"t{i}", input=f"x{i}", target="ok") for i in range(1, self.n + 1)]
+
+    def run_target(self, task, ctx, *, seed=0):
+        from cap_evolve.types import Rollout
+        return Rollout(task_id=task.id, output="x", trace="")
+
+    def score(self, task, rollout):
+        from cap_evolve.types import Score
+        ok = int(task.id[1:]) % 2 == 0
+        fb = "pass" if ok else "wrong result"
+        return Score(task_id=task.id, reward=1.0 if ok else 0.0, feedback=fb,
+                     trial_rewards=[1.0 if ok else 0.0])
+
+
+def _fresh_evenodd(tmp_path, ts, *, n=12, max_iterations=50):
+    from cap_evolve import Budget, RunDir, harness
+    adapter = _EvenOddAdapter(n=n)
+    seed = tmp_path / "seed_capability"
+    seed.mkdir(parents=True, exist_ok=True)
+    (seed / "SKILL.md").write_text("seed\n", encoding="utf-8")
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts=ts, budget=Budget(max_iterations=max_iterations))
+    harness.ensure_splits(adapter, run_dir, seed=0)
+    base = harness.baseline(adapter, seed, run_dir=run_dir)
+    return adapter, run_dir, base
+
+
 def test_schedule_decays():
     from cap_evolve.lr_schedule import build_schedule
     sched = build_schedule("cosine", max_lr=4, min_lr=2, total_steps=8)
@@ -223,3 +260,59 @@ def test_unused_id_never_returns_an_existing_folder(tmp_path):
     assert skillopt._unused_id(run_dir, "so_e01s01") == "so_e01s01_r2"
     (run_dir.candidates / "so_e01s01_r2").mkdir()
     assert skillopt._unused_id(run_dir, "so_e01s01") == "so_e01s01_r3"
+
+
+def test_minibatch_focus_carries_real_val_failures(tmp_path):
+    """#371: a mini-batch step's rendered instructions must carry real per-task
+    failure content from the parent's VAL rows. Before the fix, the mini-batch ids
+    came from the TRAIN split and were filtered against the VAL result — disjoint
+    sets, so the focus block was always empty."""
+    from cap_evolve import skillopt
+    captured = []
+
+    def capturing_optimizer(workdir, instructions):
+        captured.append(instructions)
+
+    adapter, run_dir, base = _fresh_evenodd(tmp_path, "focus")
+    val_ids = {str(t) for t in run_dir.read_splits().val}
+    assert val_ids, "val split must be non-empty for this test to mean anything"
+    assert 0.0 < base.reward < 1.0, "val must be a genuine mix of passing/failing tasks"
+
+    skillopt.skillopt_loop(
+        adapter, run_dir=run_dir, optimizer=capturing_optimizer,
+        current_val=base, epochs=1, batch_size=3, accumulation=1,
+        edit_budget=4, min_edit_budget=2, slow_update=False, store=None,
+    )
+    assert captured, "the optimizer was never invoked"
+    rendered = captured[0]
+    # The "no failures in focus" fallback must NOT fire: val genuinely has failures.
+    assert "No actionable failures in focus" not in rendered
+    assert "## (a)" in rendered and "ALWAYS-failing" in rendered
+    # At least one listed failing task id must be a real VAL id, not empty bookkeeping.
+    assert any(f"- {tid} (reward" in rendered for tid in val_ids)
+
+
+def test_slow_update_focus_carries_real_val_status(tmp_path):
+    """#371 site 2: the epoch-boundary slow update's rendered instructions must
+    reflect the parent's real VAL status too, not an empty intersection against
+    the TRAIN sample used for the longitudinal categorization."""
+    from cap_evolve import skillopt
+    captured = []
+
+    def capturing_optimizer(workdir, instructions):
+        captured.append(instructions)
+
+    adapter, run_dir, base = _fresh_evenodd(tmp_path, "slowfocus")
+
+    skillopt.skillopt_loop(
+        adapter, run_dir=run_dir, optimizer=capturing_optimizer,
+        current_val=base, epochs=2, batch_size=3, accumulation=1,
+        edit_budget=4, min_edit_budget=2, slow_update=True, slow_update_sample=4,
+        store=None,
+    )
+    # The slow update is the LAST prompt the optimizer saw this run (it runs at
+    # the epoch boundary, after all of epoch 2's mini-batch steps).
+    rendered = captured[-1]
+    assert "slow/meta update" in rendered
+    assert "No actionable failures in focus" not in rendered
+    assert "## (a)" in rendered and "ALWAYS-failing" in rendered

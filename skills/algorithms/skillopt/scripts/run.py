@@ -1,8 +1,9 @@
 """skillopt — a disciplined single-lineage climber with a textual learning rate.
 
 SkillOpt (arXiv:2605.23904) runs epochs × mini-batches: each step focuses the
-optimizer on one mini-batch of train tasks under a shrinking integer **edit
-budget** L (the textual learning rate, on a ``constant|linear|cosine`` schedule),
+optimizer on one mini-batch of val tasks (paced off the train count) under a
+shrinking integer **edit budget** L (the textual learning rate, on a
+``constant|linear|cosine`` schedule),
 keeps a within-epoch rejected-edit + failure-pattern buffer in the prompt, and
 ends each epoch with ONE extra *gated* slow/meta update that fixes longitudinal
 regressions. Parent is always the current best (single lineage). Gated on val;
@@ -42,7 +43,7 @@ def main(argv=None) -> int:
     p.add_argument("--max-iterations", type=int, default=0,
                    help="IGNORED — this loop is epoch-driven; use --epochs/--batch-size")
     p.add_argument("--batch-size", type=int, default=None,
-                   help="train tasks per mini-batch (default min(8, len(train)))")
+                   help="val tasks per mini-batch, paced off train (default min(8, len(train)))")
     p.add_argument("--accumulation", type=int, default=1,
                    help="mini-batches accumulated per step (default 1)")
     # the textual learning rate = integer edit budget; --lr is an alias

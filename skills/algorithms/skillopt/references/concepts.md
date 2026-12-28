@@ -19,15 +19,16 @@ package, despite the name.
    `total_steps = epochs · steps_per_epoch`, and the integer edit-budget schedule
    `build_schedule(lr_schedule, max=edit_budget, min=min_edit_budget, total=total_steps)`
    (default `cosine`, 4 → 2).
-2. **Each epoch**: shuffle the train ids (`random.Random(1000 + epoch)`, so a
-   rerun reproduces), reset the per-epoch `step_buffer` and `rejected_this_epoch`,
-   and record the epoch-start candidate id.
-3. **Each step**: take the accumulation window of the shuffled order as the
-   mini-batch and build the instruction string —
+2. **Each epoch**: shuffle the **val** ids (`random.Random(1000 + epoch)`, so a
+   rerun reproduces — val, not train, because the focus filter below must match
+   `current_val`'s per-task rows), reset the per-epoch `step_buffer` and
+   `rejected_this_epoch`, and record the epoch-start candidate id.
+3. **Each step**: take the accumulation window of the shuffled order (wrapping,
+   modulo, when `batch_size · accumulation` exceeds `len(val)`) as the mini-batch
+   and build the instruction string —
    `harness._focus_instructions(current_val, focus_ids=minibatch_ids, label)` plus
    the SkillOpt block (`L`, the rejected ids to avoid this epoch, the unsolved
-   failure patterns). **Both the focus filter and the failure-pattern filter are
-   currently empty by construction — see the gap below.** Parent is always the
+   failure patterns). Parent is always the
    current best. `harness.run_step(...)` does the rest: materialize, optimize,
    evaluate on val, apply the gate, snapshot + set best on accept, write
    RejectedMemory/History.
@@ -43,26 +44,20 @@ package, despite the name.
 7. Return a result dict shaped like `hill_climb_loop`'s, plus `epochs`,
    `edit_budget_schedule`, `epoch_stats` and `slow_updates`.
 
-### Gap: the mini-batch is not actually in focus (issue #371)
+### Fixed: the mini-batch is in focus (issue #371)
 
-`minibatch_ids` come from `run_dir.read_splits().train` (`skillopt.py:230`) but
-are used to filter the parent's **val** per-task rows (`skillopt.py:291`,
-`:315`, `:319` → `harness.py:2011-2012`). `make_splits` assigns train/val/test as
-disjoint slices of one shuffled list (`splits.py:117-119`), so every filter
-yields nothing. Observed on `SyntheticAdapter(n=12)`:
-
-```
-train: ['t1','t9','t8','t5','t10','t2']   val: ['t3','t7','t4']   train ∩ val: set()
-Focus: epoch 1/1 step 1/3 (mini-batch of 2 train tasks, L=4).
-Current val reward 0.000: 0 solid / 0 flaky / 0 failing of 0 tasks.
-'## Failure patterns still unsolved' ever rendered? False
-```
-
-So `n_fail` is always 0 and step 4's `failure_patterns` is always `[]`. Fixing
-this means either evaluating the mini-batch on **train** and reflecting on that
-result (gepa's `_eval_minibatch` exists for exactly this) or deriving the focus
-ids from val. The two readings imply different rollout costs; #371 is the
-decision.
+`minibatch_ids` come from `run_dir.read_splits().val` — not train — because
+`current_val`/`cand_val`'s per-task rows are val's, and `make_splits` assigns
+train/val/test as disjoint slices of one shuffled list (`splits.py:117-119`), so
+a train-sourced focus set could never match a val row. The *pacing*
+(`steps_per_epoch`, the LR schedule) stays keyed off the train count — only the
+per-step *content* moved to val — so the shuffled val order wraps (modulo) when
+`batch_size · accumulation` exceeds `len(val)`. The epoch-boundary slow update's
+own focus (`_run_slow_update`) passes `focus_ids=None` for the same reason: its
+`sample_ids` are a genuine TRAIN subset (the longitudinal re-eval needs train,
+by design), already rendered into its own instruction block, so forcing them
+through the val-keyed focus filter would reproduce the same empty-intersection
+bug rather than fix it.
 
 ## Textual learning rate (edit budget)
 
