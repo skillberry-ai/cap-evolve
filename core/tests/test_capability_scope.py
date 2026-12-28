@@ -324,3 +324,32 @@ def test_hc2_tells_and_logs_an_out_of_scope_edit(tmp_path):
     events = [json.loads(ln) for ln in (rd.root / "events.jsonl").read_text().splitlines()]
     viol = [e for e in events if e["kind"] == "capability_scope_violation"]
     assert viol and viol[0]["files"][0]["path"] == "tools/helpers.py"
+
+
+def test_act_propose_logs_out_of_scope_once_after_a_refused_hypothesis(tmp_path, capsys, monkeypatch):
+    """agent-optimize: a refused propose makes the agent re-run it; the violation is logged once."""
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_digest_and_act_verbs import SWITCHES, Sh, _act, _args
+    from test_round_requires_screen_ladder import _staged_run_dir
+    for k in SWITCHES:  # what that module's autouse _env fixture does
+        monkeypatch.delenv(f"CAPEVOLVE_{k}", raising=False)
+    monkeypatch.setenv("CAPEVOLVE_OPTIMIZER_COST", "off")
+    monkeypatch.delenv("CAPEVOLVE_HOST_METER", raising=False)
+    rd, project, work = _staged_run_dir(tmp_path, extra="capabilities: [system-prompt]\n")
+    cur = rd.candidate_dir("cur")
+    (cur / "tools").mkdir(exist_ok=True)
+    (cur / "tools" / "helpers.py").write_text("x = 1\n")
+    shutil.rmtree(work / "cand_1")
+    shutil.copytree(cur, work / "cand_1")
+    (work / "cand_1" / "tools" / "helpers.py").write_text("x = 2\n")
+    (work / "cand_1" / "prompt.txt").write_text("changed\n")
+    sh = Sh(**{"pregate.py": (0, json.dumps({"ok": True}), "")})
+    monkeypatch.setenv("CAPEVOLVE_FAILURE_CLUSTERING", "1")          # no hypothesis -> refused
+    rc, _ = _act(monkeypatch, capsys, ["propose", "cand_1", "--parent", "cur", *_args(rd, project)], sh)
+    assert rc == 2
+    monkeypatch.setenv("CAPEVOLVE_FAILURE_CLUSTERING", "0")          # the agent re-runs propose
+    rc, out = _act(monkeypatch, capsys, ["propose", "cand_1", "--parent", "cur", *_args(rd, project)], sh)
+    assert rc == 0, out
+    assert (out.get("result") or out).get("capability_scope_violation") == ["tools/helpers.py"]
+    ev = [ln for ln in (rd.root / "events.jsonl").read_text().splitlines() if '"capability_scope_violation"' in ln]
+    assert len(ev) == 1
