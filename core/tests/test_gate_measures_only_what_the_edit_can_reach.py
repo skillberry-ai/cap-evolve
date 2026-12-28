@@ -558,6 +558,50 @@ def test_issue_755_prose_only_hunk_is_not_zero_padded_into_an_accept():
     assert not d.accept, d.reason
 
 
+def test_a_comment_only_edit_is_neutral_and_keeps_the_footprint():
+    """A pure comment line cannot change behaviour, so it must not make the diff
+    unlocalizable — unlike a docstring/description line (see the test right below), a
+    comment is never read by the model or executed, so it is safe to ignore rather than
+    fall back on. It also must not itself localize anything new: ``touched_symbols`` must
+    keep the footprint exactly as narrow as the code-only part of the diff would have made
+    it on its own."""
+    from cap_evolve import footprint
+
+    # A comment-only hunk, with no enclosing def in its own context, beside a hunk that
+    # names a real surface.
+    diff = (
+        "@@ -10,2 +10,2 @@\n"
+        "-    # old note about rate limiting\n"
+        "+    # updated note: rate limiting now uses a token bucket\n"
+        "@@ -1,2 +1,2 @@\n"
+        "+def refund_order(order_id):\n"
+        "+    return do_refund(order_id)\n")
+    syms, unloc = footprint.touched_symbols(diff)
+    assert syms == {"refund_order", "do_refund"} and not unloc
+
+
+def test_a_json_description_edit_is_unlocalizable_even_though_a_comment_is_not():
+    """Issue #755 review: a tool schema's ``"description"`` line (and, equally, a
+    docstring) is NOT a comment — many tool frameworks hand that exact text to the model as
+    the string that drives tool SELECTION, so it can change which tasks route through which
+    tool no matter which function or tool it sits under. Unlike a comment (never read by the
+    model, never executed), it cannot be ruled safe, so it must still make the diff
+    unlocalizable and fall back to the full vector."""
+    from cap_evolve import footprint
+
+    json_description = (
+        '@@ -3,3 +3,3 @@\n'
+        '   "name": "refund_order",\n'
+        '-  "description": "Refund an order for a customer, fully or partially.",\n'
+        '+  "description": "Refund an order for a customer, in full or in part, same day.",\n')
+    syms, unloc = footprint.touched_symbols(json_description)
+    assert unloc
+
+    docstring_only = '@@ -1,2 +1,2 @@\n-"""Tools for refunds."""\n+"""Tools for refunds and partial refunds."""\n'
+    syms, unloc = footprint.touched_symbols(docstring_only)
+    assert unloc
+
+
 def test_footprint_mask_veto_catches_a_net_negative_candidate_even_with_a_footprint():
     """Defense in depth (issue #755, step 2): even where a footprint WAS established, a
     masked accept whose full unmasked mean is non-positive must still be vetoed — see
@@ -588,17 +632,25 @@ def test_footprint_mask_veto_catches_a_net_negative_candidate_even_with_a_footpr
     assert not d.accept
 
 
-def test_property_footprint_mask_never_accepts_a_net_negative_full_mean():
+def test_property_footprint_mask_never_accepts_a_significantly_negative_full_mean():
     """Property (Hypothesis, installed in this venv): for random paired deltas and a random
     footprint mask, the combined footprint-masked gate + ``_footprint_mask_veto`` backstop
-    never accepts when the FULL (unmasked) paired-delta mean is <= 0.
+    never accepts when the FULL (unmasked) paired-delta mean is SIGNIFICANTLY negative
+    (``mean_full < -k_se * SE_full``, the same bar and estimator the paired gate itself uses).
+
+    NOT restated as "full mean <= 0": a correctly-footprinted, genuinely-improving candidate's
+    full mean legitimately lands slightly negative from sampling noise on tasks the edit
+    cannot reach (their Δ=0 by construction, but one noisy draw is not exactly 0) — vetoing
+    on any negative full mean over-rejects real wins (see ``_footprint_mask_veto``'s
+    docstring and the reviewer's probe). Only a mean that clears the gate's own significance
+    bar in the negative direction is required to reject.
     """
     import pytest
     pytest.importorskip("hypothesis")
     from hypothesis import given, settings, strategies as st
 
     from cap_evolve import harness
-    from cap_evolve.gate import decide
+    from cap_evolve.gate import decide, _paired_mean_se
     from cap_evolve.loop import Score, aggregate_scores
 
     def _sr(d):
@@ -607,7 +659,7 @@ def test_property_footprint_mask_never_accepts_a_net_negative_full_mean():
     @given(st.lists(
         st.tuples(st.floats(min_value=-1.0, max_value=1.0, allow_nan=False, allow_infinity=False),
                   st.booleans()),
-        min_size=1, max_size=25))
+        min_size=2, max_size=25))
     @settings(max_examples=300, deadline=None)
     def _check(rows):
         n = len(rows)
@@ -619,11 +671,13 @@ def test_property_footprint_mask_never_accepts_a_net_negative_full_mean():
         full = harness._paired_deltas(cur_sr, cand_sr, footprint=None)
         masked = harness._paired_deltas(cur_sr, cand_sr, footprint=fp)
         d = decide(cur_sr.reward, cand_sr.reward, split="val", mode="paired", paired_deltas=masked)
-        vetoed, full_mean = harness._footprint_mask_veto(cur_sr, cand_sr)
+        vetoed, full_mean = harness._footprint_mask_veto(cur_sr, cand_sr, k_se=1.0)
         if vetoed:
             d.accept = False
         assert full_mean is not None
-        if full_mean <= 0:
-            assert not d.accept, (full_mean, fp, full, masked, d.reason)
+        full_mean_check, full_se_check = _paired_mean_se(full)
+        assert full_mean_check == full_mean
+        if full_mean < -1.0 * full_se_check:
+            assert not d.accept, (full_mean, full_se_check, fp, full, masked, d.reason)
 
     _check()

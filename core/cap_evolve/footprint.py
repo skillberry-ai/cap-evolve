@@ -48,9 +48,26 @@ before".
 
 ``footprint`` returns ``None`` — never a partial guess — whenever it cannot establish a
 restriction worth applying: no diff, no surfaces, a diff so broad that its surface set is
-meaningless, no rollouts on disk, or a footprint that covers every task anyway. A caller
-that gets ``None`` falls back to the full delta vector, so nothing breaks when footprint
-detection cannot determine a surface.
+meaningless, no rollouts on disk, a footprint that covers every task anyway, or — see
+``touched_symbols``'s ``unlocalizable`` — a changed line that names no surface and sits
+outside any enclosing definition. A caller that gets ``None`` falls back to the full delta
+vector, so nothing breaks when footprint detection cannot determine a surface.
+
+**A tool/function DESCRIPTION or DOCSTRING edit now falls back to the full vector (issue
+#755).** A JSON tool schema's ``"description": "…"`` line, a module-level docstring, or any
+other description/docstring prose edit names no code surface and, read on its own changed
+line with no enclosing definition in the diff's context, has no enclosing definition to
+vouch for its reach either — and unlike an ordinary docstring buried inside a function body
+(which DOES carry its enclosing definition as its surface, see ``_ENCLOSING``), many tool
+frameworks hand a function's or a tool's docstring/description straight to the model as
+the text that drives TOOL SELECTION, so it can change which tasks route through which tool
+regardless of which function it sits in. Treating it as localized to one function's callers
+would be exactly the under-inclusion this module exists to prevent, so it is UNLOCALIZABLE:
+the whole diff falls back to the full vector rather than mask anything.
+
+A pure COMMENT-only changed line (``#``, ``//``, ``--``, ``/* … */``) is the one exception:
+a comment cannot change behaviour by definition, so it is NEUTRAL — it neither contributes a
+surface nor marks the diff unlocalizable, the same as a blank changed line. See ``_COMMENT``.
 
 Measured on run_finalrun6's own rollouts (no new rollouts spent), with the safety rules in
 ``_close`` and ``in_footprint_tasks`` applied::
@@ -105,6 +122,18 @@ _SURFACE = re.compile(
 #: cand_7 rewrote one tool's docstring and would otherwise have had no footprint at all.
 _ENCLOSING = re.compile(
     r"\b(?:def|class|function|func|fn|sub|method)\s+([A-Za-z_][A-Za-z0-9_]{2,})")
+
+#: A changed line that is PURE COMMENT, in the four styles named in issue #755's review: a
+#: line comment (``#``, ``//``, ``--``) or a single-line/boundary block comment (``/* … */``,
+#: its opening ``/*``, its closing ``*/``, or a ``*``-prefixed continuation line inside one —
+#: the common style for multi-line ``/* ... */`` and Javadoc-style blocks). A comment cannot
+#: change behaviour by definition, so such a line is NEUTRAL: it must neither contribute a
+#: surface (already true — none of these shapes match ``_SURFACE`` on their own comment
+#: marker) NOR mark the diff unlocalizable, the same as a blank changed line. This is
+#: deliberately narrower than "this line happens to name no surface" — a docstring or a JSON
+#: ``"description"`` line also names no surface but is NOT a comment (see the module
+#: docstring: those drive tool selection in many frameworks and must stay unlocalizable).
+_COMMENT = re.compile(r"^(?:#|//|--|/\*.*\*/$|/\*|\*/|\*(?!/))")
 
 #: A surface reaching this fraction of the split's tasks or more makes the edit UNLOCALIZABLE:
 #: ``in_footprint_tasks`` abandons and the caller measures the full split. It is not dropped so
@@ -181,11 +210,13 @@ def touched_symbols(diff_text: str, *, max_symbols: int = 40) -> tuple[set[str],
                 w = m.group(1) or m.group(2) or m.group(3)
                 if w and w.lower() not in _STOP:
                     hunk.add(w)
-            if not matched and not enclosing and line[1:].strip():
-                # No recognizable surface on this line, and no enclosing definition
-                # vouches for it either — prose/policy/data content outside any named
-                # scope. The edit's reach cannot be proven, so the whole diff is not
-                # safe to footprint.
+            content = line[1:].strip()
+            if not matched and not enclosing and content and not _COMMENT.match(content):
+                # No recognizable surface on this line, no enclosing definition vouches for
+                # it, and it is not a comment (a comment cannot change behaviour, so it is
+                # NEUTRAL — see ``_COMMENT``) — prose, a description/docstring line, or data
+                # content outside any named scope. The edit's reach cannot be proven, so the
+                # whole diff is not safe to footprint.
                 unlocalizable = True
         else:
             for m in _ENCLOSING.finditer(line):

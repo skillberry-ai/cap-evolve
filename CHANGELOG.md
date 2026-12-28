@@ -77,9 +77,16 @@ All notable changes to cap-evolve are documented here. The format follows
   were zero-padded out of the paired delta vector while the tasks a sibling code edit fixed stayed in — the
   masked mean could read positive while the full-split mean was negative. `footprint.touched_symbols` now flags
   such a diff UNLOCALIZABLE, and `footprint.footprint` abandons (falls back to the full vector) on it, same as
-  it already did for a too-broad or ubiquitous surface. Defense in depth: `harness.run_step` also vetoes any
-  masked accept whose full (unmasked) paired-delta mean is <= 0, via the new `harness._footprint_mask_veto`,
-  regardless of why the footprint narrowed.
+  it already did for a too-broad or ubiquitous surface. **A tool/function description or docstring edit now
+  falls back to the full vector too** — those drive tool selection in many frameworks and can move any task,
+  not just the callers of the function they sit in, so they get the same unlocalizable treatment as prose. A
+  pure comment-only changed line (`#`, `//`, `--`, `/* … */`) is the one exception: it cannot change behaviour,
+  so it is neutral — it neither localizes nor makes the diff unlocalizable, same as a blank changed line.
+  Defense in depth: `harness.run_step` also vetoes a masked accept whose full (unmasked) paired-delta mean is
+  *significantly* negative (`< -k_se * SE_full`, the gate's own bar and SE estimator — not a bare `<= 0` check,
+  which was found in review to false-reject 25-33% of correctly-footprinted, genuinely-improving candidates on
+  out-of-footprint sampling noise), via the new `harness._footprint_mask_veto`, regardless of why the footprint
+  narrowed.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters

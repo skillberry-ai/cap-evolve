@@ -2094,23 +2094,41 @@ def _paired_deltas(current_val: SplitResult, cand_val: SplitResult,
             for t in sorted(shared)]
 
 
-def _footprint_mask_veto(current_val: SplitResult, cand_val: SplitResult) -> tuple[bool, float | None]:
-    """``(True, full_mean)`` iff the FULL (unmasked) paired-delta mean is non-positive.
+def _footprint_mask_veto(current_val: SplitResult, cand_val: SplitResult,
+                         *, k_se: float = 1.0) -> tuple[bool, float | None]:
+    """``(True, full_mean)`` iff the FULL (unmasked) paired-delta mean is SIGNIFICANTLY
+    negative: ``mean_full < -k_se * SE_full``, the same bar and the same paired-SE
+    estimator (``gate._paired_mean_se``) the ``paired`` gate itself uses on the masked
+    vector — so this is the mirror-image of the gate's own accept test, not a separate rule.
 
     Issue #755: the footprint restriction can only ever narrow the delta vector, never flip
     its sign away from reality — zero-padding a task the edit really broke raises Δ̄ *and*
-    lowers the SE, both pushing toward accept. A masked accept is not trustworthy, whatever
-    narrowed the footprint, when the full-split mean says the candidate is net non-positive.
+    lowers the SE, both pushing toward accept. This is DEFENSE IN DEPTH: the issue's own
+    scenario (a diff hunk that names no code surface) is already caught upstream by
+    ``footprint.touched_symbols``'s ``unlocalizable`` flag, which makes ``footprint.footprint``
+    fall back to the full vector before a mask is ever built. This veto exists for whatever
+    narrows a footprint WITHOUT tripping that rule.
+
+    Deliberately NOT a bare ``mean_full <= 0`` sign check: out-of-footprint tasks are Δ=0
+    BY CONSTRUCTION (the edit cannot reach them), but a single noisy val run still samples
+    them away from exactly 0 — a correctly-footprinted, genuinely-improving candidate's full
+    mean lands negative from that sampling noise alone roughly a third of the time (measured
+    by seeded simulation). Vetoing on any negative full mean would reject those real wins. A
+    mean that has to clear the gate's own significance bar in the negative direction, using
+    the SAME k_se and the SAME SE estimator as the accept test it is vetoing, is the honest
+    bar: "significantly harmful," not "happened to come out negative this run."
+
     Callers apply this only when a footprint was actually used; an unmasked decision's
     ``paired_deltas`` already *is* the full vector and needs no second check.
 
     ``(False, None)`` when there is no full vector to check (no shared/valid paired tasks).
     """
+    from .gate import _paired_mean_se
     full_deltas = _paired_deltas(current_val, cand_val, footprint=None)
     if not full_deltas:
         return False, None
-    full_mean = sum(full_deltas) / len(full_deltas)
-    return full_mean <= 0, full_mean
+    full_mean, full_se = _paired_mean_se(full_deltas)
+    return full_mean < -float(k_se) * full_se, full_mean
 
 
 # The optimizer's working dir carries cross-iteration files, with clean ownership
@@ -4616,12 +4634,13 @@ def run_step(
         )
 
         if fp is not None and decision.accept:
-            vetoed, full_mean = _footprint_mask_veto(current_val, cand_val)
+            vetoed, full_mean = _footprint_mask_veto(
+                current_val, cand_val, k_se=float(gate_kwargs.get("k_se", 1.0)))
             if vetoed:
                 decision.accept = False
                 decision.reason += (
                     f"; REJECTED by footprint-mask veto — masked Δ̄ accepted but the full "
-                    f"unmasked mean Δ={full_mean:+.4f} <= 0")
+                    f"unmasked mean Δ={full_mean:+.4f} is significantly negative")
 
         if (cov_info is not None and decision.accept
                 and (cov_info.get("tipping") or {}).get("flips")):
