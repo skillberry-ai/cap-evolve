@@ -1092,7 +1092,7 @@ class Adapter(CapabilityAdapter):
             # "calculate: was never called" on every rollout, `calculate` was invoked in 0 of
             # 300 rollouts, and the task still scores 0.8. Say which components actually gate,
             # and label non-gating detail as diagnostic so nobody spends a round on it.
-            if "ACTION" in basis:
+            if not basis or "ACTION" in basis:
                 lines.append("Action-level defects (your own wrong values): "
                              + "; ".join(details) + ".")
             elif db_mismatch:

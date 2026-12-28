@@ -237,3 +237,12 @@ def test_blackbox_wrong_wording_when_every_call_was_refused(load):
     fb = load("blackbox")._feedback(_ri(0.0, basis=("DB", "ACTION")), msgs)
     assert "your last call held every required value" in fb, fb
     assert "last accepted call" not in fb, fb
+
+
+@pytest.mark.parametrize("arm", ["airline", "template"])
+def test_no_basis_db_matched_action_failed_still_reported(arm, load):
+    # no reward_basis recorded (older tau2 data): actions count, so a failed action is still named
+    ri = {"reward": 0.0, "reward_basis": None, "db_check": {"db_match": True},
+          "action_checks": [{"action": GOLD, "action_match": False}], "communicate_checks": []}
+    fb = load(arm).Adapter._build_feedback(0.0, ri, {"trace": [], "tool_calls": []})
+    assert "book_reservation" in fb, fb
