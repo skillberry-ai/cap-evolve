@@ -99,8 +99,8 @@ def test_a_reject_that_did_break_tasks_still_gets_the_redesign_guidance(tmp_path
 
 
 def test_no_regression_claim_is_not_made_when_there_was_nothing_to_compare(tmp_path):
-    """``_candidate_task_impact`` returns None when either side has no rollouts, and then
-    ``broke={—}`` means "unknown", not "nothing broke". Claiming no regressions there would be
+    """``_candidate_task_impact`` returns None when either side has no rollouts, and then the
+    stamp says ``broke={unknown}``, not ``{—}`` ("nothing broke"). Claiming no regressions there would be
     an invented fact — the exact failure mode this file is about, inverted."""
     import json
 
@@ -128,6 +128,7 @@ def test_no_regression_claim_is_not_made_when_there_was_nothing_to_compare(tmp_p
     assert "did not do damage" not in entry, (
         f"claims nothing regressed when no per-task comparison existed at all: {entry}")
     assert "UNKNOWN rather than empty" in entry, entry
+    assert "broke={unknown}" in entry and "broke={—}" not in entry, entry
 
 
 def test_an_accept_is_unchanged(tmp_path):

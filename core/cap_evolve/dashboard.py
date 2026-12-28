@@ -1115,7 +1115,8 @@ def _read_evograph(root: Path) -> dict:
 
 
 #: run-level narrative files, in reading order — see harness.py's cross-iteration
-#: file-header comment (JOURNAL/INSIGHTS/META_INSIGHTS/FRAMEWORK_IMPROVEMENTS).
+#: file-header comment (JOURNAL/META_INSIGHTS/FRAMEWORK_IMPROVEMENTS). INSIGHTS.md is not
+#: written by core; it is listed so an older run dir that holds one still shows it.
 _NARRATIVE_FILES = (
     ("JOURNAL.md", "Journal — per-iteration handover"),
     ("INSIGHTS.md", "Insights — verified findings"),

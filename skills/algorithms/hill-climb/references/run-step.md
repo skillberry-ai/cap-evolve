@@ -44,16 +44,16 @@ Written into the workdir before the optimizer runs, with a prompt pointer to all
 | file | owner | lifetime |
 |---|---|---|
 | `LEDGER.md` | framework, read-only to the optimizer | regenerated each iteration; every prior outcome plus the exact tasks it broke/fixed (on the feedback split: train champions only under train feedback) |
-| `JOURNAL.md` | the optimizer, append-only | run-level handover; earlier entries must not be edited |
+| `JOURNAL.md` | the optimizer, append-only | run-level handover; earlier entries must not be edited. The optimizer's copy opens with a framework-written index, one line per prior iteration built from its RESULT stamp |
 | `PROCESS.md` | the optimizer, required | fresh each iteration; **snapshotted with the candidate** and surfaced per-iteration by the dashboard |
 | `RUNMAP.md` + `prior_iterations/<id>/` | framework | manifest plus every prior iteration's `PROCESS.md` and capability diff |
-| `INSIGHTS.md` / `META_INSIGHTS.md` / `FRAMEWORK_IMPROVEMENTS.md` | the optimizer, append-only, optional most iterations | run-level, distilled: verified findings / process meta-learning / cross-run framework feedback — a summary layer above `JOURNAL.md` |
+| `META_INSIGHTS.md` / `FRAMEWORK_IMPROVEMENTS.md` | the optimizer, append-only, optional most iterations | run-level: process meta-learning / cross-run framework feedback |
 
 `_reconcile_journal` folds the optimizer's appended entry into the run-level journal
 for accepted *and* rejected iterations, and reuses it as the candidate's lineage note
 (`harness.py:1586-1588`). A genuinely empty handover is escalated (logged, and stamped
 into the journal itself), not silently dropped. `_fold_accumulator` does the same for
-the three summary files, minus the escalation — those are legitimately empty most
+the two accumulator files, minus the escalation — those are legitimately empty most
 iterations.
 
 ## Memory across iterations
