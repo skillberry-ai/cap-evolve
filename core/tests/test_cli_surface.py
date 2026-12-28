@@ -264,6 +264,19 @@ def test_absolute_and_cwd_relative_spec_still_work(tmp_path, monkeypatch):
     assert err is None and path == want
 
 
+def test_cwd_relative_spec_in_another_project_says_outside_project(tmp_path, monkeypatch):
+    from cap_evolve import cli
+    mine = _project(tmp_path, "mine", "agent")
+    other = _project(tmp_path, "other", "agent")
+    monkeypatch.chdir(tmp_path)
+    rel_other = str((other / "capevolve.yaml").relative_to(tmp_path))
+    (mine / "capevolve.yaml").rename(mine / "kept.yaml")  # so <mine>/<rel_other> is missing
+    path, err = cli._resolve_spec(rel_other, str(mine))
+    assert path is None
+    assert "outside --project" in err["error"] and str(other / "capevolve.yaml") in err["error"]
+    assert f"--project {other}" in err["fix"]
+
+
 def test_estimate_fix_hints_name_estimate(tmp_path):
     a = _project(tmp_path, "a", "deterministic")
     b = _project(tmp_path, "b", "agent")
@@ -408,6 +421,21 @@ def test_init_refuses_to_clobber_an_existing_spec(tmp_path):
     assert "already exists" in err and "--force" in err
 
 
+def test_init_force_resets_only_the_spec(tmp_path):
+    proj = tmp_path / ".capevolve" / "project"
+    assert _run("init", "--project", str(proj), "--yes")[0] == 0
+    spec, adapter, pmd = (proj / "capevolve.yaml", proj / "adapters" / "adapter.py",
+                          proj / "PROJECT.md")
+    fresh_spec = spec.read_text(encoding="utf-8")
+    spec.write_text(fresh_spec + "\nmy_edit: 1\n", encoding="utf-8")
+    adapter.write_text("# my adapter\n", encoding="utf-8")
+    pmd.write_text("# my project\n", encoding="utf-8")
+    assert _run("init", "--project", str(proj), "--yes", "--force")[0] == 0
+    assert spec.read_text(encoding="utf-8") == fresh_spec      # reset to template
+    assert adapter.read_text(encoding="utf-8") == "# my adapter\n"   # kept
+    assert pmd.read_text(encoding="utf-8") == "# my project\n"       # kept
+
+
 def test_set_spec_key_preserves_comments_and_appends_missing_keys():
     from cap_evolve.cli import _set_spec_key
     src = "algorithm_skill: hill-climb   # pick one\nother: 1\n"
@@ -472,6 +500,41 @@ def test_diff_on_a_run_without_snapshots_explains_itself(tmp_path):
     assert "cap-evolve watch" in err        # what to do instead
 
 
+def test_diff_best_on_a_missing_run_dir_says_no_such_run_dir(tmp_path):
+    missing = tmp_path / "nope"
+    rc, out, err = _run("diff", "--best", "--run-dir", str(missing))
+    assert rc != 0 and out == ""
+    assert f"no such run dir: {missing}" in err
+    assert "no best candidate" not in err
+
+
+def test_diff_candidate_on_a_missing_run_dir_says_no_such_run_dir(tmp_path):
+    missing = tmp_path / "typo_run"
+    rc, out, err = _run("diff", "cand_0003", "--run-dir", str(missing))
+    assert rc != 0 and out == ""
+    assert f"no such run dir: {missing}" in err
+    assert "no snapshot for" not in err
+    assert "cap-evolve watch" not in err    # no hint to wait on a run that isn't there
+
+
+def test_replay_on_a_missing_run_dir_says_no_such_run_dir(tmp_path):
+    missing = tmp_path / "typo_run"
+    rc, out, err = _run("replay", str(missing), "--no-color")
+    assert rc != 0 and out == ""
+    assert f"no such run dir: {missing}" in err
+
+
+def test_tail_and_watch_still_wait_for_a_not_yet_created_run_dir(tmp_path):
+    # tail/watch may attach before `cap-evolve run` creates the dir: they wait
+    # (here until a short idle timeout) instead of failing with "no such run dir".
+    pending = tmp_path / "run_later"
+    for cmd in ("tail", "watch"):
+        rc, _out, err = _run(cmd, str(pending), "--idle-timeout", "0.2", "--no-color")
+        assert rc == 3, (cmd, err)
+        assert "no such run dir" not in err
+        assert "waiting for" in err
+
+
 def test_diff_stat_and_files_views(tmp_path):
     root = _run_dir(tmp_path)
     assert "1 file changed" in _run("diff", "c1", "--run-dir", str(root),
@@ -515,8 +578,11 @@ def test_run_tui_stdout_is_byte_identical_to_plain_run(tmp_path):
     """``--tui`` is a stderr-only feature: CI parses stdout as JSON either way."""
     plain = _real_run(tmp_path / "a", "t")
     tui = _real_run(tmp_path / "b", "t", "--tui", "--diff")
-    assert json.loads(plain.stdout) == json.loads(tui.stdout)
-    assert plain.stdout == tui.stdout
+    # run_dir / dashboard are absolute, so the two projects' folders differ; mask them
+    def norm(r, root):
+        return r.stdout.replace(str(root.resolve()), "<ROOT>")
+    assert json.loads(norm(plain, tmp_path / "a")) == json.loads(norm(tui, tmp_path / "b"))
+    assert norm(plain, tmp_path / "a") == norm(tui, tmp_path / "b")
     assert not _ANSI.search(tui.stdout)
 
 
@@ -583,18 +649,22 @@ def test_check_flags_a_real_project_as_passing(tmp_path):
     assert rc == 0
 
 
-def test_estimate_prices_must_be_finite(tmp_path):
+def test_estimate_prices_must_come_together_be_finite_and_non_negative(tmp_path):
     import pytest
     proj = _project(tmp_path, "p", "deterministic")
-    for bad in (["--price-in", "nan", "--price-out", "3"],
-                ["--price-in", "3", "--price-out", "inf"]):
+    for bad, msg in ((["--price-in", "3"], "must be given together"),
+                     (["--price-out", "3"], "must be given together"),
+                     (["--price-in", "-5", "--price-out", "-5"], "must not be negative"),
+                     (["--price-in", "3", "--price-out", "-1"], "must not be negative"),
+                     (["--price-in", "nan", "--price-out", "3"], "must be a finite number"),
+                     (["--price-in", "3", "--price-out", "inf"], "must be a finite number")):
         from cap_evolve import cli
         err = io.StringIO()
         with pytest.raises(SystemExit) as exc, redirect_stderr(err), \
                 redirect_stdout(io.StringIO()):
             cli.main(["estimate", "--project", str(proj), *bad])
         assert exc.value.code != 0
-        assert "must be a finite number" in err.getvalue()
+        assert msg in err.getvalue()
     # both valid prices still give a cost
     rc, out, _err = _run("estimate", "--project", str(proj), "--price-in", "3",
                          "--price-out", "15")
@@ -632,6 +702,25 @@ def test_non_numeric_spec_numbers_fail_cleanly_in_doctor_estimate_and_dry_run(tm
         assert key in err and "Traceback" not in err
 
 
+def test_a_bad_number_from_a_flag_names_the_flag_not_the_yaml(tmp_path):
+    proj = _project(tmp_path, "flagnum", "deterministic")
+    rc, out, err = _run("run", "--project", str(proj), "--dry-run", "--max-usd", "-1")
+    assert rc == 1, out
+    payload = json.loads(out)
+    prob = payload["problems"][0]
+    assert payload["error"] == "bad numbers in command-line flags"
+    assert prob["key"] == "max_usd" and prob["flag"] == "--max-usd"
+    assert prob["error"].startswith("--max-usd must be a number, 0 or more")
+    assert "pass --max-usd" in prob["fix"] and "set max_usd" not in prob["fix"]
+    assert "--max-usd must be a number" in err and "Traceback" not in err
+    # the same bad value from the yaml still points at the yaml
+    spec = proj / "capevolve.yaml"
+    spec.write_text(spec.read_text(encoding="utf-8") + "max_usd: -1\n", encoding="utf-8")
+    rc, out, err = _run("run", "--project", str(proj), "--dry-run")
+    assert rc == 1
+    assert "set max_usd" in json.loads(out)["problems"][0]["fix"]
+
+
 def test_good_spec_numbers_still_pass(tmp_path):
     from cap_evolve.cli import _doctor_checks
     from cap_evolve.specfile import numeric_spec_errors
@@ -648,3 +737,112 @@ def test_good_spec_numbers_still_pass(tmp_path):
     assert numeric_spec_errors({"max_iterations": None, "workers": 4}) == []
     assert numeric_spec_errors({"max_iterations": True})[0]["key"] == "max_iterations"
     assert numeric_spec_errors({"max_iterations": 2.5})[0]["key"] == "max_iterations"
+
+
+def test_init_finds_the_packaged_template_without_a_clone(tmp_path, monkeypatch):
+    import shutil
+    from cap_evolve import cli as cli_mod
+    fake = tmp_path / "site" / "cap_evolve"
+    fake.mkdir(parents=True)
+    shutil.copy(cli_mod.__file__, fake / "cli.py")
+    shutil.copytree(Path(cli_mod.__file__).parent / "_scaffold", fake / "_scaffold")
+    monkeypatch.setattr(cli_mod, "__file__", str(fake / "cli.py"))
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    rc = cli_mod._cmd_init(["--yes", "--optimizer", "mock"])
+    assert rc == 0
+    proj = work / ".capevolve" / "project"
+    for n in ("capevolve.yaml", "PROJECT.md", "adapters", "optimizer"):
+        assert (proj / n).exists(), n
+
+
+def test_packaged_scaffold_matches_the_repo_scaffold():
+    import filecmp
+    from cap_evolve import cli as cli_mod
+    a = Path(cli_mod.__file__).parent / "_scaffold" / "project"
+    b = Path(cli_mod.__file__).resolve().parents[2] / "benchmarks" / "_scaffold" / "project"
+    def walk(d):
+        return sorted(str(p.relative_to(d)) for p in d.rglob("*")
+                      if p.is_file() and "__pycache__" not in p.parts)
+    fix = f"re-sync: cp -R {b}/. {a}/   (benchmarks/_scaffold/project is the source)"
+    assert walk(a) == walk(b), f"file lists differ; {fix}"
+    differ = [r for r in walk(a) if not filecmp.cmp(a / r, b / r, shallow=False)]
+    assert not differ, f"{differ} differ; {fix}"
+
+
+def _fake_install(tmp_path, monkeypatch):
+    import shutil
+    from cap_evolve import cli as cli_mod
+    fake = tmp_path / "site" / "cap_evolve"
+    fake.mkdir(parents=True)
+    shutil.copy(cli_mod.__file__, fake / "cli.py")
+    shutil.copytree(Path(cli_mod.__file__).parent / "_scaffold", fake / "_scaffold",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(cli_mod, "__file__", str(fake / "cli.py"))
+    return cli_mod, fake
+
+
+def test_init_ignores_a_stray_template_in_a_parent_folder(tmp_path, monkeypatch):
+    cli_mod, _fake = _fake_install(tmp_path, monkeypatch)
+    stray = tmp_path / "old" / "benchmarks" / "_scaffold" / "project"
+    stray.mkdir(parents=True)
+    (stray / "capevolve.yaml").write_text("STRAY\n", encoding="utf-8")
+    work = tmp_path / "old" / "sub" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    assert cli_mod._cmd_init(["--yes", "--optimizer", "mock"]) == 0
+    proj = work / ".capevolve" / "project"
+    assert (proj / "adapters" / "adapter.py").exists()
+    assert "STRAY" not in (proj / "capevolve.yaml").read_text(encoding="utf-8")
+
+
+def test_init_does_not_copy_pycache(tmp_path, monkeypatch):
+    cli_mod, fake = _fake_install(tmp_path, monkeypatch)
+    cache = fake / "_scaffold" / "project" / "adapters" / "__pycache__"
+    cache.mkdir()
+    (cache / "x.pyc").write_bytes(b"\0")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    assert cli_mod._cmd_init(["--yes", "--optimizer", "mock"]) == 0
+    proj = work / ".capevolve" / "project"
+    assert (proj / "adapters" / "adapter.py").exists()
+    assert not list(proj.rglob("__pycache__"))
+
+
+def test_drift_test_survives_an_imported_template_adapter():
+    import importlib.util
+    from cap_evolve import cli as cli_mod
+    a = Path(cli_mod.__file__).parent / "_scaffold" / "project" / "adapters" / "adapter.py"
+    spec = importlib.util.spec_from_file_location("_tpl_adapter", a)
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    test_packaged_scaffold_matches_the_repo_scaffold()
+
+
+def test_every_scaffold_file_matches_a_package_data_glob():
+    tomllib = pytest.importorskip("tomllib")
+    from cap_evolve import cli as cli_mod
+    pkg = Path(cli_mod.__file__).parent
+    pyproject = pkg.parents[0] / "pyproject.toml"
+    globs = tomllib.loads(pyproject.read_text(encoding="utf-8")
+                          )["tool"]["setuptools"]["package-data"]["cap_evolve"]
+    root = pkg / "_scaffold" / "project"
+    files = [str(p.relative_to(pkg)) for p in root.rglob("*")
+             if p.is_file() and "__pycache__" not in p.parts]
+    assert files
+    # setuptools expands package-data with glob.glob(recursive=True), so use it as the oracle:
+    # `*` never crosses a `/`, and it skips dot-files.
+    import glob
+    shipped = {str(Path(m).relative_to(pkg)) for g in globs
+               for m in glob.glob(str(pkg / g), recursive=True)}
+    missing = [f for f in files if f not in shipped]
+    assert not missing, f"not in the wheel (add a package-data glob): {missing}"
+
+
+def test_template_not_found_hint_names_no_pypi_package():
+    import inspect
+    from cap_evolve import cli as cli_mod
+    src = inspect.getsource(cli_mod)
+    assert "install --force-reinstall cap-evolve" not in src
+    assert "pip install --force-reinstall ./core" in src

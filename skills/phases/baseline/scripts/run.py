@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -16,6 +17,8 @@ import _bootstrap  # noqa: F401
 
 from cap_evolve import Budget, RunDir, harness
 from cap_evolve.check import load_adapter, run_check
+from cap_evolve.rundir import (baseline_already_ran, existing_run_error, missing_resume_error,
+                               reuse_baseline_error)
 
 
 def _refuse_degenerate_split(splits, run_dir) -> bool:
@@ -100,6 +103,33 @@ def main(argv=None) -> int:
                           "report": rep.to_dict()}, indent=2), file=sys.stderr)
         return 1
 
+    # --resume with a named run that does not exist must not quietly start a fresh run
+    # (new split, paid baseline). Same check `cap-evolve run --resume` makes; repeated
+    # here because this script can be called on its own.
+    if args.resume and args.run_ts:
+        resume_err = missing_resume_error(Path(args.base), args.run_ts)
+        if resume_err:
+            print(json.dumps({"step": "resume", "error": resume_err}), file=sys.stderr)
+            return 1
+
+    # A fresh run on a --run-ts that already exists: stop with a plain message rather
+    # than letting RunDir.create raise FileExistsError.
+    if not args.resume:
+        exists_err = existing_run_error(Path(args.base), args.run_ts)
+        if exists_err:
+            print(json.dumps({"step": "baseline", "error": exists_err}), file=sys.stderr)
+            return 1
+
+    # --reuse-baseline must name a real prior run dir; check it before RunDir.create so a
+    # bad path leaves no empty run_* behind (one `--resume` and the dashboard would pick up).
+    # Skipped when resuming a run whose baseline already ran: that path returns early
+    # below and never reads the prior run dir, which may be cleaned up by now.
+    if args.reuse_baseline and not (args.resume and baseline_already_ran(Path(args.base), args.run_ts)):
+        reuse_err = reuse_baseline_error(Path(args.reuse_baseline))
+        if reuse_err:
+            print(json.dumps({"step": "baseline", "error": reuse_err}), file=sys.stderr)
+            return 2   # same code as the other --reuse-baseline refusals below (#1074)
+
     Path(args.base).mkdir(parents=True, exist_ok=True)
     budget = Budget(max_iterations=args.max_iterations, stall=args.stall,
                     max_metric_calls=args.max_metric_calls, max_usd=args.max_usd,
@@ -125,6 +155,7 @@ def main(argv=None) -> int:
     from cap_evolve import helper_gate
     helper_gate.for_run(run_dir, Path(args.project))
 
+    discard_run_dir = False
     try:
         try:
             from cap_evolve.specfile import read_yaml
@@ -189,6 +220,26 @@ def main(argv=None) -> int:
         # --reuse-baseline: copy a prior run's frozen split + baseline + seed snapshot +
         # seed val rollouts into this fresh run dir and SKIP the (expensive) baseline eval.
         if args.reuse_baseline:
+            prior = Path(args.reuse_baseline)
+            if not (prior / "baseline.json").is_file() or not (prior / "splits.json").is_file():
+                print(f"error: --reuse-baseline {prior} is not a finished run folder "
+                      "(needs baseline.json and splits.json); check the path or drop --reuse-baseline.",
+                      file=sys.stderr)
+                discard_run_dir = not args.resume
+                return 2
+            cap_now = Path(args.capability)
+            if not cap_now.exists() and (Path(args.project) / args.capability).exists():
+                cap_now = Path(args.project) / args.capability
+            from cap_evolve import gatecfg
+            changed = harness.reuse_baseline_mismatches(
+                prior, cap_now, n_trials=args.n_trials,
+                split_seed=None if args.split_ids else args.seed,
+                split_mode=gatecfg.GateConfig.for_run(run_dir).split_mode)
+            if changed:
+                print("error: refusing --reuse-baseline: " + "; ".join(changed)
+                      + ". Drop --reuse-baseline to re-score the seed.", file=sys.stderr)
+                discard_run_dir = not args.resume  # leave no half-made run dir for using-cap-evolve
+                return 2
             result = harness.reuse_baseline(Path(args.reuse_baseline), run_dir=run_dir)
             splits = run_dir.read_splits()
             print(json.dumps({
@@ -282,6 +333,9 @@ def main(argv=None) -> int:
         close_observers = getattr(run_dir, "close_observers", None)
         if callable(close_observers):
             close_observers()
+        # Must come after close_observers(): it writes observer_state.json into the run dir.
+        if discard_run_dir:
+            shutil.rmtree(run_dir.root, ignore_errors=True)
 
 
 if __name__ == "__main__":
