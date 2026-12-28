@@ -44,6 +44,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import signal
 import sys
 import textwrap
@@ -628,6 +629,36 @@ def _json_payload(text: str) -> dict:
     raise json.JSONDecodeError("no JSON object found in phase stdout", text, 0)
 
 
+def _is_finalized_run(root) -> bool:
+    """True when ``root`` is a run dir whose test split was already scored (final.json exists)."""
+    from .rundir import RunDir
+    root = Path(root)
+    if not (root / "final.json").is_file() or not (root / "state.json").is_file():
+        return False
+    try:
+        return bool(RunDir.open(root).read_splits().test_used)
+    except (FileNotFoundError, KeyError, ValueError):
+        return False
+
+
+def _budget_growth(budget, args) -> list[str]:
+    """The budget flags in ``args`` that would let a resumed run search further than ``budget``.
+
+    A limit of 0 means "no limit", so passing 0 over a set limit, or a higher limit, loosens it.
+    Passing the same (or a tighter) value does not."""
+    grow = []
+    for key in ("max_iterations", "max_metric_calls", "max_usd", "max_optimizer_usd", "stall",
+                "stop_at_reward"):
+        new = getattr(args, key, None)
+        if new is None:
+            continue
+        old = getattr(budget, key, 0) or 0
+        if old and (not new or new > old):
+            flag = "--" + key.replace("_", "-")
+            grow.append(f"{flag} {new} > {old}" if new else f"{flag} 0 over {old}")
+    return grow
+
+
 def _cmd_run(argv):
     import argparse
     import subprocess
@@ -650,7 +681,10 @@ def _cmd_run(argv):
                    help="continue an interrupted run from its last completed state instead "
                         "of starting fresh: reopens the run dir (--run-ts, else the latest "
                         "under the base), skips the baseline if done, and picks the loop up "
-                        "at iteration N+1 from the current best. Explicit budget flags extend it.")
+                        "at iteration N+1 from the current best. Explicit budget flags extend it. "
+                        "A run that already finalized (test scored) is only re-reported: a "
+                        "bigger budget is refused (exit 2) because test is sealed; start a new "
+                        "run to keep searching.")
     p.add_argument("--reuse-baseline", default=None,
                    help="prior run dir: reuse its baseline (split/baseline/seed/val-rollouts) "
                         "and skip the baseline eval")
@@ -800,6 +834,37 @@ def _cmd_run(argv):
     # (no per-CLI skill dir). Back-compat: an old name like ``claude-code`` is just
     # the registry row of the same name, so old specs keep working.
     optimizer_name = spec["optimizer_skill"]
+    # Preflight BEFORE the baseline or any spend, in every orchestration mode: a typo'd or
+    # uninstalled optimizer would otherwise fail every iteration and still score the test
+    # split on the unchanged seed.
+    # Check the program that will really start: deterministic -> optimizer_skill; agent mode
+    # with --agent-driver X -> X; agent mode with no driver -> nothing is started, so skip.
+    _mode = str(spec.get("orchestration_mode", "deterministic")).strip() or "deterministic"
+    _agent_driver = str(getattr(args, "agent_driver", "") or "")
+    if _mode != "agent":
+        _opt_problem = _optimizer_problem(str(optimizer_name or ""), skills_dir)
+    elif _agent_driver:
+        _opt_problem = _optimizer_problem(_agent_driver, skills_dir)
+    elif str(spec.get("ao_engine") or "") == "conductor":
+        _opt_problem = _optimizer_problem(str(optimizer_name or ""), skills_dir)
+    else:
+        _opt_problem = None
+    if _opt_problem:
+        print(json.dumps({"error": _opt_problem, "step": "optimizer-preflight"}))
+        print(f"error: {_opt_problem}", file=sys.stderr)
+        return 1
+    # --agent-driver / ao_engine: conductor start agent-optimize's own host/conductor, whatever
+    # algorithm_skill says; refuse a mismatch so the recorded algorithm is the one that ran.
+    if _mode == "agent" and (_agent_driver or str(spec.get("ao_engine") or "") == "conductor") \
+            and _resolve_algorithm(spec["algorithm_skill"])[0] != "agent-optimize":
+        _algo = str(spec["algorithm_skill"])
+        _trigger = "--agent-driver" if _agent_driver else "ao_engine: conductor"
+        _msg = (f"{_trigger} drives agent-optimize only, but algorithm_skill is {_algo}; set "
+                f"algorithm_skill: agent-optimize, or drop {_trigger} and drive {_algo} from "
+                "your own agent session")
+        print(json.dumps({"error": _msg, "step": "algorithm-preflight"}))
+        print(f"error: {_msg}", file=sys.stderr)
+        return 2
     # --json switches on run-optimizer's cost capture (parses total_cost_usd from the
     # agent CLI's structured output) so optimizer spend counts against the budget and
     # shows in the dashboard. Rows without a json_flag (mock/offline) ignore it.
@@ -819,8 +884,7 @@ def _cmd_run(argv):
         opt_cmd += f" --model {propose_model}"
     # Per-iteration optimizer cap: run-optimizer maps --budget to the registry row's
     # budget_flag_template (e.g. claude-code → --max-turns N), bounding each step's cost.
-    if spec.get("optimizer_max_turns"):
-        opt_cmd += f" --budget {int(spec['optimizer_max_turns'])}"
+    opt_cmd += _optimizer_cap_args(spec, optimizer_name, skills_dir)
     # Per-iteration optimizer USD cap: run-optimizer maps --usd-budget to the row's
     # usd_budget_flag (e.g. claude-code → --max-budget-usd N), enforced by the optimizer
     # CLI itself. Rows without one (e.g. ibm-bob) ignore it — bound those via
@@ -830,8 +894,6 @@ def _cmd_run(argv):
     # that quotes it as the STRING "0" hits the identical footgun #530 fixed one layer up
     # in benchmarks.yml's `||` chain: bool("0") is True in Python, so a plain truthiness
     # check would render an unintended near-zero --usd-budget instead of treating it as off.
-    if spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0"):
-        opt_cmd += f" --usd-budget {float(spec['optimizer_usd_per_iter'])}"
 
     # Algorithm semantics: the three hill-climb variants are one ``hill-climb``
     # skill selected by ``--focus``. Back-compat: translate the old skill names. An
@@ -920,6 +982,25 @@ def _cmd_run(argv):
                 f"--resume: no run_* found under {proj_abs.parent}; pass --run-ts to name one")}))
             return 1
 
+    # Resume of a FINALIZED run (test already scored, final.json written): the sealed test
+    # number belongs to the best candidate at finalize time. More search could accept a new
+    # best that test can never score (the seal is burned), and the report would pair that
+    # new best with the old best's test number. So a bigger budget is refused here, before
+    # anything runs; a plain --resume only regenerates the report (see below).
+    finalized_resume = args.resume and _is_finalized_run(proj_abs.parent / f"run_{resume_ts}")
+    if finalized_resume:
+        grow = _budget_growth(_RunDir.open(proj_abs.parent / f"run_{resume_ts}").budget, args)
+        if grow:
+            msg = (f"--resume: run_{resume_ts} is already finalized and its test split is "
+                   f"sealed (scored once, in final.json), so it cannot search further "
+                   f"({', '.join(grow)}). Start a new run to keep searching, e.g. one seeded "
+                   f"from its best candidate. A plain --resume with no bigger budget only "
+                   f"regenerates the report.")
+            print(json.dumps({"step": "resume", "error": msg}))
+            if _stderr_is_usable():
+                print(msg, file=sys.stderr)
+            return 2
+
     # --follow: start tailing events.jsonl now, BEFORE baseline creates the run dir, so
     # the very first events (splits/baseline) are seen. `seen` freezes the pre-existing
     # run dirs so an unpinned --run-ts follower attaches to this run, not the last one.
@@ -997,7 +1078,8 @@ def _cmd_run(argv):
 
     # Resume: explicit budget flags EXTEND the reopened run (e.g. bump max_iterations to
     # keep climbing past the original cap). Without an override the frozen budget stands.
-    if args.resume:
+    # A finalized run only regenerates its report, so its recorded budget must stay as it ran.
+    if args.resume and not finalized_resume:
         overrides = {k: getattr(args, k) for k in
                      ("max_iterations", "max_metric_calls", "max_usd", "max_optimizer_usd", "stall",
                       "stop_at_reward")
@@ -1008,9 +1090,10 @@ def _cmd_run(argv):
     # Record the intake phase's spend + summary into the run, if the intake phase
     # wrote <project>/intake.json. Best-effort: a missing/malformed file is ignored so
     # it never breaks the run. (run_dir is workdir-relative; resolve under workdir.)
+    # Skipped for a finalized resume: update_spent ADDS, so it would re-count the same spend.
     try:
         intake_path = proj_abs / "intake.json"
-        if intake_path.exists():
+        if intake_path.exists() and not finalized_resume:
             data = json.loads(intake_path.read_text(encoding="utf-8")) or {}
             from .rundir import RunDir as _RunDir
             rd = _RunDir.open(workdir / run_dir)
@@ -1023,6 +1106,21 @@ def _cmd_run(argv):
                          implemented=list(data.get("implemented") or []))
     except Exception:  # noqa: BLE001 — intake tracking is best-effort
         pass
+
+    # A finalized run (checked above: no bigger budget was asked for) is not searched again:
+    # a new best found now could never be scored on the sealed test split. Only the report
+    # is regenerated, from the state and final.json already on disk.
+    if finalized_resume:
+        report_cmd = [py, skill_run("report"), "--run-dir", run_dir,
+                      "--dashboard-mode", dash_mode, "--dashboard-port", str(dash_port)]
+        if dash_url:
+            report_cmd += ["--dashboard-url", dash_url]
+        proc = run(report_cmd)
+        if proc.returncode != 0:
+            print(json.dumps(_step_failure("report", proc)))
+            return done(1)
+        print(proc.stdout)
+        return done(0)
 
     # Agent mode: the coding agent drives the optimization loop itself (reading the
     # algorithm's "Agent-mode loop"), writing run-dir artifacts via cap-evolve
@@ -1058,7 +1156,7 @@ def _cmd_run(argv):
                 host_cmd += ["--usd-budget", str(float(spec["max_optimizer_usd"]))]
             proc = subprocess.run(host_cmd, cwd=str(workdir))
             return done(proc.returncode)
-        print(json.dumps({"mode": "agent", "run_dir": run_dir, "algorithm": algorithm_name,
+        print(json.dumps({"mode": "agent", "run_dir": str((workdir / run_dir).resolve()), "algorithm": algorithm_name,
                           "spec_path": str(spec_path), "dashboard": dash_url or "off",
                           "stop_condition": str(spec.get("stop_condition", "")),
                           "next": "drive via the orchestrate Agent-mode loop; seal by "
@@ -1207,6 +1305,10 @@ def _cmd_run(argv):
     proc = run(alg_cmd)
     if proc.returncode != 0:
         print(json.dumps(_step_failure("algorithm", proc)))
+        for _ln in (proc.stderr or "").splitlines():
+            if "OptimizerBroken:" in _ln:
+                print("error: " + _ln.split("OptimizerBroken:", 1)[1].strip(), file=sys.stderr)
+                break
         return 1
 
     # 3) finalize  4) report
@@ -1246,6 +1348,16 @@ def _cmd_run(argv):
             return 1
         last = proc.stdout
 
+    try:
+        payload = json.loads(last)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and ("run_dir" in payload or "dashboard" in payload):
+        for key in ("run_dir", "dashboard"):
+            v = payload.get(key)
+            if isinstance(v, str) and v and not os.path.isabs(v) and (workdir / v).exists():
+                payload[key] = str((workdir / v).resolve())
+        last = json.dumps(payload, indent=2)
     print(last)
     return done(0)
 
@@ -1355,7 +1467,33 @@ def _val_size(spec: dict, project: Path) -> int | None:
         return None
 
 
-def _calibrate(project: Path) -> dict | None:
+def _run_optimizer_name(run: Path) -> str | None:
+    """The optimizer an earlier run used: from its state.json, else its ``run_config`` event.
+
+    Never read from today's spec file (a shared spec may have changed since that run).
+    """
+    try:
+        st = json.loads((run / "state.json").read_text(encoding="utf-8"))
+        if isinstance(st, dict) and st.get("optimizer_skill"):
+            return str(st["optimizer_skill"])
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        with (run / "events.jsonl").open(encoding="utf-8") as f:
+            for line in f:
+                try:
+                    ev = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                if (isinstance(ev, dict) and ev.get("kind") == "run_config"
+                        and ev.get("optimizer")):
+                    return str(ev["optimizer"])
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _calibrate(project: Path, optimizer: str | None = None) -> dict | None:
     """Observed $/metric-call and $/optimizer-call from prior runs' actual spend.
 
     The most accurate source: the agent CLI's own reported ``total_cost_usd`` summed
@@ -1363,7 +1501,7 @@ def _calibrate(project: Path) -> dict | None:
     """
     base = project.parent  # .capevolve/
     runs = sorted(base.glob("run_*")) if base.is_dir() else []
-    tot_mc = tot_runner = tot_iters = tot_opt = 0.0
+    tot_mc = tot_runner = tot_iters_opt = tot_opt = 0.0
     for r in runs:
         sj = r / "state.json"
         if not sj.exists():
@@ -1374,13 +1512,15 @@ def _calibrate(project: Path) -> dict | None:
             continue
         tot_mc += float(sp.get("metric_calls") or 0)
         tot_runner += float(sp.get("usd") or 0.0)
-        tot_iters += float(sp.get("iterations") or 0)
-        tot_opt += float(sp.get("optimizer_usd") or 0.0)
+        # Optimizer $ per call: only earlier runs that used the same optimizer count.
+        if optimizer and _run_optimizer_name(r) == optimizer:
+            tot_iters_opt += float(sp.get("iterations") or 0)
+            tot_opt += float(sp.get("optimizer_usd") or 0.0)
     out: dict = {}
     if tot_mc > 0 and tot_runner > 0:
         out["usd_per_metric_call"] = tot_runner / tot_mc
-    if tot_iters > 0 and tot_opt > 0:
-        out["usd_per_optimizer_call"] = tot_opt / tot_iters
+    if tot_iters_opt > 0 and tot_opt > 0:
+        out["usd_per_optimizer_call"] = tot_opt / tot_iters_opt
     return out or None
 
 
@@ -1439,7 +1579,15 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
     }
 
     # 1) calibrate from real runs (the agent CLI's own reported cost).
-    cal = _calibrate(project)
+    opt_name = str(spec.get("optimizer_skill") or "")
+    sk = _find_skills_dir()
+    opt_row = _optimizer_row(opt_name, sk)
+    agentic = _pricing.is_agentic_optimizer(opt_name, opt_row)
+    cal = _calibrate(project, opt_name)
+    if agentic and not _pricing.is_metered_optimizer(opt_row) and cal:
+        # Not metered: its recorded $ is always 0, so never show a borrowed per-call figure.
+        cal.pop("usd_per_optimizer_call", None)
+        cal = cal or None
     runner_usd = opt_usd = None
     source = None
     if cal:
@@ -1449,6 +1597,9 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         if "usd_per_optimizer_call" in cal:
             opt_usd = opt_calls * cal["usd_per_optimizer_call"]
         out["calibration"] = {k: round(v, 6) for k, v in cal.items()}
+    # An agentic optimizer (claude-code etc.) is ~1000x a single LLM call (#878): never
+    # price it from the one-call assumed tokens. Without calibration it is "unknown".
+    opt_unknown = agentic and opt_usd is None
     # 2) user-supplied $/MTok (flags), applied via assumed tokens/call.
     if runner_usd is None and price_in is not None and price_out is not None:
         source = "user-supplied $/MTok"
@@ -1456,20 +1607,119 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         per_run = (rt[0] * price_in + rt[1] * price_out) / 1e6
         per_opt = (ot[0] * price_in + ot[1] * price_out) / 1e6
         runner_usd = metric_calls * per_run if metric_calls is not None else None
-        opt_usd = opt_calls * per_opt
+        opt_usd = None if opt_unknown else opt_calls * per_opt
     # 3) bundled approximate table (per-model), last resort.
     if runner_usd is None:
         pr = _pricing.call_cost(run_model, "runner")
         if pr is not None and metric_calls is not None:
             runner_usd = metric_calls * pr
             source = source or "bundled price table (approximate)"
-    if opt_usd is None:
+    if opt_usd is None and not opt_unknown:
         po = _pricing.call_cost(opt_model, "optimizer")
         if po is not None:
             opt_usd = opt_calls * po
             source = source or "bundled price table (approximate)"
 
-    if runner_usd is None and opt_usd is None:
+    # Bounds on optimizer spend. Cumulative caps (max_optimizer_usd, max_usd) only trip
+    # when the CLI really reports USD (registry reports_usd; a json_flag alone is not
+    # enough: codex --json gives tokens, no USD). They are checked between iterations, so
+    # a run can end above them by up to one iteration's optimizer cost.
+    # optimizer_usd_per_iter caps ONE optimizer call (rows with a usd_budget_flag only):
+    # an iteration can make several (hc2: hc2_k x (1 + hc2_retries), plus feedback
+    # summaries), so it is not a ceiling on its own.
+    metered = _pricing.is_metered_optimizer(opt_row)
+    max_usd_cap = float(spec.get("max_usd", 0) or 0)
+    has_flag = bool(opt_row.get("usd_budget_flag"))
+    per_call = float(spec.get("optimizer_usd_per_iter", 0) or 0) if has_flag else 0.0
+    hc2_on = (bool(spec.get("hc2"))
+              and _resolve_algorithm(str(spec.get("algorithm_skill") or "hill-climb"))[0] == "hill-climb")
+    calls_per_iter = None
+    summaries_on = False
+    if per_call > 0:
+        calls_per_iter = 1
+        if hc2_on:
+            calls_per_iter = int(spec.get("hc2_k", spec.get("p2_k", 4))) * (1 + int(spec.get("hc2_retries", 1)))
+        from .feedback_digest import enabled as _sum_on
+        try:
+            summaries_on = bool(_sum_on())
+        except Exception:  # noqa: BLE001
+            summaries_on = True
+        if summaries_on:
+            calls_per_iter = None   # summary calls add an unknown number of capped calls
+    iter_cost = per_call * calls_per_iter if (per_call > 0 and calls_per_iter) else None
+    bounds: dict[str, float] = {}
+    if metered:
+        for k in ("max_optimizer_usd", "max_usd"):
+            v = float(spec.get(k, 0) or 0)
+            if v > 0:
+                # the run can end above a cumulative cap by up to one iteration's cost
+                if iter_cost is None:
+                    bounds[k] = None  # type: ignore[assignment]
+                else:
+                    bounds[k] = v + iter_cost
+    if iter_cost is not None:
+        bounds["max_iterations x calls per iteration x optimizer_usd_per_iter"] = iters * iter_cost
+    known = {k: v for k, v in bounds.items() if v is not None}
+    cap_name = (min(known, key=known.get) if known else
+                (next(iter(bounds)) if bounds else None))
+    opt_bound = known.get(cap_name, 0.0) if cap_name else 0.0
+    per_call_txt = ""
+    if per_call > 0:
+        reasons = []
+        if hc2_on:
+            reasons.append("hc2 makes hc2_k x (1 + hc2_retries)")
+        if summaries_on:
+            reasons.append("feedback summaries add more")
+        why = (" an iteration can make several calls (" + ", and ".join(reasons) + "), so that cap alone "
+               "does not bound the total.") if reasons else ""
+        per_call_txt = (f" Each optimizer call is capped at ${per_call:g} (optimizer_usd_per_iter)"
+                        + (", but" + why if why else "."))
+        if summaries_on and iter_cost is None:
+            per_call_txt += " (Feedback summaries are on in this shell.)"
+    if opt_unknown:
+        if cap_name in ("max_optimizer_usd", "max_usd"):
+            over = (f"above it by up to {iter_cost:g} USD (one iteration's optimizer cost)"
+                    if iter_cost is not None else "above it by up to one iteration's optimizer cost")
+            bound_txt = (f"The run stops after the iteration that crosses {cap_name} = "
+                         f"${float(spec[cap_name]):g}, so it can end {over}."
+                         + (" The ceiling assumes feedback summaries are off, as in this shell."
+                            if iter_cost is not None else per_call_txt))
+            if iter_cost is None:
+                bound_txt += " That overshoot is not known up front, so no dollar ceiling is shown."
+        elif cap_name:
+            bound_txt = (f"Each call is capped by the CLI, so the ceiling is {iters} x {calls_per_iter} "
+                         f"call(s) x ${per_call:g} = ${opt_bound:g}."
+                         " The ceiling assumes feedback summaries are off, as in this shell.")
+        elif not metered:
+            turns = " Set optimizer_max_turns to limit each iteration's work." \
+                if not spec.get("optimizer_max_turns") else \
+                (f" optimizer_max_turns = {spec['optimizer_max_turns']} limits each iteration's work "
+                 "but is not a dollar bound.")
+            if spec.get("optimizer_max_turns") and not _pricing.takes_turn_cap(opt_row):
+                turns = (f" optimizer_max_turns = {spec['optimizer_max_turns']} is ignored too "
+                         "(this optimizer has no budget_flag), so it limits nothing.")
+            bound_txt = (f"max_optimizer_usd / max_usd are NOT enforced for {opt_name or 'this optimizer'}: "
+                         "this CLI does not report cost in USD, so spend is UNBOUNDED." + turns)
+            if per_call <= 0 and spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0"):
+                bound_txt += f" This optimizer ignores optimizer_usd_per_iter."
+        else:
+            bound_txt = ("No dollar bound can be given up front, so it is UNBOUNDED as far as this "
+                         "estimate can tell." + (per_call_txt or " Set max_optimizer_usd, max_usd or optimizer_usd_per_iter."))
+        if (metered and not has_flag and spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0")):
+            bound_txt += " This optimizer ignores optimizer_usd_per_iter."
+        out["optimizer_cost"] = {
+            "status": "unknown",
+            "bound_usd": opt_bound or None,
+            "bounded_by": cap_name if opt_bound else None,
+            "cost_reported_by_cli": metered,
+            "note": (f"{opt_name} is an agentic optimizer (many turns/subagents per "
+                     "iteration); its cost cannot be priced from tokens up front. "
+                     + bound_txt
+                     + (" Run once so future estimates calibrate from real spend." if metered else
+                        " This optimizer reports no $, so bound the run with max_iterations.")),
+        }
+
+    if runner_usd is None and opt_usd is None and not opt_unknown:
         out["cost_usd"] = None
         out["note"] = ("no pricing available — showing call counts only. Pass --price-in/"
                        "--price-out (your model's $/MTok), or run once so future estimates "
@@ -1477,6 +1727,23 @@ def _estimate_core(spec: dict, project: Path, price_in: float | None = None,
         return out
 
     expected = (runner_usd or 0.0) + (opt_usd or 0.0)
+    if opt_unknown:
+        _high = None
+        if opt_bound:
+            _high = (runner_usd or 0.0) * 2.0 + opt_bound
+            _high = round(_high, 2)
+        out["cost_usd"] = {
+            "source": source,
+            "runner_usd": round(runner_usd, 4) if runner_usd is not None else None,
+            "optimizer_usd": None,
+            "optimizer_status": (f"unknown, bounded by {cap_name}" if opt_bound
+                                 else f"unknown, {cap_name} stops it but the overshoot is not bounded" if cap_name
+                                 else "unknown, UNBOUNDED (no enforced cap)"),
+            "expected": None,
+            "low": round(runner_usd * 0.5, 2) if runner_usd is not None else None,
+            "high": _high,
+        }
+        return out
     out["cost_usd"] = {
         "source": source,
         "runner_usd": round(runner_usd, 4) if runner_usd is not None else None,
@@ -1596,19 +1863,111 @@ _MARK = {"ok": ("ok  ", "\033[32m"), "warn": ("warn", "\033[33m"),
          "fail": ("FAIL", "\033[31m"), "skip": ("--  ", "\033[90m")}
 
 
+def _optimizer_registry(skills_dir: Path | None) -> Path:
+    """The registry run-optimizer reads: $CAPEVOLVE_OPTIMIZER_REGISTRY when set and present,
+    else ``<skills_dir>/optimizers/registry.yaml``."""
+    env = os.environ.get("CAPEVOLVE_OPTIMIZER_REGISTRY")
+    if env and Path(env).exists():
+        return Path(env)
+    return Path(skills_dir or ".") / "optimizers" / "registry.yaml"
+
+
+def _optimizer_cap_args(spec: dict, optimizer_name: str, skills_dir: Path | None = None) -> str:
+    """``--budget`` / ``--usd-budget`` for run-optimizer.
+
+    A known row filters out caps it cannot render. An unknown row (registry not found)
+    keeps both caps: run-optimizer decides, so a $ guard never fails open.
+    """
+    from . import pricing as _pricing
+    row = _optimizer_row(optimizer_name, skills_dir or _find_skills_dir())
+    known = bool(row)
+    out = ""
+    if spec.get("optimizer_max_turns") and (not known or _pricing.takes_turn_cap(row)):
+        out += f" --budget {int(spec['optimizer_max_turns'])}"
+    if spec.get("optimizer_usd_per_iter") not in (None, "", 0, "0") and (
+            not known or row.get("usd_budget_flag")):
+        out += f" --usd-budget {float(spec['optimizer_usd_per_iter'])}"
+    return out
+
+
 def _optimizer_row(name: str, skills_dir: Path | None) -> dict:
     """The registry row for an optimizer name, or ``{}``. Never raises."""
-    if not skills_dir:
-        return {}
-    reg = Path(skills_dir) / "optimizers" / "registry.yaml"
-    if not reg.exists():
-        return {}
     try:
+        env = os.environ.get("CAPEVOLVE_OPTIMIZER_REGISTRY")
+        if env and Path(env).exists():
+            reg = Path(env)
+        elif skills_dir:
+            reg = Path(skills_dir) / "optimizers" / "registry.yaml"
+        else:
+            return {}
+        if not reg.exists():
+            return {}
         from .specfile import read_yaml
         row = (read_yaml(reg.read_text(encoding="utf-8")) or {}).get(name)
     except Exception:  # noqa: BLE001 — doctor must never crash on a bad registry
         return {}
     return row if isinstance(row, dict) else {}
+
+
+_NO_REGISTRY_OPTIMIZERS = ("mock", "offline")
+
+
+def _registered_optimizers(skills_dir: Path | None) -> list[str]:
+    """Names in optimizers/registry.yaml (empty when there is no registry). Never raises."""
+    if not skills_dir:
+        return []
+    reg = _optimizer_registry(skills_dir)
+    try:
+        from .specfile import read_yaml
+        data = read_yaml(reg.read_text(encoding="utf-8")) or {}
+        return sorted(str(k) for k, v in data.items() if isinstance(v, dict))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _optimizer_problem(name: str, skills_dir: Path | None) -> str | None:
+    """A plain sentence saying why this optimizer cannot run, or None when it can.
+
+    Shared by ``run`` (before any spend). With no registry at all there is nothing to check
+    against, so that is not reported here (doctor says so)."""
+    import shutil as _shutil
+    if name in _NO_REGISTRY_OPTIMIZERS:
+        return None
+    known = _registered_optimizers(skills_dir)
+    if not known:
+        return None
+    if name not in known:
+        return (f"optimizer_skill {name or '(unset)'!r} is not a known optimizer. "
+                f"Known optimizers: {', '.join(known)}.")
+    row = _optimizer_row(name, skills_dir)
+    tmpl = str(row.get("command_template") or "")
+    if "$" in tmpl:
+        # Same expansion as run-optimizer: both $VAR and ${VAR}.
+        names = [a or b for a, b in re.findall(r"\$\{(\w+)\}|\$(\w+)", tmpl)]
+        expanded = os.path.expandvars(tmpl).strip()
+        # Only the program itself must resolve; an unset $1 inside an argument (sh -c '...$1...')
+        # is left alone by run-optimizer too.
+        first = (expanded.split() or [""])[0]
+        left = re.search(r"\$\{?(\w+)", first)
+        if names and (left or not expanded):
+            var = left.group(1) if left else names[0]
+            return (f"optimizer {name!r} needs ${var} set "
+                    f"(it is unset or empty), then run again.")
+        tmpl = expanded
+    import shlex
+    try:
+        tokens = shlex.split(tmpl)
+    except ValueError:
+        tokens = tmpl.split()
+    argv0 = tokens[0] if tokens else ""
+    if re.search(r"\{[^{}]*\}", argv0):
+        return None  # program is filled in at run time; cannot check it now
+    binary = Path(argv0).name
+    if binary and binary not in ("python3", "python") and not _shutil.which(argv0):
+        return (f"optimizer {name!r} needs `{binary}` on PATH, and it is not there. "
+                f"{row.get('install_url') or 'Install it'} (or pick another optimizer: "
+                f"{', '.join(known)}).")
+    return None
 
 
 def _doctor_checks(project: Path) -> list[dict]:
@@ -1673,6 +2032,12 @@ def _doctor_checks(project: Path) -> list[dict]:
             f"remove the key, or set algorithm_skill to one of "
             f"{', '.join(sorted(CONVERGENCE_ALGORITHMS))}")
 
+    if (mode == "agent" and str(spec.get("ao_engine") or "") == "conductor"
+            and _resolve_algorithm(algo)[0] != "agent-optimize"):
+        add("ao_engine", "warn",
+            f"ao_engine: conductor always runs agent-optimize, but algorithm_skill is {algo}",
+            f"set algorithm_skill: agent-optimize in {spec_path}, or remove ao_engine")
+
     # Reserved metric keys: documented once as working settings, but nothing reads them.
     # "null" / "~" count as blank too: a spec loaded without PyYAML (or hand-quoted)
     # can carry them as literal strings.
@@ -1724,7 +2089,7 @@ def _doctor_checks(project: Path) -> list[dict]:
     row = _optimizer_row(opt, skills_dir)
     # Distinguish "the registry has no such name" from "there is no registry" — they have
     # OPPOSITE fixes, and conflating them tells the user to edit a spec that is already correct.
-    reg_path = (Path(skills_dir) / "optimizers" / "registry.yaml") if skills_dir else None
+    reg_path = _optimizer_registry(skills_dir) if skills_dir else None
     reg_missing = reg_path is None or not reg_path.exists()
     if opt == "mock":
         add("optimizer", "ok", "mock (deterministic, zero-API)")
@@ -1735,17 +2100,31 @@ def _doctor_checks(project: Path) -> list[dict]:
             "bash install.sh   # or set CAPEVOLVE_SKILLS_DIR to a tree that has "
             "optimizers/registry.yaml")
     elif not row:
-        add("optimizer", "warn", f"{opt or '(unset)'} is not in optimizers/registry.yaml",
-            "cap-evolve algorithms   # then pick a registered optimizer_skill")
+        add("optimizer", "fail", f"{opt or '(unset)'} is not in optimizers/registry.yaml",
+            "set optimizer_skill to one of: " + ", ".join(_registered_optimizers(skills_dir)))
     else:
-        tmpl = str(row.get("command_template") or "")
-        argv0 = next((t for t in tmpl.split() if not t.startswith("{")), "")
-        binary = Path(argv0).name
-        if binary and binary not in ("python3", "python") and not _shutil.which(binary):
-            add("optimizer", "fail", f"{opt}: `{binary}` is not on PATH",
-                str(row.get("install_url") or f"install {binary}"))
+        problem = _optimizer_problem(opt, skills_dir)
+        if problem:
+            fix = str(row.get("install_url") or "")
+            if not fix:
+                _v = re.search(r"\$\{(\w+)\}", str(row.get("command_template") or ""))
+                if _v:
+                    fix = f"export {_v.group(1)}=..."
+            add("optimizer", "fail", problem, fix)
         else:
-            add("optimizer", "ok", f"{opt} ({binary or 'in-process'})")
+            add("optimizer", "ok", f"{opt} (registry: {reg_path})")
+        from . import pricing as _pr
+        _num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+        _usd_set = any(_num(spec.get(k)) and spec.get(k) > 0 for k in ("max_optimizer_usd", "max_usd"))
+        if not _pr.is_metered_optimizer(row) and _usd_set:
+            add("optimizer-caps", "warn",
+                f"{opt} is not metered (its output has no dollar cost): max_optimizer_usd / "
+                "max_usd cannot stop its spend",
+                "bound the run with max_iterations")
+        if spec.get("optimizer_max_turns") and not _pr.takes_turn_cap(row):
+            add("optimizer-caps", "warn",
+                f"{opt} has no turn cap flag: optimizer_max_turns is ignored",
+                "bound the run with max_iterations")
         keys = [k.strip() for k in str(row.get("env_keys") or "").split(",") if k.strip()]
         # In agent mode the coding agent IS the optimizer and no optimizer process is spawned, so
         # its credentials are irrelevant. Warning about them there sends the user to configure a
@@ -1913,6 +2292,11 @@ def _cmd_init(argv) -> int:
     offered = tuple(n for n, m in branding.ALGORITHMS.items() if not m.get("deprecated"))
     algorithm = args.algorithm or ask("algorithm", "hill-climb", offered)
     optimizer = args.optimizer or ask("optimizer (mock = zero-API)", "mock")
+    _known_opts = _registered_optimizers(_find_skills_dir())
+    if _known_opts and optimizer not in _known_opts and optimizer not in _NO_REGISTRY_OPTIMIZERS:
+        _screen([f"  {optimizer!r} is not a known optimizer — nothing written.",
+                 f"  → pick one of: {', '.join(_known_opts)}"])
+        return 1
     cap_path = args.capability_path or ask("capability dir (the artifact to optimize)",
                                            "seed_capability")
 

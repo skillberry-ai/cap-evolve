@@ -18,7 +18,8 @@
   prune    TAG --reason R   commit.py --decision reject (driver_judgement), stage `pruned`.
   merge    A B [C..] [--tag T]   merge_n.plan (fold + interaction + probe price); builds
            work/T and records the merge node; the probe it asks for is yours to run (`probe T ...`).
-  finalize [--n-confirm 3] [--n-trials N] [--seal-anyway REASON]   confirm-evaluate the champion's
+  finalize [--n-confirm 3] [--n-trials N] [--seal-anyway REASON]
+           [--reason "<why you stop>"]   confirm-evaluate the champion's
            committed snapshot on full val with fresh seeds, test it against the seed, seal test ONCE
            (phases/finalize), write final.json. A confirm that does not accept refuses to seal unless
            --seal-anyway REASON (then the result is recorded as "no accepted change").
@@ -58,6 +59,7 @@ import digest
 from cap_evolve import (RunDir, eval_index, graph, harness, hypotheses, integrity, optimizer_config, posterior,
                         sched, schema_v2)
 from cap_evolve.candidate_graph import CandidateGraph
+from cap_evolve.dashboard import write_dashboard_safe
 from cap_evolve.rundir import _file_lock
 from cap_evolve import helpers as helpers_mod
 from cap_evolve.specfile import spec_for_run
@@ -153,7 +155,7 @@ class Ctx:
     def node(self, tag, status, **extra):
         return graph.append_node(self.run_dir, node_id=tag, parents=None, status=status, **extra)
 
-    def decision(self, verb, tag, near=(), **evidence):
+    def decision(self, verb, tag, near=(), rationale=None, **evidence):
         """Log the decision; ``followed_digest`` = the last digest suggested this verb on ``tag``
         (or on one of ``near``, e.g. the cluster a proposal targets)."""
         followed = False
@@ -164,7 +166,7 @@ class Ctx:
         except (OSError, ValueError, KeyError):
             pass
         schema_v2.emit(self.run_dir, "decision", id=tag, decision=DECISION[verb],
-                       evidence=evidence, followed_digest=followed,
+                       evidence=evidence, followed_digest=followed, rationale=rationale,
                        optimizer_usd=round(self.run_dir.spent.optimizer_usd, 4))
         return followed
 
@@ -412,8 +414,9 @@ def probe(a, ctx):
     P = digest.pair(run_dir, tag, parent, val_ids)
     st = digest.stats(P)
     cost = round(sum(r.get("cost") or 0.0 for r in eval_index.rows(run_dir) if r["cap_hash"] == h), 4)
+    covered = [t for t, n in zip(val_ids, P.nc) if n > 0]   # cumulative, not just this probe's ids
     ctx.node(tag, "proposed", stage="probed", eval_state="full" if st["cov"] == st["T"] else "partial",
-             coverage={"split": "val", "task_ids": ids, "n_tasks": len(ids), "n_val_tasks": st["T"],
+             coverage={"split": "val", "task_ids": covered, "n_tasks": len(covered), "n_val_tasks": st["T"],
                        "full": st["cov"] == st["T"]},
              post={"mean": st["mean"], "se": st["se"], "p_beat_parent": digest.p_beat(P)},
              cost_ledger={"eval_agent_usd": cost})
@@ -620,8 +623,25 @@ def judge_p(ctx, a, tag, ref, params) -> dict:
             "reward": reward, "gate": gate, "full_gate": out}
 
 
+def built_from(ctx, tag) -> list[str]:
+    """The parent(s) `tag` was built from: its first graph node's parents, else the `.parent_<tag>`
+    file propose writes, else none ([]): commit.py then keeps the champion as the parent. Passing
+    the real parent matters because the champion is wrong for a candidate built from another (#1079)."""
+    first = next((n for n in graph.read_nodes(ctx.run_dir) if n.get("id", n.get("node_id")) == tag), None)
+    ps = [p for p in ((first or {}).get("parents") or []) if p]
+    if ps:
+        return ps
+    saved = Path(ctx.work(tag)).parent / f".parent_{tag}"
+    if saved.is_file() and saved.read_text().strip():
+        return [saved.read_text().strip()]
+    return []
+
+
 def commit(ctx, tag, decision, note, extra: list[str], verdict=None, reference=None) -> tuple[int, dict]:
     rd = RunDir.open(ctx.root)
+    ps = built_from(ctx, tag)
+    if len(ps) == 1 and "--parents" not in extra:    # a merge keeps its two parents as recorded
+        extra = [*extra, "--parents", ps[0]]
     if decision == "accept":
         # best_id only moves on the eval surface the run started with (#762); also covers the conductor
         guard_eval_surface(ctx, "promote")
@@ -705,7 +725,7 @@ def prune(a, ctx):
     for h in digest.hyp_latest(run_dir):
         if h.get("candidate") == tag or h.get("id") == node.get("hypothesis_id"):
             hypotheses.append(run_dir, {**h, "status": "pruned"})
-    ctx.decision("prune", tag, reason=a.reason)
+    ctx.decision("prune", tag, rationale=a.reason, reason=a.reason)
     return 0, {"stage": "pruned", "reason": a.reason}
 
 
@@ -956,6 +976,8 @@ def finalize(a, ctx):
         out = {**flat, "champion": ctx.champion(), "completed_from_existing": True, "final": flat}
         _keep_rescore_mark(ctx, out)
         final_path.write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
+        ctx.decision("finalize", out["champion"], rationale=(a.reason or None), completed_from_existing=True)
+        write_dashboard_safe(run_dir)
         return 0, out
     champ = ctx.champion()
     d = digest.cand_dir(run_dir, champ)   # the committed snapshot: the bytes the finalize phase seals
@@ -1016,7 +1038,9 @@ def finalize(a, ctx):
         out["final"] = flat or so[-500:]
     _keep_rescore_mark(ctx, out)
     (ctx.root / "final.json").write_text(json.dumps(out, indent=2, default=str), encoding="utf-8")
-    ctx.decision("finalize", champ, verdict=(out.get("confirm") or {}).get("verdict_vs_seed"))
+    ctx.decision("finalize", champ, rationale=(a.reason or None),
+                 verdict=(out.get("confirm") or {}).get("verdict_vs_seed"))
+    write_dashboard_safe(run_dir)
     return 0, out
 
 
@@ -1059,6 +1083,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--confirm-fresh-only", action="store_true",
                    help="(default whenever cost_gating is on) gate the confirmation on the FRESH trials only; "
                         "the pooled verdict is recorded as secondary")
+    s.add_argument("--reason", metavar="TEXT", help="why you are stopping (shown as the stop rationale)")
     s.add_argument("--seal-anyway", metavar="REASON", help="seal test although the confirm gate did not accept (recorded)")
     s.add_argument("--over-budget", metavar="REASON")
     return p

@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import sys
+import types
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_digest_and_act_verbs import Sh, _act, _args, _run  # noqa: E402
+import act  # noqa: E402
 
 from cap_evolve import RunDir, graph  # noqa: E402
 from cap_evolve.constraints import check_constraints, parse_constraints  # noqa: E402
@@ -151,3 +153,72 @@ def test_the_conductor_refuses_a_cheating_or_broken_helper_before_any_rollout(mo
     assert cb.helper_refusal(_ON, clean, None) is None
     assert cb.helper_refusal({}, leaky, None) is None                                  # helpers off
     assert cb.helper_refusal({"helpers": {**_ON["helpers"], "gate": False}}, leaky, None) is None   # gate off
+
+
+# ---- #1079: prune/promote keep the candidate's real parent -----------------------------------
+
+def _parents_arg(cmd):
+    return cmd[cmd.index("--parents") + 1] if "--parents" in cmd else None
+
+
+def test_prune_passes_the_real_parent_not_the_champion_to_commit(tmp_path, capsys, monkeypatch):
+    rd, project, _, _ = _run(tmp_path)           # champion is "cur"
+    graph.append_node(rd, node_id="cand_1", parents=["seed"], status="proposed")
+    sh = Sh(**{"commit.py": (0, "{}", "")})
+    rc, _ = _act(monkeypatch, capsys, ["prune", "cand_1", "--reason", "r", *_args(rd, project)], sh)
+    assert rc == 0
+    assert _parents_arg(sh.cmd("commit.py")) == "seed"
+    assert graph.latest_node(rd, "cand_1")["parents"] == ["seed"]
+
+
+def test_built_from_falls_back_to_the_parent_file_then_nothing(tmp_path):
+    rd, project, work, _ = _run(tmp_path)
+    ctx = types.SimpleNamespace(run_dir=rd, work=lambda t: work / t)
+    assert act.built_from(ctx, "cand_1") == []
+    (work / ".parent_cand_1").write_text("cand_9\n")
+    assert act.built_from(ctx, "cand_1") == ["cand_9"]
+    graph.append_node(rd, node_id="cand_1", parents=["cand_3"], status="proposed")
+    assert act.built_from(ctx, "cand_1") == ["cand_3"]
+    graph.append_node(rd, node_id="cand_m", parents=["a", "b"], status="proposed")
+    assert act.built_from(ctx, "cand_m") == ["a", "b"]
+
+
+def test_promote_of_a_non_champion_parent_candidate_keeps_that_parent(tmp_path, capsys, monkeypatch):
+    from test_digest_and_act_verbs import _covered, _gate
+    rd, project, _, val = _run(tmp_path)
+    graph.append_node(rd, node_id="cand_1", parents=["seed"], status="proposed")
+    _covered(rd, val)
+    sh = Sh(**{"gate_check.py": _gate("accept"), "commit.py": (0, "{}", "")})
+    rc, _ = _act(monkeypatch, capsys, ["promote", "cand_1", *_args(rd, project)], sh)
+    assert rc == 0
+    assert _parents_arg(sh.cmd("commit.py")) == "seed"
+
+
+def _real_commit(cmd):
+    import subprocess
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+
+def test_prune_with_the_real_commit_script_records_the_built_from_parent_everywhere(tmp_path, capsys, monkeypatch):
+    from cap_evolve import dashboard, harness
+    rd, project, _, _ = _run(tmp_path)           # champion is "cur"
+    graph.append_node(rd, node_id="cand_1", parents=["seed"], status="proposed")
+    sh = Sh(**{"commit.py": _real_commit})
+    rc, out = _act(monkeypatch, capsys, ["prune", "cand_1", "--reason", "r", *_args(rd, project)], sh)
+    assert rc == 0, out
+    assert graph.latest_node(rd, "cand_1")["parents"] == ["seed"]
+    evs = [json.loads(ln) for ln in (rd.root / "events.jsonl").read_text().splitlines() if ln.strip()]
+    steps = [e for e in evs if e.get("candidate") == "cand_1" and "accept" in e and "parent_val" in e]
+    assert steps and steps[-1]["parent"] == "seed"
+    assert harness._parent_map(rd)["cand_1"] == "seed"
+    node = next(n for n in dashboard.reduce_run(rd)["graph"]["nodes"] if n["id"] == "cand_1")
+    assert node["parent"] == "seed"
+
+
+def test_prune_with_no_node_and_no_parent_file_keeps_the_champion(tmp_path, capsys, monkeypatch):
+    rd, project, _, _ = _run(tmp_path)          # cand_1 has a work dir but no graph node, no .parent file
+    sh = Sh(**{"commit.py": _real_commit})
+    rc, out = _act(monkeypatch, capsys, ["prune", "cand_1", "--reason", "r", *_args(rd, project)], sh)
+    assert rc == 0, out
+    assert graph.latest_node(rd, "cand_1")["parents"] == ["cur"]

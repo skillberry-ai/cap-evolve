@@ -1115,7 +1115,8 @@ def _read_evograph(root: Path) -> dict:
 
 
 #: run-level narrative files, in reading order — see harness.py's cross-iteration
-#: file-header comment (JOURNAL/INSIGHTS/META_INSIGHTS/FRAMEWORK_IMPROVEMENTS).
+#: file-header comment (JOURNAL/META_INSIGHTS/FRAMEWORK_IMPROVEMENTS). INSIGHTS.md is not
+#: written by core; it is listed so an older run dir that holds one still shows it.
 _NARRATIVE_FILES = (
     ("JOURNAL.md", "Journal — per-iteration handover"),
     ("INSIGHTS.md", "Insights — verified findings"),
@@ -3217,6 +3218,17 @@ def write_dashboard(run_dir) -> Path:
     # Write through the proven path, but hand back the caller's own (possibly relative)
     # spelling of it: `cap-evolve run` prints this in its JSON and compares runs by it.
     return Path(run_dir.root) / "dashboard.html"
+
+
+def write_dashboard_safe(run_dir) -> None:
+    """Write dashboard.html; a failure is logged as ``dashboard_write_failed`` and never raised."""
+    try:
+        write_dashboard(run_dir)
+    except Exception as e:  # noqa: BLE001
+        try:
+            run_dir.log_event("dashboard_write_failed", error=f"{type(e).__name__}: {e}"[:300])
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ---------------------------------------------------------------------------

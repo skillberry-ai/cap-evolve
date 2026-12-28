@@ -895,18 +895,20 @@ class Adapter(CapabilityAdapter):
         — for communicate misses — the un-stated computed value when derivable from
         the agent's own state. A tool-name-only signal is too coarse for the optimizer
         to localize a fix. Falls back to the tool-name message when a piece cannot be
-        safely derived. Deterministic on a fixed rollout.
+        safely derived. Deterministic on a fixed rollout. The text speaks for this ONE
+        trial ("Trial reward: ..."): core shows it under the task's mean reward, next to the
+        other trials' text.
         """
         if not reward_info:
             if reward >= 1.0:
-                return "Task fully solved (reward 1.0)."
+                return "This trial fully solved the task (reward 1.0)."
             return (
-                f"Task scored {reward:.3f}. No detailed check breakdown is available "
+                f"Trial scored {reward:.3f}. No detailed check breakdown is available "
                 "for this rollout."
             )
 
         facts = cls._user_profile_facts(meta)
-        lines: list[str] = [f"Task reward: {reward:.3f}."]
+        lines: list[str] = [f"Trial reward: {reward:.3f}."]
 
         # DB check (final environment state matches expectation).
         db_check = reward_info.get("db_check")

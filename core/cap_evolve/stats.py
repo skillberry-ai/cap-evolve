@@ -33,24 +33,28 @@ def stderr(xs: Sequence[float]) -> float:
 
 
 def combined_stderr(per_task_means: Sequence[float], per_task_stderrs: Sequence[float]) -> float:
-    """Total SE of the overall mean, mixing between-task and within-task error.
+    """SE of the overall mean when the tasks are a sample of the task population.
 
-    between-task: variance of the per-task means / n_tasks.
-    within-task:  mean of per-task squared SEs / n_tasks (each task mean already
-                  carries its own trial error).
+    The spread of the per-task means already holds each task's trial noise:
+    Var(task mean) = between-task variance + trial variance / k. So the SE of the
+    task means, ``stderr(means)``, is the whole SE (the clustered SE of Miller 2024,
+    "Adding Error Bars to Evals", arXiv:2411.00640). Adding the per-task SEs on top
+    counted the trial noise twice (issue #765).
+
+    Floor: ``sqrt(sum(se_i^2)) / n``, the SE of these same tasks re-measured with
+    fresh trials. It is never larger than the true population SE, but the sample
+    spread can fall below it by chance (two noisy tasks with equal means give a
+    spread of 0). The max of the two never exceeds the old sum-of-squares value,
+    and it changes smoothly with the data (no jump when one trial flips).
+    With one task the floor is the only measurable error.
     """
     means = list(per_task_means)
     ses = list(per_task_stderrs)
     n = len(means)
     if n == 0:
         return 0.0
-    between_var = 0.0
-    if n >= 2:
-        m = mean(means)
-        between_var = sum((x - m) ** 2 for x in means) / (n - 1)
-    between_se_sq = between_var / n
-    within_se_sq = sum(s * s for s in ses) / (n * n) if ses else 0.0
-    return math.sqrt(between_se_sq + within_se_sq)
+    trial_se = math.sqrt(sum(s * s for s in ses)) / n
+    return max(stderr(means), trial_se)
 
 
 def pass_k(trial_rewards: Sequence[float], k: int, threshold: float = 1.0) -> float | None:
