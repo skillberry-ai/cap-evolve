@@ -326,6 +326,22 @@ def test_annotation_reading_checks_redact_their_rationale():
     assert "evidence_fidelity ok" in fb
 
 
+def test_annotation_reading_checks_are_redacted_from_score_raw_too():
+    # Score.raw["per_judge"] (optimizer_visible_judges) lands in the optimizer's
+    # trajectories/ verbatim (harness.copy_rollout_for_optimizer) -- same leak as the
+    # feedback string, through a different path (#1091 follow-up).
+    pj = _all_pass()
+    pj["classification_signal"] = {"value": True, "rationale": "misfiled as SECRET-GOLD-LABEL"}
+    pj["needs_attention_expectation"] = {"value": True, "rationale": "expected SECRET-GOLD-LABEL"}
+    pj["revision_coverage"] = {"value": True, "rationale": "covered SECRET-GOLD-LABEL"}
+    visible = A.optimizer_visible_judges(pj)
+    assert "SECRET-GOLD-LABEL" not in json.dumps(visible)
+    for name in ("classification_signal", "needs_attention_expectation", "revision_coverage"):
+        assert visible[name]["value"] is True and "rationale" not in visible[name]
+    # a check that doesn't read annotations keeps its rationale
+    assert visible["evidence_fidelity"]["rationale"] == "evidence_fidelity ok"
+
+
 def test_format_feedback_labels_a_judge_not_in_any_reward_tuple():
     # a judge upstream defines that the adapter lists in no reward tuple (e.g. a newer
     # config's needs_attention_source_recorded) must say so, or the optimizer chases it
