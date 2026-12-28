@@ -88,6 +88,11 @@ All notable changes to cap-evolve are documented here. The format follows
     write is wrong, so action-check lines are dropped instead of printed as a clue.
   - `examples/sierra_airline/blackbox`: the extra-fields message says "your last call" when every call to the
     tool was refused, instead of misnaming it "your last accepted call".
+- `harness.evaluate_candidate(split="test")` is no longer callable outside `finalize` (#361). It
+  raises `TestSealError` unless the caller passes the private `_finalize=True` that only
+  `harness.finalize` passes; before, any other caller could observe the held-out split without
+  burning the seal, and the orphaned rollouts then permanently blocked the run's real finalize
+  (`rundir.begin_test_attempt` could not tell that apart from a finalize that died mid-score).
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

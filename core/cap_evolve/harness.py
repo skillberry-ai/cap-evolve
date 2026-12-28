@@ -41,7 +41,7 @@ from .loop import SplitResult, aggregate_scores, has_valid_trials, pool_split_re
 from . import coverage as coverage_mod
 from . import gatecfg
 from .rundir import BudgetExhausted, RunDir, _atomic_write
-from .splits import Splits, make_pooled_partition, make_splits
+from .splits import Splits, TestSealError, make_pooled_partition, make_splits
 from .trials import candidate_scope, run_trials_pool
 from .types import NON_CAPABILITY_DIRS, Rollout, Score, Task
 
@@ -465,12 +465,24 @@ def evaluate_candidate(
     fixed_seeds: bool = False,
     errored_policy: str | None = None,
     budget_reserve: bool | None = None,
+    _finalize: bool = False,
 ) -> SplitResult:
     """``_evaluate_candidate`` behind an optional budget reservation (``budget_reserve``, see
     ``resolve_budget_reserve``). The test split is never reserved: finalize must always be able to score.
 
+    ``split="test"`` is refused unless ``_finalize=True`` (#361): the held-out set may only be
+    observed through ``finalize``, which is the one caller that passes it. Scoring test any other
+    way leaves rollouts on disk without burning the seal, and that orphaned state then makes
+    ``rundir.begin_test_attempt`` refuse the run's real finalize (it cannot tell "test was scored
+    out of band" from "a finalize died after scoring but before committing").
+
     Raises ``rundir.BudgetExhausted`` BEFORE any rollout when the reservation does not fit; a failed
     evaluation refunds it; a successful one converts it into spend atomically."""
+    if split == "test" and not _finalize:
+        raise TestSealError(
+            "evaluate_candidate(split='test') may only be called by finalize: the held-out set "
+            "must be observed through finalize's sealed path, never read out of band. Call "
+            "harness.finalize(...) instead.")
     kw = dict(run_dir=run_dir, split=split, n_trials=n_trials, ks=ks, tag=tag, base_seed=base_seed,
               workers=workers, ids=ids, trial_offset=trial_offset, fixed_seeds=fixed_seeds,
               errored_policy=errored_policy)
@@ -6607,7 +6619,7 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
         result = SplitResult.from_dict(reused["test"])
     else:
         result = evaluate_candidate(adapter, best_dir, run_dir=run_dir, split="test",
-                                    n_trials=n_trials, ks=ks, tag="FINAL")
+                                    n_trials=n_trials, ks=ks, tag="FINAL", _finalize=True)
     payload = {"test": result.to_dict(), "best_id": run_dir.best_id}
     if reused:
         payload["seed_test_reused_from"] = reused["prior_run_dir"]
@@ -6620,7 +6632,7 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
             base = SplitResult.from_dict(reused["test"])
         else:
             base = evaluate_candidate(adapter, baseline_dir, run_dir=run_dir, split="test",
-                                      n_trials=n_trials, ks=ks, tag="FINAL_seed")
+                                      n_trials=n_trials, ks=ks, tag="FINAL_seed", _finalize=True)
         payload["test_baseline"] = base.to_dict()
         payload["baseline_id"] = "seed"
         payload["test_delta"] = round(result.reward - base.reward, 6)
