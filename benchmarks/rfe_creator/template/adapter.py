@@ -125,6 +125,10 @@ QUALITY_WEIGHTS = {"quality": 3.0, "revision_quality": 1.0}   # "quality" = the 
 # cases are built to test cost more than the always-applicable consistency checks.
 KEY_CHECKS = ("classification_signal", "needs_attention_expectation", "revision_coverage",
               "evidence_fidelity")
+# These checks read the gold annotation and may quote it (e.g. the expected classification)
+# in their rationale (#1091). Redacted by default in format_feedback(), agent-eval-harness
+# style: only the PASS/FAIL label reaches the optimizer, never the rationale text.
+ANNOTATION_READING_CHECKS = ("classification_signal", "needs_attention_expectation", "revision_coverage")
 KEY_CHECK_FACTOR, OTHER_CHECK_FACTOR = 0.85, 0.95
 GATE_FACTOR = 0.5   # a broken pipeline halves the reward instead of zeroing it, so the case still ranks
 
@@ -259,7 +263,10 @@ def format_feedback(per_judge: dict, quality_judge: str, annotations: dict, comp
             note = " (not applicable to this case; not in the reward)"
         else:
             note = ""
-        body = str(rec.get("error") or rec.get("rationale") or "").strip()
+        if name in ANNOTATION_READING_CHECKS and not rec.get("error"):
+            body = ""
+        else:
+            body = str(rec.get("error") or rec.get("rationale") or "").strip()
         out.append(f"### {label(name, rec)}{note}\n{body}")
     return "\n\n".join(out)
 

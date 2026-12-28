@@ -71,6 +71,10 @@ All notable changes to cap-evolve are documented here. The format follows
 - Kept from #880: the diversity gate compares ADDED lines, a P2 job gets one in-thread retry, tau2 native-sim result files are named by
   process, thread and a random suffix.
 ### Fixed
+- rfe_creator (#1091): `classification_signal`, `needs_attention_expectation` and `revision_coverage` read the
+  gold annotation and may quote it in their rationale (e.g. the expected classification). `format_feedback` now
+  redacts their rationale, keeping only the PASS/FAIL label, so the optimizer's feedback (`val` split by default)
+  never sees the gold value. Other checks keep their rationale unchanged.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters
