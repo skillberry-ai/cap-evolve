@@ -679,8 +679,10 @@ def test_packaged_scaffold_matches_the_repo_scaffold():
     def walk(d):
         return sorted(str(p.relative_to(d)) for p in d.rglob("*")
                       if p.is_file() and "__pycache__" not in p.parts)
-    assert walk(a) == walk(b)
-    assert all(filecmp.cmp(a / r, b / r, shallow=False) for r in walk(a))
+    fix = f"re-sync: cp -R {b}/. {a}/   (benchmarks/_scaffold/project is the source)"
+    assert walk(a) == walk(b), f"file lists differ; {fix}"
+    differ = [r for r in walk(a) if not filecmp.cmp(a / r, b / r, shallow=False)]
+    assert not differ, f"{differ} differ; {fix}"
 
 
 def _fake_install(tmp_path, monkeypatch):
@@ -743,20 +745,13 @@ def test_every_scaffold_file_matches_a_package_data_glob():
     files = [str(p.relative_to(pkg)) for p in root.rglob("*")
              if p.is_file() and "__pycache__" not in p.parts]
     assert files
-    for f in files:
-        assert any(_glob_matches(f, g) for g in globs), f
-
-
-def _glob_matches(rel: str, glob: str) -> bool:
-    """Setuptools rules: `*` never crosses a `/`, so parts must line up."""
-    import fnmatch
-    a, b = rel.split("/"), glob.split("/")
-    return len(a) == len(b) and all(fnmatch.fnmatchcase(x, y) for x, y in zip(a, b))
-
-
-def test_package_data_glob_does_not_cross_directories():
-    assert _glob_matches("_scaffold/project/a/b.py", "_scaffold/project/*/*")
-    assert not _glob_matches("_scaffold/project/a/b/c.py", "_scaffold/project/*/*")
+    # setuptools expands package-data with glob.glob(recursive=True), so use it as the oracle:
+    # `*` never crosses a `/`, and it skips dot-files.
+    import glob
+    shipped = {str(Path(m).relative_to(pkg)) for g in globs
+               for m in glob.glob(str(pkg / g), recursive=True)}
+    missing = [f for f in files if f not in shipped]
+    assert not missing, f"not in the wheel (add a package-data glob): {missing}"
 
 
 def test_template_not_found_hint_names_no_pypi_package():
