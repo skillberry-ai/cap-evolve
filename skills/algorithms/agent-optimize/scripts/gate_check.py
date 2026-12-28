@@ -277,7 +277,8 @@ def main(argv=None) -> int:
                                 objectives.load_trials(run_dir, args.candidate,
                                                        min_trial=args.candidate_min_trial)),
                   reward_gated_cfg=objectives.cfg_from_spec(spec),
-                  cost_gating=objectives.cost_gating_enabled(spec))
+                  cost_gating=objectives.cost_gating_enabled(spec),
+                  candidate_id=args.candidate)   # #1038: lets gate.decide count this candidate's looks
     try:
         d = decide(cur.reward, cand.reward, split="val", mode=args.mode, k_se=args.k_se,
                    candidate_stderr=cand.stderr, current_stderr=cur.stderr,

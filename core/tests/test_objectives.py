@@ -293,6 +293,29 @@ def test_ablation_off_falls_back_to_the_legacy_mode_and_never_enters_reward_gate
         gate.decide(0.5, 0.6, mode="reward_gated")
 
 
+def test_a_candidate_re_evaluated_past_looks_is_refused_as_indecisive(tmp_path):
+    """#1038: nothing enforced ``looks`` in production -- a caller that re-ran one candidate more
+    than ``looks`` times voided the false-accept bound. ``gate.decide`` now keeps a per-candidate
+    re-evaluation counter (persisted on ``run_dir`` so it survives across separate ``gate_check.py``
+    subprocess calls) and returns ``indecisive`` once a candidate's re-evaluations pass ``looks``."""
+    from cap_evolve import RunDir
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="looks")
+    P, C = _superior(1.02)   # reward superior, cheap matched cost -> accepted every time on its own
+    cfg = ob.GateCfg(looks=2)
+    for _ in range(2):
+        d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
+                         reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_x")
+        assert d.accept and not d.indecisive
+    for _ in range(3):       # the 3rd+ re-evaluation exceeds looks=2
+        d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
+                         reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_x")
+        assert d.indecisive and not d.accept
+    # a different candidate gets its own budget
+    d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
+                     reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_y")
+    assert d.accept and not d.indecisive
+
+
 def test_legacy_decision_dict_is_unchanged():
     d = gate.decide(0.5, 0.6, mode="paired", paired_deltas=[0.1, 0.2, 0.15]).to_dict()
     assert "evidence" not in d and "tradeoff" not in d

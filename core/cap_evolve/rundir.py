@@ -478,6 +478,21 @@ class RunDir:
             st["unfunded"] = str(why)[:300]
             self._write_state(st)
 
+    def count_reward_gated_look(self, candidate_id: str) -> int:
+        """Count one re-evaluation of ``candidate_id`` under ``gate.decide(mode="reward_gated")``
+        (#1038). ``objectives.decide_reward_gated`` is pure and never counts its own re-runs — its
+        false-accept bound only holds if the caller re-evaluates one candidate at most ``looks``
+        times, and nothing enforced that. Persisted in ``state.json`` (locked RMW, like
+        ``mark_unfunded``) so the count survives across the separate ``gate_check.py`` subprocess
+        calls each re-evaluation runs as. Returns the new count (1 on the first look)."""
+        with _file_lock(self._state_lock):
+            st = self._read_state()
+            looks = dict(st.get("reward_gated_looks") or {})
+            looks[candidate_id] = int(looks.get(candidate_id, 0)) + 1
+            st["reward_gated_looks"] = looks
+            self._write_state(st)
+            return looks[candidate_id]
+
     def _sealed_quarantine(self) -> Path | None:
         """Where the quarantine lives once a split is sealed (``seal_split``): its ids are that split's, so
         they stay out of state.json. ``None``: in state.json, as always."""

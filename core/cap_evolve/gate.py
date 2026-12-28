@@ -240,6 +240,7 @@ def decide(
     reward_gated_cfg=None,
     cost_gating: bool = True,
     legacy_mode: str = "paired",
+    candidate_id: str | None = None,
 ) -> GateDecision:
     """Decide whether to accept the candidate — see ``_verdict`` for the statistics.
 
@@ -264,10 +265,32 @@ def decide(
     runs show tasks flipping 1.0 → 0.0 between two BYTE-IDENTICAL control replicates. The
     per-task ``2·SE`` bar in ``harness.move_is_resolved`` removes the worst of that, not all
     of it. So: measure and surface always, veto only on request.
+
+    ``candidate_id`` (``mode="reward_gated"`` only, #1038): the one point every caller of this
+    gate mode passes through, so the ``looks`` limit documented in ``objectives.decide_reward_gated``
+    is enforced here rather than left to each caller. With ``run_dir`` also given, each call counts
+    as one more re-evaluation of this candidate (``run_dir.count_reward_gated_look``, persisted so
+    it survives the separate ``gate_check.py`` subprocess each re-run is); once that count passes
+    ``reward_gated_cfg.looks`` the verdict is ``indecisive`` without even running the statistics —
+    the false-accept bound no longer holds past that many looks. Without ``candidate_id``/``run_dir``
+    (a direct caller with no durable identity, e.g. a unit test) nothing is counted, as before.
     """
     if mode == "reward_gated" and not cost_gating:
         # ablation ``optimizer.ablation.cost_gating: false``: the reward_gated code is never entered.
         mode = legacy_mode
+    if mode == "reward_gated" and run_dir is not None and candidate_id is not None:
+        from . import objectives as _obj
+        cfg = reward_gated_cfg or _obj.GateCfg()
+        look = run_dir.count_reward_gated_look(candidate_id)
+        if look > cfg.looks:
+            d = GateDecision(
+                accept=False, delta=0.0, indecisive=True,
+                reason=(f"reward_gated[indecisive] candidate {candidate_id!r} re-evaluated "
+                        f"{look} times, past looks={cfg.looks} — refusing to judge further: "
+                        "the false-accept bound only holds for at most `looks` re-runs"))
+            d.broke = [str(t) for t in (broke or [])]
+            d.fixed = [str(t) for t in (fixed or [])]
+            return d
     d = _verdict(current_val, candidate_val, split=split, mode=mode, k_se=k_se,
                  candidate_stderr=candidate_stderr, current_stderr=current_stderr,
                  threshold=threshold, paired_deltas=paired_deltas,

@@ -149,6 +149,15 @@ All notable changes to cap-evolve are documented here. The format follows
   being set), permanently orphaning the manifest and making the new finalize check refuse a clean
   run as tampered. A move that still fails is logged (`private_dir_migration_incomplete`), not
   swallowed.
+- `reward_gated`'s `looks` limit is now enforced (#1038): nothing in production counted a
+  candidate's re-evaluations, so a caller that re-ran one candidate more than `looks` times voided
+  the gate's false-accept bound with no record of it. `gate.decide` now keeps a per-candidate
+  re-evaluation counter, persisted on `run_dir` so it survives the separate `gate_check.py`
+  subprocess each re-run is, and returns `indecisive` once a candidate's count passes
+  `reward_gated_cfg.looks` — the one point every `reward_gated` caller passes through.
+  `gate_check.py` forwards the candidate tag as its id. Corrected the stale "nothing counts
+  re-runs" wording this left in `act.py`'s `judge()` docstring and in `objectives.py`'s module
+  docstring.
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

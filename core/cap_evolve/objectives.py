@@ -19,9 +19,10 @@ Sequential validity: the verdict is re-run as trials grow (indecisive -> grow). 
 (reward superior; cost win) must clear ``z_accept = Z(1 - alpha_accept / (branches * looks))`` -- a
 one-sided Bonferroni split of ``alpha_accept`` (0.05) over ``looks`` (8) evaluations and the accept
 branches that are on: 1 without a cost objective (z = 2.50), 2 with one (z = 2.73). So the cumulative false-accept rate over up to ``looks`` re-evaluations is <= alpha_accept by the
-union bound -- IF the caller re-evaluates one candidate at most ``looks`` times. This module is
-pure and does NOT count looks: nothing here enforces the limit, so past ``looks`` re-runs the
-bound no longer holds (the caller owns the count). ``looks`` is kept at the real maximum: trials
+union bound -- IF the candidate is not re-evaluated more than ``looks`` times. This module is
+pure and does NOT count looks itself: ``gate.decide`` does, with a per-candidate counter that
+returns ``indecisive`` once a candidate's re-evaluations pass ``looks`` (see ``gate.py``, #1038).
+``looks`` is kept at the real maximum: trials
 per task grow 1 -> 8, i.e. 7 checkpoints (2..8), tested on byte-identical null pairs. Cost-per-
 success and overall cost must also be confidently NOT worse (upper confidence bound), and a
 candidate whose cost was not recorded is INDECISIVE (missing cost is not free).
