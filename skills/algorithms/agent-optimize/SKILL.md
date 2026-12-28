@@ -148,7 +148,7 @@ rollout. Without the flag, nothing here runs and the loop below is unchanged.
 ## Finalize (once)
 
 ```bash
-python "$A/act.py" finalize --run-dir "$R" --project "$P" --n-confirm 3
+python "$A/act.py" finalize --run-dir "$R" --project "$P" --n-confirm 3 --reason "<why you stop>"
 python "$S/phases/report/scripts/run.py" --run-dir "$R"
 ```
 
