@@ -7,7 +7,7 @@
 #
 # No reward: here. The adapter composes the scalar reward itself from the per-judge
 # verdicts (benchmarks/rfe_creator/template/adapter.py compose_reward); the eval config's
-# own reward: block is only recorded (raw.harness_reward), so a formula here would change
+# own reward: block is ignored (not even recorded in Score.raw), so a formula here would change
 # nothing cap-evolve optimizes.
 models:
   skill: aws/claude-haiku-4-5
