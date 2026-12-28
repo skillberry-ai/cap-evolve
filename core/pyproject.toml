@@ -37,7 +37,7 @@ packages = ["cap_evolve"]
 # package (synthetic numbers — see cap_evolve.tui.DEMO_BANNER). Data files only, so
 # the zero-dependency promise above is untouched.
 [tool.setuptools.package-data]
-cap_evolve = ["demo_session/*"]
+cap_evolve = ["demo_session/*", "_scaffold/project/*", "_scaffold/project/*/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -24,7 +24,8 @@ Follow `next`; pass `reason` on to the user. Two things the JSON cannot say for 
 - On a fresh request go through `intake`, and if an input it needs is missing, ask the
   user for it rather than inventing one (`intake` owns that rule).
 - An existing run is never restarted from zero: interrupted → `cap-evolve run --resume`;
-  sealed and the user wants another attempt → `cap-evolve run --reuse-baseline <run dir>`.
+  sealed and the user wants another attempt → `cap-evolve run --reuse-baseline <run dir>`
+  (a pooled run can't reuse a baseline yet: use plain `cap-evolve run --spec`, which scores the seed again).
 
 ## Three ways to run — `orchestrate` has the detail
 1. **Phase chain** — `/cap-evolve:<phase>` turn by turn, so each step is inspected.

@@ -579,29 +579,51 @@ def _is_control_event(ev: dict) -> bool:
                 or str(ev.get("tag") or "").startswith(_CONTROL_TAG_PREFIX))
 
 
-def _algorithm_from_spec(root: Path) -> str | None:
-    """``algorithm_skill`` from the sibling project spec, or None.
+def _run_spec(root: Path) -> dict:
+    """The spec THIS run started with, as a dict (``{}`` when none is readable).
+
+    One way to find a run's spec for the whole dashboard: ``specfile.spec_for_run`` reads
+    the file named by the ``spec_resolved``/``run_config`` event. Only when the run logged
+    no such spec (an older run dir) does it fall back to the sibling
+    ``<base>/project/capevolve.yaml`` (or a ``capevolve.yaml`` under the run dir itself).
+    A viewer must not write into the run, so ``warn=False``.
+    """
+    try:
+        from types import SimpleNamespace
+        from . import specfile
+        run = SimpleNamespace(events_path=root / "events.jsonl")
+        spec = specfile.spec_for_run(run, _find_project_dir(root), warn=False)
+        return spec if isinstance(spec, dict) else {}
+    except Exception:  # noqa: BLE001 - a viewer never crashes on a bad spec
+        return {}
+
+
+def _spec_value(root: Path, key: str, spec: dict | None = None) -> str | None:
+    """``key`` from the run's own spec as a non-empty string, or None.
+
+    Reads only the spec the run really started with (see ``_run_spec``): if that spec
+    lacks the key, the answer is None and the caller applies the key's default. It never
+    falls through to another spec, such as the project's ``capevolve.yaml``. Pass ``spec``
+    to reuse an already-read spec.
+    """
+    if spec is None:
+        spec = _run_spec(root)
+    val = spec.get(key)
+    if val is None or isinstance(val, (dict, list)):
+        return None
+    val = str(val).strip()
+    return val or None
+
+
+def _algorithm_from_spec(root: Path, spec: dict | None = None) -> str | None:
+    """``algorithm_skill`` from the run's own spec, or None.
 
     A run dir does not record which algorithm produced it, so a free-form agent run
-    (which emits no algorithm-specific event) has no marker in its log. The project
-    spec that launched it sits next to the run dir (``<base>/project/capevolve.yaml``)
-    and is real evidence — read, never guessed. Flat ``key: value`` only, matching the
-    zero-dependency reader the rest of the codebase uses.
+    (which emits no algorithm-specific event) has no marker in its log. The spec the run
+    started with (``spec_resolved``/``run_config`` event) is real evidence. Only a run with
+    no logged spec falls back to ``<base>/project/capevolve.yaml``. Read, never guessed.
     """
-    for spec in (_safe_subpath(root.parent, "project", "capevolve.yaml"),
-                 _safe_subpath(root, "capevolve.yaml")):
-        if spec is None or not spec.is_file():
-            continue
-        try:
-            for line in spec.read_text(encoding="utf-8").splitlines():
-                if line.startswith("algorithm_skill:"):
-                    val = line.split(":", 1)[1].split("#", 1)[0].strip().strip("'\"")
-                    if val:
-                        return val
-        except (OSError, UnicodeDecodeError):
-            # unreadable or not UTF-8: treat it like a missing spec, never crash
-            continue
-    return None
+    return _spec_value(root, "algorithm_skill", spec)
 
 #: How long the event log may be silent before a non-finalized run stops counting as
 #: running. A real iteration can take tens of minutes (see run_wide: 25-min optimizer
@@ -697,22 +719,13 @@ def _objectives_from_run(run_dir, root: Path) -> list[dict] | None:
     return None
 
 
-def _orchestration_mode(root: Path) -> str | None:
-    """``orchestration_mode`` from the sibling project spec (``agent`` / ``deterministic``)."""
-    for spec in (_safe_subpath(root.parent, "project", "capevolve.yaml"),
-                 _safe_subpath(root, "capevolve.yaml")):
-        if spec is None or not spec.is_file():
-            continue
-        try:
-            for line in spec.read_text(encoding="utf-8").splitlines():
-                if line.startswith("orchestration_mode:"):
-                    val = line.split(":", 1)[1].split("#", 1)[0].strip().strip("'\"")
-                    if val:
-                        return val
-        except (OSError, UnicodeDecodeError):
-            # unreadable or not UTF-8: treat it like a missing spec, never crash
-            continue
-    return None
+def _orchestration_mode(root: Path, spec: dict | None = None) -> str | None:
+    """``orchestration_mode`` (``agent`` / ``deterministic``) from the run's own spec.
+
+    None when that spec does not set it (the default, deterministic, then applies). The
+    project's ``capevolve.yaml`` is consulted only when the run logged no spec at all.
+    """
+    return _spec_value(root, "orchestration_mode", spec)
 
 
 def _paid_calls(spent, evaluations: list) -> int:
@@ -1102,7 +1115,8 @@ def _read_evograph(root: Path) -> dict:
 
 
 #: run-level narrative files, in reading order — see harness.py's cross-iteration
-#: file-header comment (JOURNAL/INSIGHTS/META_INSIGHTS/FRAMEWORK_IMPROVEMENTS).
+#: file-header comment (JOURNAL/META_INSIGHTS/FRAMEWORK_IMPROVEMENTS). INSIGHTS.md is not
+#: written by core; it is listed so an older run dir that holds one still shows it.
 _NARRATIVE_FILES = (
     ("JOURNAL.md", "Journal — per-iteration handover"),
     ("INSIGHTS.md", "Insights — verified findings"),
@@ -1500,6 +1514,7 @@ def reduce_run(run_dir) -> dict:
     tasks = [pt["task_id"] for pt in base_val_obj.get("per_task", [])]
 
     kinds = {str(e.get("kind") or "") for e in events}
+    run_spec = _run_spec(root)  # read once; shared by the algorithm and status lookups
     # An algorithm-specific event kind is the strongest evidence; the project spec that
     # launched the run is the fallback (a free-form agent run emits no marker). Both are
     # read from the run's own artifacts — never inferred from the run name.
@@ -1519,7 +1534,7 @@ def reduce_run(run_dir) -> dict:
     # ``run_config`` event), never an override of an algorithm already known from
     # ``run_config``/events.
     if algorithm is None:
-        from_spec = _algorithm_from_spec(root)
+        from_spec = _algorithm_from_spec(root, run_spec)
         if from_spec:
             algorithm, algorithm_source = from_spec, "capevolve.yaml"
         elif has_wiki:
@@ -2053,6 +2068,11 @@ def reduce_run(run_dir) -> dict:
         _ov_count = int((_ov or {}).get("count") or 1)
     except (TypeError, ValueError):
         _ov_count = 1
+
+    try:
+        _reuse_n = int(final.get("test_reuse_count") or 0)
+    except (TypeError, ValueError):
+        _reuse_n = 0
 
     # --- per-iteration cost/time (optimizer vs runner), intake row ------
     # Time is ALWAYS available (optimizer_seconds + runner seconds per step);
@@ -2826,7 +2846,7 @@ def reduce_run(run_dir) -> dict:
     heartbeat = _read_json(_safe_subpath(root, "host/heartbeat.json")) or None
     status, status_reason = _derive_status(
         events=events, now=now, budget=(run_dir.budget if sp is not None else None),
-        spent=sp, agent_mode=(_orchestration_mode(root) == "agent"),
+        spent=sp, agent_mode=(_orchestration_mode(root, run_spec) == "agent"),
         has_candidates=len(nodes) > 1, has_baseline=baseline_val is not None,
         heartbeat=heartbeat, run_dir=run_dir)
     ts = [float(e["t"]) for e in events if isinstance(e.get("t"), (int, float))]
@@ -2902,6 +2922,7 @@ def reduce_run(run_dir) -> dict:
         "test_delta": final.get("test_delta"),
         "test_sealed": sealed,
         **({"test_rescore_override": {"used": True, "count": _ov_count}} if _ov else {}),
+        **({"test_reuse_count": _reuse_n} if _reuse_n > 0 else {}),
         # Sealed-test per-task rewards for the best candidate and for the seed, so the
         # test split can be shown the same way the val TaskMatrix already shows val
         # (#575): per finalize()'s payload, ``test`` is the best candidate's SplitResult
@@ -3197,6 +3218,17 @@ def write_dashboard(run_dir) -> Path:
     # Write through the proven path, but hand back the caller's own (possibly relative)
     # spelling of it: `cap-evolve run` prints this in its JSON and compares runs by it.
     return Path(run_dir.root) / "dashboard.html"
+
+
+def write_dashboard_safe(run_dir) -> None:
+    """Write dashboard.html; a failure is logged as ``dashboard_write_failed`` and never raised."""
+    try:
+        write_dashboard(run_dir)
+    except Exception as e:  # noqa: BLE001
+        try:
+            run_dir.log_event("dashboard_write_failed", error=f"{type(e).__name__}: {e}"[:300])
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -3511,8 +3543,8 @@ function dsecs(v){v=Math.max(0,Math.round(v||0));if(v<60)return v+'s';
        (S.test_delta!=null||S.test_baseline_reward!=null)
          ?((S.test_delta!=null?(S.test_delta>0?'+':'')+S.test_delta.toFixed(3)+' vs seed ':'')+
            (S.test_baseline_reward!=null?fmt(S.test_baseline_reward):'')+
-           (S.test_sealed?(S.test_rescore_override?' · re-scored '+S.test_rescore_override.count+' time(s)':' · sealed once'):''))
-         :(S.test_sealed?(S.test_rescore_override?'re-scored '+S.test_rescore_override.count+' time(s)':'sealed once'):'not finalized')),
+           (S.test_sealed?(S.test_rescore_override?' · re-scored '+S.test_rescore_override.count+' time(s)':(S.test_reuse_count?'':' · sealed once'))+(S.test_reuse_count?' · already scored by '+S.test_reuse_count+' other run(s)':''):''))
+         :(S.test_sealed?(S.test_rescore_override?'re-scored '+S.test_rescore_override.count+' time(s)':(S.test_reuse_count?'':'sealed once'))+(S.test_reuse_count?(S.test_rescore_override?' · ':'')+'already scored by '+S.test_reuse_count+' other run(s)':''):'not finalized')),
     kp('candidates',c.total-(c.seed||0),'',
        `${c.accepted} accept · ${c.rejected} reject · ${c.indecisive||0} indecisive · ${c.failed} no-measure`),
     kp('frontier',S.frontier,'','gated leaves with no accepted child'),
@@ -3567,8 +3599,11 @@ function dsecs(v){v=Math.max(0,Math.round(v||0));if(v<60)return v+'s';
   if(sp)s.append($('p',{class:'muted num',style:'margin:10px 0 0',
     text:`splits · train ${sp.train??'—'} · val ${sp.val??'—'} · test ${sp.test??'—'}`+
          (sp.seed!=null?` · seed ${sp.seed}`:'')+
-         (S.test_rescore_override
-           ?'   —   val decides selection; WARNING: the test split was re-scored '+S.test_rescore_override.count+' time(s) (seal override), so it is not a single clean held-out score.'
+         ((S.test_rescore_override||S.test_reuse_count)
+           ?'   —   val decides selection; '+
+             (S.test_rescore_override?'WARNING: the test split was re-scored '+S.test_rescore_override.count+' time(s) (seal override), so it is not a single clean held-out score.':'')+
+             (S.test_rescore_override&&S.test_reuse_count?' ':'')+
+             (S.test_reuse_count?'WARNING: this test split was already scored by '+S.test_reuse_count+' other run(s), so it is not a first, clean held-out score.':'')
            :'   —   val decides selection; test is scored exactly once and never optimized against.')}));
 })();
 

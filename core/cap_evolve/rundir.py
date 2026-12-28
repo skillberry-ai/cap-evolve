@@ -22,10 +22,12 @@ accounting can't be bypassed by a skill. Pure stdlib.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,7 +44,9 @@ def _atomic_write(path: Path, text: str) -> None:
     partial one. ``fsync`` before the replace so the bytes are durable first.
     """
     path = Path(path)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    # Unique per call (not only per process): two threads writing the same file at once
+    # must not share a temp file, or one's replace moves it away under the other.
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{uuid.uuid4().hex}")
     try:
         with tmp.open("w", encoding="utf-8") as f:
             f.write(text)
@@ -210,6 +214,68 @@ class Spent:
                    float(d.get("intake_usd") or 0.0), int(d.get("intake_tokens") or 0),
                    float(d.get("intake_seconds") or 0.0), float(d.get("best_val") or 0.0),
                    float(d.get("usersim_usd") or 0.0))
+
+
+def reuse_baseline_error(path: Path):
+    """Why ``path`` cannot be used for --reuse-baseline, or None when it can.
+
+    Shared by ``cap-evolve run`` and the baseline phase script, so both fail the
+    same way (and before any run dir exists) on a bad prior-run path.
+    """
+    path = Path(path)
+    if not path.is_dir():
+        return f"--reuse-baseline: {path} is not a run dir (no such directory)"
+    for name in ("splits.json", "baseline.json"):
+        if not (path / name).is_file():
+            return f"--reuse-baseline: {path} is not a run dir (no {name})"
+    return None
+
+
+def missing_resume_error(base: Path, ts: str):
+    """Why ``--resume`` cannot reopen ``run_<ts>`` under ``base``, or None when it can.
+
+    A mistyped --run-ts must not quietly start a brand-new run (new split, paid
+    baseline, full budget), so callers stop on this message instead.
+    """
+    base = Path(base)
+    # A dir with no state.json is a torn create (the process stopped between mkdir and
+    # writing state.json). RunDir.create(exist_ok=True) initializes a fresh state into
+    # it on purpose, so --resume may continue it; only a missing dir is an error.
+    if (base / f"run_{ts}").is_dir():
+        return None
+    existing = sorted(p.name for p in base.glob("run_*") if (p / "state.json").is_file())
+    hint = (f"; existing runs: {', '.join(existing)}" if existing
+            else "; no run_* exists there yet")
+    return f"--resume: no run named run_{ts} under {base}{hint}"
+
+
+def existing_run_error(base: Path, ts):
+    """Why a fresh run cannot use ``run_<ts>`` under ``base``, or None when it can.
+
+    Without --resume, ``RunDir.create`` would raise FileExistsError on a run dir that
+    is already there; callers stop on this plain message instead of a traceback.
+    """
+    if not ts:
+        return None
+    base = Path(base)
+    run = base / f"run_{ts}"
+    if run.is_dir() and not (run / "state.json").is_file():
+        return (f"run_{ts} exists under {base} but has no state.json (a run that stopped "
+                f"while it was being created); pass --resume to start it fresh in that "
+                f"dir, delete it, or pick another --run-ts")
+    if run.exists():
+        return (f"run_{ts} already exists under {base}; pass --resume to continue it, "
+                f"or pick another --run-ts")
+    return None
+
+
+def baseline_already_ran(base: Path, ts) -> bool:
+    """True when ``run_<ts>`` under ``base`` already has its baseline (baseline.json).
+
+    On --resume such a run skips the baseline step and never reads reuse_baseline,
+    so the reuse check must not block it (the prior run dir may be gone by now).
+    """
+    return bool(ts) and (Path(base) / f"run_{ts}" / "baseline.json").is_file()
 
 
 def _allow_test_rescore() -> bool:
@@ -862,7 +928,45 @@ class RunDir:
             splits.mark_test_used()  # raises TestSealError if already used (double commit)
             self.write_splits(splits)
         self._mark_final_with_overrides()
+        self._record_test_reuse(splits)
         return splits
+
+    def _record_test_reuse(self, splits: Splits) -> None:
+        """Warn (never refuse) when another run folder already scored the same test ids.
+
+        Keeps ``test_ledger.jsonl`` beside the runs; logs a ``test_reuse`` event and stamps
+        ``test_reuse_count`` (only when > 0) into final.json.
+        """
+        try:
+            th = hashlib.sha256(json.dumps(sorted(map(str, splits.test))).encode()).hexdigest()
+            ledger = self.root.parent / "test_ledger.jsonl"
+            earlier: list = []
+            # Read and append under one lock hold, so two runs finalizing together each see the other.
+            # An empty test split scored nothing: no ledger entry, no warning (count 0).
+            with _file_lock(self.root.parent / "test_ledger.lock"):
+                if splits.test and ledger.is_file():
+                    for line in ledger.read_text(encoding="utf-8").splitlines():
+                        try:
+                            e = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(e, dict) and e.get("test_hash") == th and e.get("run") != self.root.name:
+                            earlier.append(e["run"])
+                if splits.test:
+                    with ledger.open("a", encoding="utf-8") as f:
+                        f.write(json.dumps({"test_hash": th, "run": self.root.name, "time": time.time()}) + "\n")
+            earlier = sorted(set(earlier))
+            if earlier:
+                self.log_event("test_reuse", count=len(earlier), runs=earlier,
+                               msg="this test split was already scored by another run")
+            final = self.root / "final.json"
+            if earlier and final.is_file():
+                payload = json.loads(final.read_text(encoding="utf-8"))
+                if isinstance(payload, dict):
+                    payload["test_reuse_count"] = len(earlier)
+                    _atomic_write(final, json.dumps(payload, indent=2))
+        except Exception:  # noqa: BLE001 - a warning aid must never break finalize
+            pass
 
     # Back-compat shim: ``consume_test`` flipped+persisted the seal BEFORE scoring,
     # which permanently burned the headline number on a transient finalize crash.
@@ -873,7 +977,7 @@ class RunDir:
         return self.commit_test()
 
     # ---- candidates ---------------------------------------------------------
-    def snapshot(self, candidate_id: str, src_dir: Path, ignore=None) -> Path:
+    def snapshot(self, candidate_id: str, src_dir: Path, ignore=None, seal_eval_surface: bool = True) -> Path:
         """Persist ``src_dir`` as candidate ``candidate_id``.
 
         ``ignore`` is an optional iterable of top-level names to exclude (e.g. the
@@ -886,7 +990,53 @@ class RunDir:
             shutil.rmtree(dst)
         ig = shutil.ignore_patterns(*ignore) if ignore else None
         shutil.copytree(src_dir, dst, ignore=ig)
+        if candidate_id == "seed" and seal_eval_surface:
+            self._seal_eval_surface_at_baseline()
         return dst
+
+    def eval_surface_project(self) -> Path | None:
+        """The project this run's eval surface belongs to: the one in its spec_resolved / run_config event,
+        else the sibling ``<work>/.capevolve/project``; None when neither is a real project."""
+        project = None
+        try:  # (1) the project the run was started with, from its spec_resolved / run_config event
+            with Path(self.events_path).open(encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        ev = json.loads(line)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if ev.get("kind") in ("run_config", "spec_resolved") and ev.get("project"):
+                        project = Path(str(ev["project"]))
+                        break
+        except Exception:  # noqa: BLE001
+            pass
+        if project is None:  # (2) the standard sibling <work>/.capevolve/project; (3) else nothing
+            sib = self.root.resolve().parent / "project"
+            if sib.is_dir():
+                project = sib
+        if project is None or not (
+                (project / "adapters").is_dir() or (project / "adapter.py").is_file()):
+            return None
+        return project
+
+    def _seal_eval_surface_at_baseline(self) -> None:
+        """Record the project's eval-surface manifest when the seed is snapshotted, i.e. before the
+        baseline is scored, so a scorer edited after the baseline is caught. The project is the one
+        this run was started with (the ``project`` of its spec_resolved / run_config event); failing that, the standard
+        sibling ``<work>/.capevolve/project`` next to the run folder. If no project is found for
+        sure, nothing is recorded (act.py records it on its first call). Best effort."""
+        try:
+            from . import integrity
+            path = self.private_dir / integrity.EVAL_SURFACE_MANIFEST
+            if path.exists():
+                return
+            project = self.eval_surface_project()
+            if project is None:
+                return
+            integrity.record_eval_surface(path, project)
+            self.log_event("eval_surface_recorded", project=str(project), late=False, at="baseline")
+        except Exception:  # noqa: BLE001 - sealing is an aid here; act.py records it later if this fails
+            pass
 
     def candidate_dir(self, candidate_id: str) -> Path:
         return self.candidates / candidate_id

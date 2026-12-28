@@ -92,15 +92,17 @@ from datetime import datetime
 from pathlib import Path
 
 import _bootstrap  # noqa: F401
-from cap_evolve import optimizer_config
+from cap_evolve import harness, optimizer_config
 import meter
 
 HERE = Path(__file__).resolve().parent
 SKILL_DIR = HERE.parent
-SKILLS = SKILL_DIR.parents[1]
-LEGACY_DOC = SKILL_DIR.parents[2] / "docs/archive/agent-optimize-legacy/legacy-SKILL.md"
-RUN_OPTIMIZER = SKILLS / "optimizers" / "run-optimizer" / "scripts" / "run.py"
-REGISTRY = SKILLS / "optimizers" / "registry.yaml"
+SKILLS = harness.skills_root(HERE)
+_INSTALLED_LEGACY_DOC = SKILL_DIR / "references" / "legacy" / "legacy-SKILL.md"
+_CHECKOUT_LEGACY_DOC = SKILL_DIR.parents[2] / "docs/archive/agent-optimize-legacy/legacy-SKILL.md"
+LEGACY_DOC = _INSTALLED_LEGACY_DOC if _INSTALLED_LEGACY_DOC.is_file() else _CHECKOUT_LEGACY_DOC
+RUN_OPTIMIZER = harness.skills_path("optimizers", "run-optimizer", SKILLS) / "scripts" / "run.py"
+REGISTRY = harness.optimizer_registry_path(HERE)
 
 #: `terminal_reason` values that name a TRANSIENT infra failure (network/DNS/rate-limit),
 #: not a genuine stop. Deliberately narrow — see #430's non-goal: `error_max_turns` and any
@@ -385,11 +387,12 @@ def _known_agents() -> list[str]:
 def _editable_files(run_dir: Path, project: Path, spec: dict) -> list[str]:
     """The capability's real files, relative — the surface the agent may actually edit.
 
-    ``capabilities`` names which capability skills' ``validate()`` runs; it does NOT restrict
-    what may be written. Handing the agent only those names is what leaves most of the
-    surface untouched: in one measured run a spec declaring both a prompt capability and a
-    tool-code capability produced 2 of 2 candidates that edited only the prompt file, while
-    the tool code sat writable and unopened in the same candidate dir.
+    A file only an UNSELECTED capability owns (``cap_evolve.capability_scope``) is left out:
+    under ``[system-prompt]`` the ``tools/`` files are read-only, and the capability brief says
+    so. Every other file is listed, because handing the agent only the capability names leaves
+    most of the surface untouched: in one measured run a spec declaring both a prompt capability
+    and a tool-code capability produced 2 of 2 candidates that edited only the prompt file,
+    while the tool code sat writable and unopened in the same candidate dir.
 
     Read from the materialized seed candidate (what the agent copies and edits) rather than
     from the project's capability_path, so this is the same file set it will really see.
@@ -408,7 +411,9 @@ def _editable_files(run_dir: Path, project: Path, spec: dict) -> list[str]:
         and not any(part in skip_dirs for part in p.parts)
         and p.suffix not in {".pyc", ".pyo"}
     ]
-    return files
+    from cap_evolve import capability_scope
+    scope = capability_scope.resolve(spec.get("capabilities") or [])
+    return [f for f in files if scope.classify(f) != "out"]
 
 
 #: Suffixes that make a capability file CODE rather than prose. Drives whether the briefing
@@ -555,7 +560,7 @@ def _shared_blocks(ctx, run_dir: Path, context: dict) -> str:
     absent. Reusing them is the fix; writing better prose here would not have been.
     """
     parts = []
-    brief = ctx.capability_brief()
+    brief = ctx.capability_brief(root=Path(run_dir) / "candidates" / "seed")
     if brief:
         parts.append(brief)
         if context.get("staged"):
@@ -621,6 +626,8 @@ def _briefing(*, run_dir: Path, project: Path, spec: dict, skills: Path,
     arm_block = _arm_section(arm)
     skill_md = SKILL_DIR / "SKILL.md" if optimizer_config.new_engine(spec) else LEGACY_DOC
     helpers = HERE
+    diagnose, evaluate, report = (harness.skills_path("phases", n, skills)
+                                  for n in ("diagnose", "evaluate", "report"))
     # Quoted from the constant that actually sets BASH_*_TIMEOUT_MS below, so the briefing
     # cannot promise a ceiling the env does not grant.
     hours = round(BASH_TIMEOUT_MS / 3_600_000, 1)
@@ -653,7 +660,10 @@ from this briefing; this briefing only gives you the facts SKILL.md cannot know.
 R="{run_dir}"      # the run dir: splits, baseline, candidates, rollouts, events
 P="{project}"      # the project: capevolve.yaml, adapters/, {cap_path}
 S="{skills}"       # the skills dir (CAPEVOLVE_SKILLS_DIR is already set to it)
-A="$S/algorithms/agent-optimize/scripts"
+A="{helpers}"      # agent-optimize's scripts folder (layout-neutral)
+DIAGNOSE="{diagnose}"    # helper skills' folders (layout-neutral): scripts live in "$DIAGNOSE/scripts"
+EVALUATE="{evaluate}"
+REPORT="{report}"
 PY="{interpreter}"      # the ONLY interpreter that can import this benchmark's adapter deps
 mkdir -p "$R/work"
 ```
@@ -761,8 +771,13 @@ what made it into `JOURNAL.md`'s prose.
   block starting `## Iteration <candidate id> — <one-line headline>`, covering: the changes you
   made (file + cluster each targets), the effect you expected and why it was safe, which prior
   RESULT lines you built on, hypotheses a prior RESULT has already REFUTED (never re-test one),
-  and your focus next round. Read the accumulated `$R/JOURNAL.md` before writing, so you build
-  on every prior round rather than the last one.
+  and your focus next round. Put every lesson in that entry — the RESULT stamped under it is
+  what confirms or contradicts it. Read the accumulated journal before writing, so you build
+  on every prior round rather than the last one: your working dir's `JOURNAL.md` opens with a
+  framework index (one line per committed round, from its RESULT stamp) — read it, then the
+  last few entries in full and any older one the index shows is relevant. `$R/JOURNAL.md` is
+  the same journal without the index, and also holds any round committed after your working
+  dir was made.
 
 Skipping your half is silent and cheap in the moment and expensive by round 3: the run-level
 journal records "(no handover written by the optimizer)", and your later rounds can then see

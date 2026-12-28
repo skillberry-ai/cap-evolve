@@ -24,7 +24,9 @@ core. Adding a capability, algorithm, or optimizer is the same three steps.
      non-determinism.
    - `scripts/run.py` — performs the step; prints one JSON object.
    - `meta.yaml` — keep `name`/`component` in sync; set `needs`/`provides` and
-     `compatible_with`.
+     `compatible_with`. A capability also sets `owns:`, the candidate files it edits (fnmatch
+     globs, `*` crosses `/`, as in `protected_paths`). A run that does not select the capability
+     tells the optimizer those files are read-only; `["**"]` means the whole candidate.
 
 3. **Register + verify.**
    ```bash

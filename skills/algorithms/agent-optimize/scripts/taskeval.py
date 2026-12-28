@@ -41,7 +41,8 @@ def component_rates(score, rollout) -> dict:
     Resolution order, first hit wins:
       1. ``Score.raw`` — the adapter's own structured payload, checked under the conventional
          breakdown keys. This is the documented place for it.
-      2. ``Score.metrics`` — a list of ``{"name": ..., "value": ...}`` entries.
+      2. ``Score.metrics`` — a list of ``{"name": ..., "value": ...}`` entries, without the ones
+         marked ``optimizer_hidden`` (this output is read by the optimizing agent).
       3. ``Rollout.metadata`` — any dict-valued key ending in ``_reward_info`` or ``_score_info``
          that itself carries a breakdown. This is the escape hatch for adapters that stash the
          runner's native structure without mapping it, and it is why no benchmark name appears here.
@@ -65,7 +66,7 @@ def component_rates(score, rollout) -> dict:
     metrics = getattr(score, "metrics", None) or []
     named = {str(m.get("name")): float(m.get("value"))
              for m in metrics
-             if isinstance(m, dict) and m.get("name") is not None
+             if isinstance(m, dict) and m.get("name") is not None and not m.get("optimizer_hidden")
              and isinstance(m.get("value"), (int, float)) and not isinstance(m.get("value"), bool)}
     if named:
         return named
