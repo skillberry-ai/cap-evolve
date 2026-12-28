@@ -919,7 +919,7 @@ def complete_finalize(ctx, intent: dict) -> dict:
     test = harness.split_result_from_rollouts(run_dir, "FINAL", "test")
     if not test.per_task:
         raise Refused("finalize.intent exists but there are no FINAL test rollouts to complete from")
-    payload = {"test": test.to_dict(), "best_id": best}
+    payload = {"test": test.to_dict(), "best_id": best, "optimizer": {"ablation": ctx.cfg}}
     if best != "seed":
         base = harness.split_result_from_rollouts(run_dir, "FINAL_seed", "test")
         if not base.per_task:

@@ -40,6 +40,7 @@ from . import feedback_digest
 from .loop import SplitResult, aggregate_scores, has_valid_trials, pool_split_results
 from . import coverage as coverage_mod
 from . import gatecfg
+from . import optimizer_config
 from .rundir import BudgetExhausted, RunDir, _atomic_write
 from .splits import Splits, TestSealError, make_pooled_partition, make_splits
 from .trials import candidate_scope, run_trials_pool
@@ -6648,7 +6649,7 @@ def _finalize_train_val(adapter, run_dir: RunDir, cid: str, tag: str, *,
 
 
 def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=(1, 2),
-             baseline_dir: Path | None = None) -> dict:
+             baseline_dir: Path | None = None, spec: dict | None = None) -> dict:
     """Score the best candidate on the SEALED test split exactly once — and write the
     run's full seed-vs-best bookend report (train + val + test, both candidates).
 
@@ -6670,6 +6671,10 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     been observed, so a retry would make the headline a second look — refused here, before anything
     is spent, unless deliberately overridden.
 
+    Pass ``spec`` (the run's resolved spec dict) so ``final.json["optimizer"]["ablation"]``
+    records which ablation switches produced this result (#1042); omitted, it resolves
+    to the stock defaults (env still wins).
+
     ``finalize`` is the ONE place ``final.json`` is written, and every path that ever
     produces a sealed run goes through it — the deterministic ``finalize`` phase, and
     agent-optimize's ``measure.py`` (called by the optimizer itself, or by ``host.py``'s
@@ -6688,7 +6693,8 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     else:
         result = evaluate_candidate(adapter, best_dir, run_dir=run_dir, split="test",
                                     n_trials=n_trials, ks=ks, tag="FINAL", _finalize=True)
-    payload = {"test": result.to_dict(), "best_id": run_dir.best_id}
+    payload = {"test": result.to_dict(), "best_id": run_dir.best_id,
+               "optimizer": {"ablation": optimizer_config.resolve(spec)}}
     if reused:
         payload["seed_test_reused_from"] = reused["prior_run_dir"]
         run_dir.log_event("seed_test_reused", prior_run_dir=reused["prior_run_dir"],

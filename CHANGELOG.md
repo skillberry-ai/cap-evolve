@@ -31,6 +31,10 @@ All notable changes to cap-evolve are documented here. The format follows
   removes `$WORK.sealed`).
 
 ### Added
+- `final.json["optimizer"]["ablation"]` now records the resolved ablation switch vector
+  (`optimizer_config.resolve`) that produced the sealed result (#1042), written wherever
+  `final.json` is written: `harness.finalize` (the deterministic finalize phase and
+  agent-optimize's `measure.py`) and agent-optimize's crash-recovery `complete_finalize`.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.
