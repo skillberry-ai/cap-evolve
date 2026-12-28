@@ -92,15 +92,17 @@ from datetime import datetime
 from pathlib import Path
 
 import _bootstrap  # noqa: F401
-from cap_evolve import optimizer_config
+from cap_evolve import harness, optimizer_config
 import meter
 
 HERE = Path(__file__).resolve().parent
 SKILL_DIR = HERE.parent
-SKILLS = SKILL_DIR.parents[1]
-LEGACY_DOC = SKILL_DIR.parents[2] / "docs/archive/agent-optimize-legacy/legacy-SKILL.md"
-RUN_OPTIMIZER = SKILLS / "optimizers" / "run-optimizer" / "scripts" / "run.py"
-REGISTRY = SKILLS / "optimizers" / "registry.yaml"
+SKILLS = harness.skills_root(HERE)
+_INSTALLED_LEGACY_DOC = SKILL_DIR / "references" / "legacy" / "legacy-SKILL.md"
+_CHECKOUT_LEGACY_DOC = SKILL_DIR.parents[2] / "docs/archive/agent-optimize-legacy/legacy-SKILL.md"
+LEGACY_DOC = _INSTALLED_LEGACY_DOC if _INSTALLED_LEGACY_DOC.is_file() else _CHECKOUT_LEGACY_DOC
+RUN_OPTIMIZER = harness.skills_path("optimizers", "run-optimizer", SKILLS) / "scripts" / "run.py"
+REGISTRY = harness.optimizer_registry_path(HERE)
 
 #: `terminal_reason` values that name a TRANSIENT infra failure (network/DNS/rate-limit),
 #: not a genuine stop. Deliberately narrow — see #430's non-goal: `error_max_turns` and any
@@ -318,10 +320,17 @@ def _save_launch_args(run_dir: Path, argv: list[str]) -> None:
 GATE_CONCURRENCY = 8
 
 
-def _spec(project: Path, spec_path: Path | None) -> dict:
-    from cap_evolve.specfile import read_spec_file
+def _spec(project: Path, spec_path: Path | None, run_dir: Path | None = None) -> dict:
+    from cap_evolve.specfile import read_spec_file, resolve_spec_path
 
-    path = spec_path or (project / "capevolve.yaml")
+    path = spec_path
+    if path is None and run_dir is not None:
+        # No --spec (an operator restarting a dead run by hand): use the spec the run was
+        # started with (its run_config event), as commit/round/screen/measure/spend do.
+        from types import SimpleNamespace
+        # only events.jsonl is read, so a run folder without state.json still works
+        path = resolve_spec_path(SimpleNamespace(events_path=Path(run_dir) / "events.jsonl"), project)
+    path = path or (project / "capevolve.yaml")
     if not path.exists():
         return {}
     # strict: a typo like `max_usd: "5` must fail with the line, not be read as '"5'.
@@ -580,6 +589,8 @@ def _briefing(*, run_dir: Path, project: Path, spec: dict, skills: Path,
     arm_block = _arm_section(arm)
     skill_md = SKILL_DIR / "SKILL.md" if optimizer_config.new_engine(spec) else LEGACY_DOC
     helpers = HERE
+    diagnose, evaluate, report = (harness.skills_path("phases", n, skills)
+                                  for n in ("diagnose", "evaluate", "report"))
     # Quoted from the constant that actually sets BASH_*_TIMEOUT_MS below, so the briefing
     # cannot promise a ceiling the env does not grant.
     hours = round(BASH_TIMEOUT_MS / 3_600_000, 1)
@@ -612,7 +623,10 @@ from this briefing; this briefing only gives you the facts SKILL.md cannot know.
 R="{run_dir}"      # the run dir: splits, baseline, candidates, rollouts, events
 P="{project}"      # the project: capevolve.yaml, adapters/, {cap_path}
 S="{skills}"       # the skills dir (CAPEVOLVE_SKILLS_DIR is already set to it)
-A="$S/algorithms/agent-optimize/scripts"
+A="{helpers}"      # agent-optimize's scripts folder (layout-neutral)
+DIAGNOSE="{diagnose}"    # helper skills' folders (layout-neutral): scripts live in "$DIAGNOSE/scripts"
+EVALUATE="{evaluate}"
+REPORT="{report}"
 PY="{interpreter}"      # the ONLY interpreter that can import this benchmark's adapter deps
 mkdir -p "$R/work"
 ```
@@ -720,8 +734,13 @@ what made it into `JOURNAL.md`'s prose.
   block starting `## Iteration <candidate id> — <one-line headline>`, covering: the changes you
   made (file + cluster each targets), the effect you expected and why it was safe, which prior
   RESULT lines you built on, hypotheses a prior RESULT has already REFUTED (never re-test one),
-  and your focus next round. Read the accumulated `$R/JOURNAL.md` before writing, so you build
-  on every prior round rather than the last one.
+  and your focus next round. Put every lesson in that entry — the RESULT stamped under it is
+  what confirms or contradicts it. Read the accumulated journal before writing, so you build
+  on every prior round rather than the last one: your working dir's `JOURNAL.md` opens with a
+  framework index (one line per committed round, from its RESULT stamp) — read it, then the
+  last few entries in full and any older one the index shows is relevant. `$R/JOURNAL.md` is
+  the same journal without the index, and also holds any round committed after your working
+  dir was made.
 
 Skipping your half is silent and cheap in the moment and expensive by round 3: the run-level
 journal records "(no handover written by the optimizer)", and your later rounds can then see
@@ -1137,7 +1156,7 @@ def main(argv=None) -> int:
 
     from cap_evolve.specfile import SpecError
     try:
-        spec = _spec(project, Path(args.spec).resolve() if args.spec else None)
+        spec = _spec(project, Path(args.spec).resolve() if args.spec else None, run_dir)
     except SpecError as e:
         print(json.dumps({"error": str(e),
                           "fix": ("save the spec as UTF-8 text" if "not UTF-8" in str(e)

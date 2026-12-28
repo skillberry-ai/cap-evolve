@@ -46,7 +46,7 @@ target_profile_file: ""                  # (default: empty = built-in brief) pat
 algorithm_skill: hill-climb              # (default: hill-climb) algorithms/<skill>: hill-climb | gepa | skillopt | agent-optimize (REQUIRES orchestration_mode: agent). evograph is deprecated -- use agent-optimize.
 algorithm_focus: all                     # (default: all) hill-climb schedule: all | cyclic | hardest-first
 orchestration_mode: deterministic        # allowed: deterministic | agent (default: deterministic) deterministic (cap-evolve sequences the loop) | agent (the coding agent drives the loop via cap-evolve primitives, sealing with the finalize phase script)
-memory_skill: md-files                   # (default: md-files) cross-iteration memory: md-files (LEDGER/JOURNAL/PROCESS/INSIGHTS) | wiki (weakness-graph format, skills/memory/wiki/SKILL.md)
+memory_skill: md-files                   # (default: md-files) cross-iteration memory: md-files (LEDGER/JOURNAL/PROCESS/RUNMAP) | wiki (weakness-graph format, skills/memory/wiki/SKILL.md)
 
 # --- what context the optimizer gets (hill-climb | gepa | skillopt) ---------
 # The per-iteration optimizer prompt is RENDERED from this template (intake authors it,

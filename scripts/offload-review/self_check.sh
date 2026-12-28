@@ -38,9 +38,22 @@ for b in scripts/offload-review/backends/*.sh; do
     || { echo "FAIL backend $name" >&2; fail=1; }
 done
 
+# publish-evidence.sh must reject bad input before it touches git or the network.
+check "publish-evidence no args" 1 scripts/offload-review/publish-evidence.sh
+check "publish-evidence bad target" 1 scripts/offload-review/publish-evidence.sh '../x' 1 README.md
+check "publish-evidence bad reviewer" 1 scripts/offload-review/publish-evidence.sh pr1 3 README.md
+check "publish-evidence missing file" 1 scripts/offload-review/publish-evidence.sh pr1 1 /nonexistent.png
+check "publish-evidence refuses a non-evidence type" 1 scripts/offload-review/publish-evidence.sh pr1 1 scripts/offload-review.sh
+ln -sf "$root/README.md" /tmp/offload-review-selfcheck-link.png
+check "publish-evidence refuses a symlink" 1 scripts/offload-review/publish-evidence.sh pr1 1 /tmp/offload-review-selfcheck-link.png
+rm -f /tmp/offload-review-selfcheck-link.png
+# The name filter must work on GNU tr too: a reverse range there exits 1.
+[ "$(printf 'a b-c.png' | tr -c 'A-Za-z0-9._\n-' '_')" = a_b-c.png ] && echo "ok   evidence name filter" \
+  || { echo "FAIL evidence name filter" >&2; fail=1; }
+
 bash -n scripts/offload-review.sh && echo "ok   offload-review.sh parses" \
   || { echo "FAIL offload-review.sh syntax" >&2; fail=1; }
-for b in scripts/offload-review/backends/*.sh; do
+for b in scripts/offload-review/publish-evidence.sh scripts/offload-review/backends/*.sh; do
   bash -n "$b" && echo "ok   $(basename "$b") parses" \
     || { echo "FAIL $(basename "$b") syntax" >&2; fail=1; }
 done
