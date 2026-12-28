@@ -119,3 +119,21 @@ def test_agent_optimize_taskeval_drops_hidden_metrics_from_component_rates():
     spec.loader.exec_module(te)
     sc = SimpleNamespace(raw={}, metrics=_record()["score"]["metrics"])
     assert te.component_rates(sc, SimpleNamespace(metadata={})) == {"reward": 0.85, "quality": 0.85}
+
+
+def test_hc2_cluster_context_strips_hidden_metrics(tmp_path):
+    """HC-2 replaces trajectories/ with its own failing traces and adds contrast/ PASS/FAIL pairs."""
+    from cap_evolve import hc2
+    src = tmp_path / "rollouts"
+    traces = []
+    for k, r in enumerate((0.0, 1.0)):
+        rec = _record(k=k)
+        rec["score"]["reward"] = r
+        p = _write(src / f"t001__seed__t{k}.json", rec)
+        traces.append(hc2.Trace("t001", "seed", k, r, p))
+    wd = tmp_path / "wd"
+    wd.mkdir()
+    hc2.write_cluster_context(wd, cluster=["t001"], failed={"t001": [traces[0]]}, traces=traces,
+                              params=hc2.HC2Params(), confirm_ids=[])
+    copies = list(wd.rglob("*.json"))
+    assert copies and not [c for c in copies if "self_score_calibration" in c.read_text()]
