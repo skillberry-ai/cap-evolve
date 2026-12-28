@@ -73,15 +73,33 @@ def main(argv=None) -> int:
     cand = Path(args.candidate)
     cand_dir = cand if cand.exists() else run_dir.candidate_dir(args.candidate)
     if args.topup_to:
+        from functools import reduce
+
         from cap_evolve import eval_index
+        from cap_evolve.loop import pool_split_results
         want = ids or [t.id for t in harness._tasks_for(adapter, run_dir, args.split)]
         need = eval_index.missing(run_dir, eval_index.cap_hash(cand_dir), want, args.topup_to, args.split)
         if not need:
             print(json.dumps({"topup": "nothing missing", "reward": None}))
             return 0
-        ids, args.n_trials = list(need), max(need.values())
-        have = list((run_dir.rollouts / args.split).glob(f"*__{cand_dir.name}__t*.json"))
-        offset = 1 + max((int(f.stem.rsplit("__t", 1)[1]) for f in have), default=-1)
+        # Tasks need different numbers of trials to reach topup_to (some already have a few).
+        # Grouping by exact count and evaluating each group separately means every task pays
+        # for exactly its missing trials, never max(need.values()) for all of them (#781:
+        # that launched 90 rollouts for 46 missing cells, and could overshoot topup_to too).
+        by_count: dict[int, list[str]] = {}
+        for t, n in need.items():
+            by_count.setdefault(n, []).append(t)
+        results = []
+        for n_trials, task_ids in sorted(by_count.items()):
+            have = list((run_dir.rollouts / args.split).glob(f"*__{cand_dir.name}__t*.json"))
+            offset = 1 + max((int(f.stem.rsplit("__t", 1)[1]) for f in have), default=-1)
+            results.append(harness.evaluate_candidate(
+                adapter, cand_dir, run_dir=run_dir, split=args.split, n_trials=n_trials,
+                ks=ks, tag=cand_dir.name, ids=task_ids, trial_offset=offset,
+                fixed_seeds=args.fixed_seeds))
+        result = reduce(lambda a, b: pool_split_results(a, b, ks=ks), results)
+        print(json.dumps(result.to_dict(), indent=2))
+        return 0
     result = harness.evaluate_candidate(adapter, cand_dir, run_dir=run_dir,
                                         split=args.split, n_trials=args.n_trials,
                                         ks=ks, tag=cand_dir.name, ids=ids,

@@ -187,6 +187,30 @@ def p_beat(P, seed: int = 0) -> float:
     return round(P.verdict(random.Random(seed), int(sum(P.nc)))["p_beat"], 3)
 
 
+def _hide_duplicate_tips(run_dir, tips: list[str], champ: str) -> tuple[list[str], dict[str, str]]:
+    """Drop any tip whose capability bytes are byte-identical (cap_hash) to the champion or to
+    an earlier tip: probing/promoting it would just re-measure the original, and the digest
+    kept suggesting exactly that (#781 item 5). Returns ``(kept_tips, {hidden: original})``."""
+    seen = {}
+    try:
+        seen[eval_index.cap_hash(cand_dir(run_dir, champ))] = champ
+    except Exception:  # noqa: BLE001 - a missing champion dir is not this helper's job to report
+        pass
+    kept, hidden = [], {}
+    for t in tips:
+        try:
+            h = eval_index.cap_hash(cand_dir(run_dir, t))
+        except Exception:  # noqa: BLE001 - let the caller's own try/except report a broken tip
+            kept.append(t)
+            continue
+        if h in seen:
+            hidden[t] = seen[h]
+        else:
+            seen[h] = t
+            kept.append(t)
+    return kept, hidden
+
+
 def _own(run_dir, tag, val_ids) -> dict:
     c = eval_index.counts(run_dir, eval_index.cap_hash(cand_dir(run_dir, tag)), "val")
     ms = [((c.get(t, (0.0, 0))[0] + .5) / (c.get(t, (0.0, 0))[1] + 1)) for t in val_ids]
@@ -198,13 +222,30 @@ def _own(run_dir, tag, val_ids) -> dict:
 
 # ---- clusters / hypotheses -------------------------------------------------------------------
 
-def load_clusters(run_dir) -> list[dict] | None:
+def _clusters_doc(run_dir) -> dict | list | None:
     f = Path(run_dir.root) / "clusters.json"
     try:
-        d = json.loads(f.read_text(encoding="utf-8"))
+        return json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def load_clusters(run_dir) -> list[dict] | None:
+    d = _clusters_doc(run_dir)
+    if d is None:
+        return None
     return d.get("clusters", []) if isinstance(d, dict) else d
+
+
+def stale_clusters_tag(run_dir, champ: str) -> str | None:
+    """The candidate clusters.json was computed against (``diagnose.py --tag``), when it differs
+    from the CURRENT champion ``champ`` -- a promotion since the last diagnose run leaves the
+    digest showing failure clusters (and their fixed/stuck status) for a capability the run has
+    already moved past (#781 item 4). ``None`` when there is no clusters.json, or its tag is
+    missing, or it still matches the current champion."""
+    d = _clusters_doc(run_dir)
+    tag = d.get("tag") if isinstance(d, dict) else None
+    return tag if tag and tag != champ else None
 
 
 def hyp_latest(run_dir) -> list[dict]:
@@ -331,6 +372,11 @@ def build(run_dir, project: Path | None = None, spec: dict | None = None, strict
     champ = run_dir.best_id or "seed"
     g = CandidateGraph.load(run_dir)
     tips = [t for t in lineage.tips(g) if t != "seed"]
+    tips, hidden = _hide_duplicate_tips(run_dir, tips, champ)
+    if hidden:
+        warnings.append("cap_hash-identical to an existing node, hidden from tips/suggestions "
+                         "(re-probing it would just re-measure that node): "
+                         + "; ".join(f"{t} == {orig}" for t, orig in hidden.items()))
     rows = []
     for t in tips:
         try:
@@ -361,6 +407,12 @@ def build(run_dir, project: Path | None = None, spec: dict | None = None, strict
     cl = load_clusters(run_dir)
     if cl is None:
         warnings.append("no clusters.json: run diagnose/scripts/run.py --cluster v2 > $R/clusters.json")
+    else:
+        stale_tag = stale_clusters_tag(run_dir, champ)
+        if stale_tag:
+            warnings.append(f"clusters.json is stale: computed against {stale_tag!r}, champion is "
+                             f"now {champ!r} -- re-run diagnose/scripts/run.py --tag {champ} "
+                             "--cluster v2 > $R/clusters.json")
     hyps = hyp_latest(run_dir)
     own_means = None
     if cl and not cfg["failure_clustering"] and val_ids:

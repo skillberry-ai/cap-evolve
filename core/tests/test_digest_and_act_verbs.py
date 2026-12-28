@@ -179,6 +179,36 @@ def test_stop_when_the_best_open_cluster_is_below_what_noise_can_resolve(tmp_pat
     assert fin and "0.03" in fin[0]["why"] and "min detectable" in fin[0]["why"]
 
 
+def test_stale_clusters_json_is_flagged_after_a_promotion(tmp_path):
+    """#781 item 4: clusters.json computed against an old champion must be flagged stale, not
+    read back silently as if it described the current one."""
+    rd, _, work, val = _run(tmp_path)
+    (rd.root / "clusters.json").write_text(json.dumps(
+        {"tag": "cur", "clusters": [{"cluster_id": "C1", "tasks": val[:1], "headroom": 0.1}]}))
+    d = digest.build(rd)
+    assert "warnings" not in d or not any("stale" in w for w in d["warnings"]), "still matches the champion"
+
+    import shutil
+    shutil.copytree(work / "cand_1", rd.candidate_dir("promoted"))
+    rd.set_best("promoted")
+    d = digest.build(rd)
+    assert any("clusters.json is stale" in w and "'cur'" in w and "'promoted'" in w for w in d["warnings"])
+    assert digest.stale_clusters_tag(rd, "promoted") == "cur"
+    assert digest.stale_clusters_tag(rd, "cur") is None
+
+
+def test_a_byte_identical_copy_of_the_champion_is_hidden_from_tips(tmp_path):
+    """#781 item 5: a tip whose capability bytes are byte-identical to the champion must be
+    hidden behind it, not kept as a probe/promote target the digest re-suggests forever."""
+    rd, _, work, val = _run(tmp_path)
+    import shutil
+    shutil.copytree(rd.candidate_dir("cur"), work / "cand_dup")
+    graph.append_node(rd, node_id="cand_dup", parents=["cur"], status="proposed")
+    d = digest.build(rd)
+    assert "cand_dup" not in [t["id"] for t in d["tips"]]
+    assert any("cand_dup == cur" in w for w in d["warnings"])
+
+
 def test_hypothesis_history_drives_cluster_status(tmp_path):
     rd, _, _, val = _run(tmp_path)
     cl = [{"cluster_id": "C1", "tasks": val[:2], "headroom": .1}, {"cluster_id": "C2", "tasks": val[2:4], "headroom": .1},
@@ -314,6 +344,18 @@ def test_propose_first_call_prepares_a_child_of_the_named_parent(tmp_path, capsy
     assert rc == 0 and out["result"]["stage"] == "proposed" and (work / "cand_new").is_dir()
     assert graph.latest_node(rd, "cand_new")["parents"] == ["cur"]
     assert "edit" in out["result"]["next"] and "digest" in out
+
+
+def test_propose_can_branch_from_an_alive_tip_that_was_never_promoted(tmp_path, capsys, monkeypatch):
+    """#781 item 1: with dag_parallel on, --parent may name any alive tip, not just a committed/
+    promoted candidate. cand_1 here only ever lived in work/ (never promoted to candidates/), so
+    prepare_candidate.py's default --source (candidates/<parent>) would not exist for it."""
+    rd, _, work, _ = _run(tmp_path)
+    graph.append_node(rd, node_id="cand_1", parents=["cur"], status="proposed")
+    rc, out = _act(monkeypatch, capsys, ["propose", "cand_2", "--parent", "cand_1", *_args(rd)])
+    assert rc == 0, out
+    assert out["result"]["stage"] == "proposed" and (work / "cand_2").is_dir()
+    assert graph.latest_node(rd, "cand_2")["parents"] == ["cand_1"]
 
 
 def test_propose_enforces_the_multi_task_rule_and_failure_clustering_off_waives_it(tmp_path, capsys, monkeypatch):
@@ -512,6 +554,20 @@ def test_prune_commits_a_reject_marks_the_hypothesis_and_the_new_engine_keeps_st
 
 def hyp_status(rd):
     return digest.hyp_latest(rd)[0]["status"]
+
+
+def test_prune_superseded_by_records_the_non_refuting_basis(tmp_path, capsys, monkeypatch):
+    """#781 item 3: pruning a tip because a sibling superseded it must record
+    --reject-basis superseded, not driver_judgement, so it is never read back as a refutation."""
+    rd, project, _, _ = _run(tmp_path)
+    graph.append_node(rd, node_id="cand_1", parents=["cur"], status="proposed")
+    sh = Sh(**{"commit.py": (0, "{}", "")})
+    rc, out = _act(monkeypatch, capsys, ["prune", "cand_1", "--reason", "cand_2 won the sibling compare",
+                                         "--superseded-by", "cand_2", *_args(rd, project)], sh)
+    assert rc == 0
+    c = sh.cmd("commit.py")
+    assert c[c.index("--reject-basis") + 1] == "superseded"
+    assert "cand_2" in c[c.index("--bypassed-gate-justification") + 1]
 
 
 def test_prune_needs_a_reason_and_surfaces_a_commit_refusal(tmp_path, capsys, monkeypatch):

@@ -15,7 +15,9 @@
            posterior rule, never the plain paired gate); accept -> commit.py --decision accept
            (best_id moves), otherwise the node is `alive`
            as a contender and best_id is untouched. Output is trimmed; --verbose adds the full gate.
-  prune    TAG --reason R   commit.py --decision reject (driver_judgement), stage `pruned`.
+  prune    TAG --reason R [--superseded-by TAG2]   commit.py --decision reject
+           (driver_judgement, or superseded when --superseded-by says a sibling won instead --
+           not a refutation), stage `pruned`.
   merge    A B [C..] [--tag T]   merge_n.plan (fold + interaction + probe price); builds
            work/T and records the merge node; the probe it asks for is yours to run (`probe T ...`).
   finalize [--n-confirm 3] [--n-trials N] [--seal-anyway REASON]
@@ -199,7 +201,9 @@ def propose(a, ctx):
         parent = best
     work = ctx.work(tag)
     if not work.is_dir():
-        rc, out, err = sh([PY, HERE / "prepare_candidate.py", "-r", ctx.root, "-t", tag, "--parent", parent])
+        rc, out, err = sh([PY, HERE / "prepare_candidate.py", "-r", ctx.root, "-t", tag, "--parent", parent,
+                           "--source", digest.cand_dir(run_dir, parent),
+                           "--allow-uncommitted-source"])
         if rc != 0:
             raise Refused("prepare_candidate failed", output=jload(out) or out, stderr=err[-400:])
         saved.write_text(parent)
@@ -713,8 +717,12 @@ def prune(a, ctx):
     if not ctx.work(tag).is_dir():
         raise Refused(f"unknown candidate {tag!r}: no work dir to prune")
     why = f"act.py prune: {a.reason}"
+    superseded_by = getattr(a, "superseded_by", None)
+    basis = "superseded" if superseded_by else "driver_judgement"
+    if superseded_by:
+        why = f"{why} (superseded by {superseded_by})"
     rc, res = commit(ctx, tag, "reject", why, [
-        "--reject-basis", "driver_judgement", "--bypassed-gate-justification", why,
+        "--reject-basis", basis, "--bypassed-gate-justification", why,
         "--missing-handover-justification", why, "--missing-diagnosis-justification", why,
         "--missing-ranked-issues-justification", why, "--retry-justification", why,
         *shlex.split(a.commit_extra or "")])
@@ -1071,6 +1079,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--over-budget", metavar="REASON")
     s = sub.add_parser("prune", parents=[common]); s.add_argument("tag")
     s.add_argument("--reason", required=True); s.add_argument("--commit-extra")
+    s.add_argument("--superseded-by", metavar="TAG",
+                   help="this tip was pruned only because sibling TAG won, not because it was "
+                        "itself measured bad: records --reject-basis superseded instead of "
+                        "driver_judgement, so a later candidate retargeting the same tasks is "
+                        "never treated as retrying a refuted idea (#781)")
     s = sub.add_parser("merge", parents=[common]); s.add_argument("tags", nargs="+"); s.add_argument("--tag")
     s = sub.add_parser("verify-merge", parents=[common]); s.add_argument("tag", help="the merged candidate")
     s.add_argument("--parents", nargs=2, required=True, metavar=("A", "B"))

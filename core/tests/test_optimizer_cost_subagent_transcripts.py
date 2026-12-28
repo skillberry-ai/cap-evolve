@@ -50,6 +50,28 @@ def test_registered_subagent_transcript_is_billed_alone(tmp_path, monkeypatch):
     assert optimizer_cost.harvest(rd, [rd.root.parent.parent], since=0)["tokens"] == 0  # idempotent
 
 
+def test_register_after_an_auto_added_session_replaces_it_not_adds_to_it(tmp_path, monkeypatch):
+    """#781 item 5: with nothing registered yet, harvest auto-adds the lead session id (billing
+    every teammate in it). A later, explicit ``register`` of a narrow transcript must REPLACE
+    that broad guess, not sit alongside it -- otherwise the whole lead session stays billed
+    forever even after the operator scoped down."""
+    rd, launch, sub = _setup(tmp_path, monkeypatch)
+    lead = sub.parent.parent / f"{SID}.jsonl"
+    lead.write_text(_line("lead1", 10**6))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SID)
+    assert optimizer_cost.harvest(rd, [launch], since=0)["tokens"] == 10**6
+    assert optimizer_cost._entries(rd) == [SID], "the lead session id was auto-added"
+
+    mine = sub / "agent-mine.jsonl"
+    mine.write_text(_line("mine1", 1000))
+    optimizer_cost.register(rd, str(mine))
+    assert SID not in optimizer_cost._entries(rd), "register must drop the auto-added session id"
+
+    lead.write_text(lead.read_text() + _line("lead2", 10**6))  # more lead-session usage arrives
+    h = optimizer_cost.harvest(rd, [launch], since=0)
+    assert h["tokens"] == 1000, "only the registered transcript is billed now, never the lead session"
+
+
 def test_env_var_accepts_globs_and_lists(tmp_path, monkeypatch):
     rd, launch, sub = _setup(tmp_path, monkeypatch)
     (sub / "agent-a1.jsonl").write_text(_line("a", 10))

@@ -148,3 +148,15 @@ def test_disjoint_targets_and_non_refutations_need_no_justification(tmp_path):
     assert _commit(run_dir, "cand_5", _work(run_dir, "cand_5", tasks=("t5",)),
                    "--reject-basis", "infra")[0] == 0
     assert _commit(run_dir, "cand_6", _work(run_dir, "cand_6", tasks=("t5",)))[0] == 0
+
+
+def test_superseded_prune_is_not_a_refutation(tmp_path):
+    """#781 item 3: a node pruned only because a better sibling won (--reject-basis superseded)
+    must not count as a refuted prior -- a later candidate on the same tasks needs no
+    --retry-justification because of it."""
+    run_dir = _run_dir(tmp_path)
+    rc, out = _commit(run_dir, "cand_1", _work(run_dir, "cand_1"), "--reject-basis", "superseded")
+    assert rc == 0, out
+    rc, out = _commit(run_dir, "cand_2", _work(run_dir, "cand_2"))
+    assert rc == 0, out
+    assert not out.get("refuted_priors")

@@ -121,13 +121,21 @@ def _session_ids(run_dir) -> list[str] | None:
 
 
 def register(run_dir, transcript: str) -> None:
-    """Bill ``transcript`` (a file or glob) to this run; idempotent."""
+    """Bill ``transcript`` (a file or glob) to this run; idempotent.
+
+    Also drops any bare session id already recorded: a session id in ``entries`` was never
+    written by ``register`` itself (it always resolves ``transcript`` to a path/glob below) --
+    it can only be the broad guess ``_session_ids`` auto-adds when NOTHING has been registered
+    yet, which bills the WHOLE lead session (every teammate in it, #781 item 5). An explicit
+    registration replaces that guess rather than piling on top of it.
+    """
     t = os.path.expanduser(transcript)
     if not any(c in t for c in "*?["):
         t = str(Path(t).resolve())
-    entries = _entries(run_dir)
+    entries = [e for e in _entries(run_dir) if _is_path(e)]
     if t not in entries:
-        _write(Path(run_dir.root) / "optimizer_sessions.json", entries + [t])
+        entries.append(t)
+    _write(Path(run_dir.root) / "optimizer_sessions.json", entries)
 
 
 def _write(path: Path, obj) -> None:

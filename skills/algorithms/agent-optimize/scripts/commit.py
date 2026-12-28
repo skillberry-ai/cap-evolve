@@ -455,8 +455,9 @@ def _refuted_retries(run_dir: RunDir, candidate_id: str, task_ids: list[str]) ->
     """Earlier REJECTED candidates whose own DIAGNOSIS.json targeted (nearly) these tasks (#634).
 
     A ``reject`` is the gate measuring an edit flat or negative; ``inconclusive`` (unresolved,
-    re-measure under a fresh tag) and ``--reject-basis infra`` (missing data, no judgement) are
-    not refutations and never count. The prior's targets come from its SNAPSHOT's
+    re-measure under a fresh tag), ``--reject-basis infra`` (missing data, no judgement) and
+    ``--reject-basis superseded`` (a better sibling won, this one was never measured as bad)
+    are not refutations and never count. The prior's targets come from its SNAPSHOT's
     DIAGNOSIS.json, the same reader as this candidate's own (``_diagnosis_targets``).
     """
     new = set(task_ids)
@@ -473,7 +474,7 @@ def _refuted_retries(run_dir: RunDir, candidate_id: str, task_ids: list[str]) ->
         except ValueError:
             continue
         cid = str(ev.get("candidate"))
-        if ev.get("kind") != "reject" or ev.get("reject_basis") == "infra" or cid in seen:
+        if ev.get("kind") != "reject" or ev.get("reject_basis") in ("infra", "superseded") or cid in seen:
             continue
         seen.add(cid)
         _, sub = _diagnosis_targets(run_dir.candidate_dir(cid))
@@ -655,12 +656,16 @@ def main(argv=None) -> int:
     # with it, "promote" + basis=ceiling is one coherent story. `gate` is the only basis
     # that asserts a full-val paired gate actually ran.
     p.add_argument("--reject-basis", default=None,
-                   choices=["gate", "screen_kill", "ceiling", "budget", "infra",
+                   choices=["gate", "screen_kill", "ceiling", "budget", "infra", "superseded",
                             "micro_test_fail", "driver_judgement", "drift_control"],
                    help="what evidence the reject rests on: gate=full-val paired gate ran AND "
                         "rejected; screen_kill=screen proved harm; ceiling=arithmetic proof no "
                         "accept was reachable, so full val was never paid; budget=screen "
                         "evidence plus a budget call; infra=missing data, not a judgement; "
+                        "superseded=a sibling targeting the same tasks won instead; this one "
+                        "was never itself measured bad, so it is not a refutation (#781) and "
+                        "a later candidate on the same tasks never needs --retry-justification "
+                        "because of it; "
                         "micro_test_fail=microcase.py proved the candidate's own targeted "
                         "mechanism does not fire, before any rollout was spent (#436); "
                         "drift_control=the raw parent-relative gate ACCEPTED, but round.py's "
