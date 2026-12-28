@@ -384,13 +384,14 @@ def _read_transcript(jobs_dir: Path):
 def _build_feedback(reward: float, ctrf: dict) -> str:
     """Gold-SAFE, SPECIFIC learning signal.
 
-    For a FAILING task, surface the FAILED test names + their assertion messages from
+    For a FAILING trial, surface the FAILED test names + their assertion messages from
     the CTRF report (the agent's OWN output defect named by the test). Gold-SAFE: we
     never read the oracle/solve.sh/gold output — only the failing test name + its
     message. If a message is not safely usable we fall back to the test name alone.
-    Deterministic on a fixed CTRF."""
+    Deterministic on a fixed CTRF. The text speaks for this ONE trial: core shows it
+    under the task's mean reward, next to the other trials' text."""
     if reward >= 1.0:
-        return "Task fully solved (all verifier tests passed; reward 1.0)."
+        return "This trial passed all verifier tests (reward 1.0)."
 
     tests = []
     try:
@@ -401,12 +402,12 @@ def _build_feedback(reward: float, ctrf: dict) -> str:
     failed = [t for t in tests if isinstance(t, dict) and str(t.get("status", "")).lower() in ("failed", "error")]
     if not failed:
         return (
-            f"Task scored {reward:.3f} (not all verifier tests passed). No per-test "
+            f"Trial scored {reward:.3f} (not all verifier tests passed). No per-test "
             "CTRF breakdown was available; inspect ./trajectories/ for the agent transcript "
             "and the produced files to see which skill behavior was missing."
         )
 
-    lines = [f"Task reward: {reward:.3f}. {len(failed)} verifier test(s) failed:"]
+    lines = [f"Trial reward: {reward:.3f}. {len(failed)} verifier test(s) failed:"]
     for t in failed[:12]:
         name = str(t.get("name") or t.get("test") or "<unnamed test>")
         msg = t.get("message") or t.get("failure") or ""

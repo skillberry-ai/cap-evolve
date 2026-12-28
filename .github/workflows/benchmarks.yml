@@ -121,6 +121,7 @@ on:
           - "ibm-ete-int/gemini-2.5-flash"
           - "ibm-ete-int/gemini-2.5-pro"
           - "ibm-ete-int/rits/google/gemma-4-31B"
+          - "ibm-ete/aws/claude-fable-5"
           - "ibm-ete/aws/claude-haiku-4-5"
           - "ibm-ete/aws/claude-haiku-5-5"
           - "ibm-ete/aws/claude-opus-4-7"
@@ -155,6 +156,7 @@ on:
           - "ibm-ete/azure/gpt-6-luna"
           - "ibm-ete/azure/gpt-6-sol"
           - "ibm-ete/azure/gpt-6.1-sol"
+          - "ibm-ete/azure/gpt-6.3-astra"
           - "ibm-ete/claude-haiku-4-5-20251001"
           - "ibm-ete/claude-opus-4-6"
           - "ibm-ete/claude-opus-4-7"
@@ -173,6 +175,7 @@ on:
           - "ibm-ete/gpt-5.5"
           - "ibm-ete/gpt-6-astra"
           - "ibm-ete/rits/google/gemma-4-31B"
+          - "ibm-ete/rits/ibm-granite/granite-4.0-8b"
           # ---- RITS (skillberry-1 lite-rits proxy) — see resolve_provider.sh ----
           # Curated from the live rits.json catalog (105 models), granite family excluded on
           # request. Only gemma-4-31B-it is a genuine match to the WikiSkill paper's model
@@ -245,6 +248,7 @@ on:
           - "ibm-ete-int/gemini-2.5-flash"
           - "ibm-ete-int/gemini-2.5-pro"
           - "ibm-ete-int/rits/google/gemma-4-31B"
+          - "ibm-ete/aws/claude-fable-5"
           - "ibm-ete/aws/claude-haiku-4-5"
           - "ibm-ete/aws/claude-haiku-5-5"
           - "ibm-ete/aws/claude-opus-4-7"
@@ -279,6 +283,7 @@ on:
           - "ibm-ete/azure/gpt-6-luna"
           - "ibm-ete/azure/gpt-6-sol"
           - "ibm-ete/azure/gpt-6.1-sol"
+          - "ibm-ete/azure/gpt-6.3-astra"
           - "ibm-ete/claude-haiku-4-5-20251001"
           - "ibm-ete/claude-opus-4-6"
           - "ibm-ete/claude-opus-4-7"
@@ -297,6 +302,7 @@ on:
           - "ibm-ete/gpt-5.5"
           - "ibm-ete/gpt-6-astra"
           - "ibm-ete/rits/google/gemma-4-31B"
+          - "ibm-ete/rits/ibm-granite/granite-4.0-8b"
           # ---- RITS (skillberry-1 lite-rits proxy) — see resolve_provider.sh and the
           # agent_model list above for the same catalog note. ----
           - "ibm-rits/google/gemma-4-31B-it"
