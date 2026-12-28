@@ -568,8 +568,10 @@ def test_a_comment_only_edit_is_neutral_and_keeps_the_footprint():
     from cap_evolve import footprint
 
     # A comment-only hunk, with no enclosing def in its own context, beside a hunk that
-    # names a real surface.
+    # names a real surface — both in the SAME .py file, so the comment's syntax is known.
     diff = (
+        "--- a/tools.py\n"
+        "+++ b/tools.py\n"
         "@@ -10,2 +10,2 @@\n"
         "-    # old note about rate limiting\n"
         "+    # updated note: rate limiting now uses a token bucket\n"
@@ -600,6 +602,56 @@ def test_a_json_description_edit_is_unlocalizable_even_though_a_comment_is_not()
     docstring_only = '@@ -1,2 +1,2 @@\n-"""Tools for refunds."""\n+"""Tools for refunds and partial refunds."""\n'
     syms, unloc = footprint.touched_symbols(docstring_only)
     assert unloc
+
+
+def test_a_markdown_bullet_policy_edit_is_unlocalizable_not_a_comment():
+    """Follow-up review of #755: comment-neutrality must be FILE-AWARE. ``*`` at the start
+    of a line is a comment-continuation marker in a C-style block comment, but it is a
+    BULLET in Markdown, and a policy rule written as a bullet list item is exactly the kind
+    of content issue #755 needs to stay unlocalizable — a blanket "``*`` is a comment" rule
+    would mask it again."""
+    from cap_evolve import footprint
+
+    diff = (
+        "--- a/prompt.md\n"
+        "+++ b/prompt.md\n"
+        "@@ -1,1 +1,1 @@\n"
+        "-* Always confirm the shipping address before refunding.\n"
+        "+* Never confirm the shipping address before refunding.\n")
+    syms, unloc = footprint.touched_symbols(diff)
+    assert syms == set() and unloc
+
+
+def test_a_markdown_heading_edit_is_unlocalizable_not_a_comment():
+    """``#`` opens a comment in Python/shell/YAML but is a HEADING in Markdown — prose, not
+    a comment. A policy document's section heading can change which policy a task follows,
+    so it must stay unlocalizable, not be waved through as a neutral comment line."""
+    from cap_evolve import footprint
+
+    diff = (
+        "--- a/prompt.md\n"
+        "+++ b/prompt.md\n"
+        "@@ -1,1 +1,1 @@\n"
+        "-# Refund Policy\n"
+        "+# Refund Policy (revised)\n")
+    syms, unloc = footprint.touched_symbols(diff)
+    assert syms == set() and unloc
+
+
+def test_a_python_hash_comment_edit_stays_neutral():
+    """The same ``#`` punctuation IS a comment in a ``.py`` file (known from the diff's own
+    ``+++ b/tools.py`` header), so it stays neutral — the file-aware fix must not have
+    swung all the way to treating every ``#``/``*``/``--`` line as unlocalizable."""
+    from cap_evolve import footprint
+
+    diff = (
+        "--- a/tools.py\n"
+        "+++ b/tools.py\n"
+        "@@ -1,1 +1,1 @@\n"
+        "-# old note about rate limiting\n"
+        "+# updated note: rate limiting now uses a token bucket\n")
+    syms, unloc = footprint.touched_symbols(diff)
+    assert syms == set() and not unloc
 
 
 def test_footprint_mask_veto_catches_a_net_negative_candidate_even_with_a_footprint():

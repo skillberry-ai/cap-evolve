@@ -81,7 +81,13 @@ All notable changes to cap-evolve are documented here. The format follows
   falls back to the full vector too** — those drive tool selection in many frameworks and can move any task,
   not just the callers of the function they sit in, so they get the same unlocalizable treatment as prose. A
   pure comment-only changed line (`#`, `//`, `--`, `/* … */`) is the one exception: it cannot change behaviour,
-  so it is neutral — it neither localizes nor makes the diff unlocalizable, same as a blank changed line.
+  so it is neutral — it neither localizes nor makes the diff unlocalizable, same as a blank changed line. That
+  neutrality is FILE-AWARE (`footprint._comment_style`, keyed off the diff's own `--- a/PATH` / `+++ b/PATH`
+  header): `#` opens a comment in `.py`/`.sh`/`.yaml` but is a Markdown HEADING, and `*`/`--` can be a bullet or
+  a rule line in prose — a review of the first fix found a `.md` policy bullet (`* Never confirm before
+  refunding`) being read as a neutral comment and masked again, the same defect reopened. Markdown/text/prose
+  and extensionless (prompt) files get no comment-neutral treatment at all, and neither does a hunk whose file
+  cannot be determined from the diff.
   Defense in depth: `harness.run_step` also vetoes a masked accept whose full (unmasked) paired-delta mean is
   *significantly* negative (`< -k_se * SE_full`, the gate's own bar and SE estimator — not a bare `<= 0` check,
   which was found in review to false-reject 25-33% of correctly-footprinted, genuinely-improving candidates on

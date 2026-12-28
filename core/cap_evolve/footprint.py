@@ -67,7 +67,18 @@ the whole diff falls back to the full vector rather than mask anything.
 
 A pure COMMENT-only changed line (``#``, ``//``, ``--``, ``/* … */``) is the one exception:
 a comment cannot change behaviour by definition, so it is NEUTRAL — it neither contributes a
-surface nor marks the diff unlocalizable, the same as a blank changed line. See ``_COMMENT``.
+surface nor marks the diff unlocalizable, the same as a blank changed line. This is
+FILE-AWARE, not "any line starting with that punctuation": ``#`` is a Markdown HEADING, and
+``*``/``--`` can be a bullet or a rule line — in a ``.md``/``.txt``/prompt (extensionless)
+capability file that punctuation is PROSE, not a comment, and prose is exactly what issue
+#755 needed to stay unlocalizable. A review of the first fix (#755) found a bullet-point
+policy line in a ``.md`` file ("``* Never confirm before refunding``") being read as a
+neutral comment and masked again — the same defect, reopened by too broad a comment rule.
+So comment-neutrality looks up the hunk's own file (from the diff's ``--- a/PATH`` /
+``+++ b/PATH`` header) and applies only the comment syntax THAT file's extension actually
+has (see ``_comment_style``); a hunk whose file cannot be determined, or whose extension is
+not in the comment allow-list (markdown/prose/text/extensionless included), gets no
+comment-neutral treatment — every line in it is judged exactly as before.
 
 Measured on run_finalrun6's own rollouts (no new rollouts spent), with the safety rules in
 ``_close`` and ``in_footprint_tasks`` applied::
@@ -123,17 +134,53 @@ _SURFACE = re.compile(
 _ENCLOSING = re.compile(
     r"\b(?:def|class|function|func|fn|sub|method)\s+([A-Za-z_][A-Za-z0-9_]{2,})")
 
-#: A changed line that is PURE COMMENT, in the four styles named in issue #755's review: a
-#: line comment (``#``, ``//``, ``--``) or a single-line/boundary block comment (``/* … */``,
-#: its opening ``/*``, its closing ``*/``, or a ``*``-prefixed continuation line inside one —
-#: the common style for multi-line ``/* ... */`` and Javadoc-style blocks). A comment cannot
-#: change behaviour by definition, so such a line is NEUTRAL: it must neither contribute a
-#: surface (already true — none of these shapes match ``_SURFACE`` on their own comment
-#: marker) NOR mark the diff unlocalizable, the same as a blank changed line. This is
-#: deliberately narrower than "this line happens to name no surface" — a docstring or a JSON
-#: ``"description"`` line also names no surface but is NOT a comment (see the module
-#: docstring: those drive tool selection in many frameworks and must stay unlocalizable).
-_COMMENT = re.compile(r"^(?:#|//|--|/\*.*\*/$|/\*|\*/|\*(?!/))")
+#: Unified-diff file header, exactly the shape ``harness._diff_capabilities`` writes
+#: (``difflib.unified_diff(..., fromfile=f"a/{path}", tofile=f"b/{path}")``): ``--- a/PATH``
+#: / ``+++ b/PATH``. Lets ``touched_symbols`` know which file each hunk belongs to, so
+#: comment-neutrality (below) can be made FILE-AWARE instead of applying one syntax to every
+#: language.
+_FILE_HEADER = re.compile(r"^(?:\+\+\+|---)\s+(?:[ab]/)?(\S.*)$")
+
+#: Comment syntax by file extension, deliberately a SHORT allow-list rather than "any line
+#: starting with #/-- is a comment": the same punctuation is meaningful PROSE in a markup or
+#: plain-text capability file. ``#`` in Markdown is a heading, ``*``/``-`` at the start of a
+#: line is a bullet, and ``--`` can be a rule or just prose — none of those can be assumed
+#: comment-and-therefore-inert the way ``#`` in a ``.py`` file can. So markdown/prose/text
+#: extensions (``.md``, ``.txt``, ``.rst``) and extensionless files (a bare ``prompt`` file)
+#: are deliberately ABSENT here and get no comment-neutral treatment at all — see
+#: ``_comment_style``, which returns ``None`` for anything not listed (and for an unknown
+#: file), and ``None`` means "do not treat ANY line in this hunk as a comment."
+_HASH_COMMENT_EXTS = frozenset(
+    ".py .sh .bash .zsh .yaml .yml .toml .rb .pl .pm .r .ini .cfg .conf .env .dockerfile"
+    .split())
+_C_COMMENT_EXTS = frozenset(
+    ".js .jsx .mjs .cjs .ts .tsx .go .java .c .h .cpp .cc .hpp .cs .rs .swift .kt .kts "
+    ".scala .php .css .scss .less .proto".split())
+_SQL_COMMENT_EXTS = frozenset(".sql .lua".split())
+
+#: Comment-only line shapes, one regex per syntax family above. A line comment (``#``,
+#: ``//``, ``--``) or, for the C family, a single-line/boundary block comment (``/* … */``,
+#: its opening ``/*``, its closing ``*/``, or a ``*``-prefixed continuation line — the common
+#: style for multi-line ``/* ... */`` and Javadoc-style blocks).
+_COMMENT_HASH = re.compile(r"^#")
+_COMMENT_C = re.compile(r"^(?://|/\*.*\*/$|/\*|\*/|\*(?!/))")
+_COMMENT_SQL = re.compile(r"^--")
+
+
+def _comment_style(filename: str | None):
+    """The comment-only-line regex for ``filename``'s extension, or ``None`` when that
+    extension names no comment syntax at all (prose/markup, unrecognized, or no filename) —
+    see the extension sets above for why prose files are deliberately excluded."""
+    if not filename:
+        return None
+    ext = Path(filename).suffix.lower()
+    if ext in _HASH_COMMENT_EXTS:
+        return _COMMENT_HASH
+    if ext in _C_COMMENT_EXTS:
+        return _COMMENT_C
+    if ext in _SQL_COMMENT_EXTS:
+        return _COMMENT_SQL
+    return None
 
 #: A surface reaching this fraction of the split's tasks or more makes the edit UNLOCALIZABLE:
 #: ``in_footprint_tasks`` abandons and the caller measures the full split. It is not dropped so
@@ -173,11 +220,18 @@ def touched_symbols(diff_text: str, *, max_symbols: int = 40) -> tuple[set[str],
     for exactly that case tells the caller to abandon the WHOLE footprint (fall back to the
     full vector) rather than quietly footprint on only the hunks that happen to name a symbol,
     which would zero-pad the tasks the unlocalizable hunk actually broke (issue #755).
+
+    A pure COMMENT-only changed line is the one exception, and it is FILE-AWARE (``#``/``//``/
+    ``--``/block-comment punctuation is prose or markup in a ``.md``/``.txt``/prompt file — a
+    bullet, a heading, a rule line — not a comment there, see ``_comment_style``): it is read
+    only from the diff's own ``--- a/PATH`` / ``+++ b/PATH`` header, never guessed, and a hunk
+    whose file cannot be determined gets NO comment-neutral treatment at all.
     """
     out: set[str] = set()
     hunk: set[str] = set()          # surfaces named by THIS hunk's own changed lines
     enclosing: str | None = None    # nearest definition seen in context before them
     unlocalizable = False
+    comment_re = None               # this hunk's file's comment syntax, or None if unknown
     lines = list((diff_text or "").splitlines())
 
     def _close():
@@ -196,6 +250,9 @@ def touched_symbols(diff_text: str, *, max_symbols: int = 40) -> tuple[set[str],
 
     for line in lines:
         if line[:3] in ("+++", "---"):
+            m = _FILE_HEADER.match(line)
+            if m:
+                comment_re = _comment_style(m.group(1))
             continue
         if line.startswith("@@"):
             _close()
@@ -211,12 +268,14 @@ def touched_symbols(diff_text: str, *, max_symbols: int = 40) -> tuple[set[str],
                 if w and w.lower() not in _STOP:
                     hunk.add(w)
             content = line[1:].strip()
-            if not matched and not enclosing and content and not _COMMENT.match(content):
+            is_comment = bool(comment_re and content and comment_re.match(content))
+            if not matched and not enclosing and content and not is_comment:
                 # No recognizable surface on this line, no enclosing definition vouches for
-                # it, and it is not a comment (a comment cannot change behaviour, so it is
-                # NEUTRAL — see ``_COMMENT``) — prose, a description/docstring line, or data
-                # content outside any named scope. The edit's reach cannot be proven, so the
-                # whole diff is not safe to footprint.
+                # it, and — for THIS file's syntax, known from the diff's own header — it is
+                # not a comment either (a comment cannot change behaviour, so it is NEUTRAL;
+                # see ``_comment_style``) — prose, a description/docstring line, a markdown
+                # bullet/heading, or data content outside any named scope. The edit's reach
+                # cannot be proven, so the whole diff is not safe to footprint.
                 unlocalizable = True
         else:
             for m in _ENCLOSING.finditer(line):
