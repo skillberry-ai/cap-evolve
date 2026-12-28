@@ -215,6 +215,42 @@ def test_resume_never_overwrites_an_earlier_candidate(tmp_path):
     assert before_names <= after_names
 
 
+def test_resume_runs_pending_slow_update_after_epoch_boundary(tmp_path):
+    """If the budget stops right after an epoch's last step, before that epoch's
+    slow update runs, a resume must still run the pending slow update instead of
+    skipping straight to the next epoch (issue #1086: ``_resume_position`` used to
+    return ``(epoch+1, 0)`` once the step count caught up, losing that epoch's
+    longitudinal consolidation for good)."""
+    from cap_evolve import RunDir, harness, skillopt
+    from cap_evolve.skillcheck import make_mock_optimizer
+    # batch_size=10 forces steps_per_epoch=1 regardless of train size.
+    adapter, run_dir, base = _fresh(tmp_path, "slowresume", max_iterations=2)
+    kw = dict(epochs=2, batch_size=10, accumulation=1, edit_budget=4, min_edit_budget=2,
+              gate_kwargs={"mode": "significant", "k_se": 1.0}, slow_update=True,
+              slow_update_sample=4, store=None)
+
+    # Run 1: 2 steps (one per epoch) exhaust max_iterations=2 right after epoch
+    # 2's last step, before its slow update can run.
+    r1 = skillopt.skillopt_loop(adapter, run_dir=run_dir, optimizer=make_mock_optimizer(bump=8),
+                                current_val=base, **kw)
+    assert len(r1["steps"]) == 2
+    assert not any(s.get("step_in_epoch") == "slow" for s in r1["steps"])
+    assert not (run_dir.candidates / "so_e02_slow").exists()
+
+    # Resume with a bigger budget: the pending epoch-2 slow update must run now,
+    # not be skipped because the step count already caught up to epoch 3.
+    run_dir = RunDir.open(run_dir.root)
+    run_dir.update_budget(max_iterations=10)
+    cur = harness.resume_val(run_dir, run_dir.best_id)
+    r2 = skillopt.skillopt_loop(adapter, run_dir=run_dir, optimizer=make_mock_optimizer(bump=8),
+                                current_val=cur, **kw)
+    assert len(r2["slow_updates"]) == 1
+    assert r2["slow_updates"][0]["epoch"] == 2
+    assert (run_dir.candidates / "so_e02_slow").exists()
+    # and no regular training step is re-run (both epochs' steps already exist)
+    assert not any(s.get("step_in_epoch") != "slow" for s in r2["steps"])
+
+
 def test_unused_id_never_returns_an_existing_folder(tmp_path):
     from cap_evolve import skillopt
     _, run_dir, _ = _fresh(tmp_path, "uid")

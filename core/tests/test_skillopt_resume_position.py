@@ -28,6 +28,8 @@ def _rd(root, names):
     (["so_e01s01", "so_e01s01_r2"], 3, (1, 1)),              # a _rN copy is the same position
     (["so_e02s01", "so_e01_slow"], 3, (2, 1)),
     (["so_e01s05"], 3, (2, 0)),                              # batch size shrank between runs
+    (["so_e02s01"], 1, (2, 1)),          # epoch 2 steps done, slow pending -> resume at epoch 2 (#1086)
+    (["so_e01s01"], 1, (2, 0)),          # same, but epoch 1 -> slow never applies, advance as before
 ])
 def test_resume_position_branches(tmp_path, names, spe, want):
     assert skillopt._resume_position(_rd(tmp_path, names), spe) == want
