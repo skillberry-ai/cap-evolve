@@ -71,6 +71,11 @@ All notable changes to cap-evolve are documented here. The format follows
 - Kept from #880: the diversity gate compares ADDED lines, a P2 job gets one in-thread retry, tau2 native-sim result files are named by
   process, thread and a random suffix.
 ### Fixed
+- `reward_gated` (#1085): `decide_reward_gated` decides reward superiority on `d / se_sup` (the worst-case SE
+  when no trial noise is observable), but the dashboard's `/objectives` endpoint and the gate's
+  `resolvable_effect_size` computed `z`/the resolvable effect from `se`, which can be far smaller — so a
+  reader or the reported resolvable effect size could see a much larger `z` or a much smaller resolvable
+  effect than what the gate actually used. Both now read `se_sup`.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import random
 
+from cap_evolve import gate
 from cap_evolve import objectives as ob
 from cap_evolve.objectives import TrialRec, decide_reward_gated
 
@@ -116,3 +117,16 @@ def test_k1_identical_results_still_pass_no_worse_test():
     P = _arm({t: [0.8] for t in range(30)})
     r = ob.paired_reward(P, P)
     assert r["d"] == 0.0 and r["se"] < r["se_sup"]
+
+
+def test_gate_resolvable_effect_size_uses_se_sup_not_se():
+    """#1085: the gate decides reward superiority on d / se_sup (worst-case, no trial noise
+    observable), so the resolvable effect size it reports must come from se_sup too — not se,
+    which is far smaller here and would understate what the gate can actually resolve."""
+    n = 30
+    P = _arm({t: [0.0] for t in range(n)})
+    C = _arm({t: [0.5] for t in range(n)})   # constant lift, one trial per task: se << se_sup
+    r = ob.paired_reward(P, C)
+    assert r["se"] < r["se_sup"] / 10   # sanity: se really is far smaller than se_sup here
+    d = gate.decide(0.0, 0.5, mode="reward_gated", task_records=(P, C))
+    assert d.resolvable_effect_size == pytest.approx(round(2 * r["se_sup"], 6))
