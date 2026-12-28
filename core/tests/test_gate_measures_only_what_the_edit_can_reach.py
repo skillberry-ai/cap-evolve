@@ -150,15 +150,21 @@ def test_no_footprint_data_measures_the_full_split_rather_than_guessing():
     assert footprint.footprint(rd, parent_dir=d, cand_dir=cand, tags=("cand_1",),
                               all_task_ids=["t0", "t1"]) is None
     # A rewrite-sized diff names too many surfaces to localize anything.
-    assert footprint.touched_symbols(
-        "@@ -1 +1 @@\n" + "\n".join(f"+def surface_{i}(x):" for i in range(200))) == set()
+    syms, unloc = footprint.touched_symbols(
+        "@@ -1 +1 @@\n" + "\n".join(f"+def surface_{i}(x):" for i in range(200)))
+    assert syms == set() and not unloc
     # And docstring PROSE is not a surface: an English word before a parenthesis is not a
     # call, which is the distinction that kept "cancelled"/"flights"/"user" out of the set.
-    assert footprint.touched_symbols(
+    # With no enclosing definition in view, this changed line also makes the diff
+    # UNLOCALIZABLE (issue #755) — the prose could affect anything, so the honest answer is
+    # "no footprint", not "empty footprint = no symbols, mask away".
+    syms, unloc = footprint.touched_symbols(
         '@@ -1 +1 @@\n+        """Cancel MULTIPLE reservations (e.g. ABC and XYZ) at once."""'
-    ) == set()
-    assert footprint.touched_symbols(
-        "@@ -1 +1 @@\n+        self.cancel_reservation(rid)") == {"cancel_reservation"}
+    )
+    assert syms == set() and unloc
+    syms, unloc = footprint.touched_symbols(
+        "@@ -1 +1 @@\n+        self.cancel_reservation(rid)")
+    assert syms == {"cancel_reservation"} and not unloc
 
 
 def test_a_broadly_reached_edit_is_never_footprinted_to_a_rare_helper_it_calls():
@@ -247,7 +253,8 @@ def test_an_edit_inside_a_body_takes_its_enclosing_definition_as_its_surface():
         '-        """Update the passengers."""\n'
         '+        """Update the passengers on an existing reservation."""\n'
         "         return rid\n")
-    assert footprint.touched_symbols(docstring_only) == {"update_reservation_passengers"}
+    syms, unloc = footprint.touched_symbols(docstring_only)
+    assert syms == {"update_reservation_passengers"} and not unloc
 
     # A hunk that names its own surface keeps the enclosing definition ANYWAY. Taking only
     # what the hunk named is what let a broadly-reached edit be footprinted to a rare helper
@@ -260,8 +267,8 @@ def test_an_edit_inside_a_body_takes_its_enclosing_definition_as_its_surface():
         "         pass\n"
         "+    def cancel_reservations(self, ids):\n"
         "+        return ids\n")
-    assert footprint.touched_symbols(both) == {"cancel_reservations",
-                                              "some_unrelated_neighbour"}
+    syms, unloc = footprint.touched_symbols(both)
+    assert syms == {"cancel_reservations", "some_unrelated_neighbour"} and not unloc
 
 
 def test_control_replicates_pool_into_one_lower_variance_parent_reference():
@@ -495,3 +502,128 @@ def test_agent_mode_carries_the_memory_forward_every_round():
     assert {"LEDGER.md", "JOURNAL.md", "PROCESS.md", "RUNMAP.md"} <= set(written)
     ledger = (rd.candidate_dir("seed") / "LEDGER.md").read_text(encoding="utf-8")
     assert "cand_1" in ledger and "ACCEPT" in ledger
+
+
+# --- 5. unlocalizable (non-symbol) content must not be masked away (issue #755) ----------
+
+def test_issue_755_prose_only_hunk_is_not_zero_padded_into_an_accept():
+    """Reproduction of issue #755: a tool edit (fixes 4 tasks) bundled with a prose-only
+    policy-line edit (breaks 6 tasks, names no code symbol) used to be footprinted to just
+    the 4 tool tasks — the prose hunk named no surface and sat outside any enclosing
+    definition, so it silently contributed nothing to the footprint while still being part
+    of the diff. The 6 broken tasks were zero-padded out of the gate's delta vector and a
+    net-negative candidate (true mean -0.2) was ACCEPTED on the masked mean (+0.4).
+
+    Fixed: a changed line that names no surface and has no enclosing definition marks the
+    whole diff UNLOCALIZABLE, so ``footprint.footprint`` abandons (returns None) and the
+    gate falls back to measuring every task — full and masked agree, and reject.
+    """
+    from cap_evolve import footprint, harness
+    from cap_evolve.gate import decide
+
+    rd = _fresh("i755")
+    parent, cand = rd.candidate_dir("seed"), rd.candidate_dir("cand_1")
+    parent.mkdir(parents=True, exist_ok=True)
+    cand.mkdir(parents=True, exist_ok=True)
+    (parent / "tools.py").write_text(
+        "def refund_order(order_id):\n    return do_refund(order_id)\n")
+    (parent / "prompt.md").write_text(
+        "# Policy\nAlways confirm the shipping address before refunding.\n")
+    (cand / "tools.py").write_text(
+        "def refund_order(order_id):\n    return do_refund(order_id, fast=True)\n")
+    (cand / "prompt.md").write_text(
+        "# Policy\nNever confirm the shipping address before refunding.\n")
+
+    # t0-t3 call refund_order (the tool edit fixes them); t4-t9 never call it at all — their
+    # outcome is decided purely by the policy prose, which names no code symbol.
+    reach_tool = {"t0", "t1", "t2", "t3"}
+    for i in range(10):
+        t = f"t{i}"
+        text = "called refund_order" if t in reach_tool else "followed the shipping policy"
+        _rollout(rd, "seed", t, 0, (0.0 if t in reach_tool else 1.0), text=text)
+        _rollout(rd, "cand_1", t, 0, (1.0 if t in reach_tool else 0.0), text=text)
+
+    fp = footprint.footprint(rd, parent_dir=parent, cand_dir=cand, tags=("seed", "cand_1"),
+                             all_task_ids=[f"t{i}" for i in range(10)])
+    assert fp is None, fp     # the prose hunk makes the whole diff unlocalizable
+
+    cur_sr = harness.split_result_from_rollouts(rd, "seed", "val")
+    cand_sr = harness.split_result_from_rollouts(rd, "cand_1", "val")
+    full = harness._paired_deltas(cur_sr, cand_sr, footprint=None)
+    masked = harness._paired_deltas(cur_sr, cand_sr, footprint=fp)
+    assert full == masked                                   # no restriction was applied
+    assert sum(full) / len(full) < 0                         # the candidate is net-harmful
+
+    d = decide(cur_sr.reward, cand_sr.reward, split="val", mode="paired", paired_deltas=masked)
+    assert not d.accept, d.reason
+
+
+def test_footprint_mask_veto_catches_a_net_negative_candidate_even_with_a_footprint():
+    """Defense in depth (issue #755, step 2): even where a footprint WAS established, a
+    masked accept whose full unmasked mean is non-positive must still be vetoed — see
+    ``harness._footprint_mask_veto``, which ``run_step`` applies right after the gate's
+    masked decision."""
+    from cap_evolve import harness
+    from cap_evolve.gate import decide
+    from cap_evolve.loop import Score, aggregate_scores
+
+    # 2 in-footprint tasks move +0.5 each; 8 out-of-footprint tasks move -0.5 each.
+    # True full mean = (2*0.5 - 8*0.5) / 10 = -0.3; masked mean = (2*0.5 + 8*0) / 10 = +0.1.
+    par = {f"t{i}": 0.5 for i in range(10)}
+    cand = {f"t{i}": (1.0 if i < 2 else 0.0) for i in range(10)}
+    fp = {"t0", "t1"}
+
+    def _sr(d):
+        return aggregate_scores("val", [Score(task_id=t, reward=r, n=1) for t, r in d.items()])
+
+    cur_sr, cand_sr = _sr(par), _sr(cand)
+    masked = harness._paired_deltas(cur_sr, cand_sr, footprint=fp)
+    d = decide(cur_sr.reward, cand_sr.reward, split="val", mode="paired", paired_deltas=masked)
+    assert d.accept, d.reason        # the masked gate alone is fooled, same as issue #755
+
+    vetoed, full_mean = harness._footprint_mask_veto(cur_sr, cand_sr)
+    assert vetoed and full_mean < 0
+    if vetoed:
+        d.accept = False
+    assert not d.accept
+
+
+def test_property_footprint_mask_never_accepts_a_net_negative_full_mean():
+    """Property (Hypothesis, installed in this venv): for random paired deltas and a random
+    footprint mask, the combined footprint-masked gate + ``_footprint_mask_veto`` backstop
+    never accepts when the FULL (unmasked) paired-delta mean is <= 0.
+    """
+    import pytest
+    pytest.importorskip("hypothesis")
+    from hypothesis import given, settings, strategies as st
+
+    from cap_evolve import harness
+    from cap_evolve.gate import decide
+    from cap_evolve.loop import Score, aggregate_scores
+
+    def _sr(d):
+        return aggregate_scores("val", [Score(task_id=t, reward=r, n=1) for t, r in d.items()])
+
+    @given(st.lists(
+        st.tuples(st.floats(min_value=-1.0, max_value=1.0, allow_nan=False, allow_infinity=False),
+                  st.booleans()),
+        min_size=1, max_size=25))
+    @settings(max_examples=300, deadline=None)
+    def _check(rows):
+        n = len(rows)
+        par = {f"t{i}": 0.5 for i in range(n)}
+        cand = {f"t{i}": 0.5 + d for i, (d, _) in enumerate(rows)}
+        fp = {f"t{i}" for i, (_, in_fp) in enumerate(rows) if in_fp}
+
+        cur_sr, cand_sr = _sr(par), _sr(cand)
+        full = harness._paired_deltas(cur_sr, cand_sr, footprint=None)
+        masked = harness._paired_deltas(cur_sr, cand_sr, footprint=fp)
+        d = decide(cur_sr.reward, cand_sr.reward, split="val", mode="paired", paired_deltas=masked)
+        vetoed, full_mean = harness._footprint_mask_veto(cur_sr, cand_sr)
+        if vetoed:
+            d.accept = False
+        assert full_mean is not None
+        if full_mean <= 0:
+            assert not d.accept, (full_mean, fp, full, masked, d.reason)
+
+    _check()

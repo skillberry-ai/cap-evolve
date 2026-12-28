@@ -2094,6 +2094,23 @@ def _paired_deltas(current_val: SplitResult, cand_val: SplitResult,
             for t in sorted(shared)]
 
 
+def _footprint_mask_veto(current_val: SplitResult, cand_val: SplitResult) -> tuple[bool, float | None]:
+    """``(True, full_mean)`` iff the FULL (unmasked) paired-delta mean is non-positive.
+
+    Issue #755: the footprint restriction can only ever narrow the delta vector, never flip
+    its sign away from reality — zero-padding a task the edit really broke raises Δ̄ *and*
+    lowers the SE, both pushing toward accept. A masked accept is not trustworthy, whatever
+    narrowed the footprint, when the full-split mean says the candidate is net non-positive.
+    Callers apply this only when a footprint was actually used; an unmasked decision's
+    ``paired_deltas`` already *is* the full vector and needs no second check.
+
+    ``(False, None)`` when there is no full vector to check (no shared/valid paired tasks).
+    """
+    full_deltas = _paired_deltas(current_val, cand_val, footprint=None)
+    if not full_deltas:
+        return False, None
+    full_mean = sum(full_deltas) / len(full_deltas)
+    return full_mean <= 0, full_mean
 
 
 # The optimizer's working dir carries cross-iteration files, with clean ownership
@@ -4597,6 +4614,14 @@ def run_step(
             **pareto_metrics,
             **gate_kwargs,
         )
+
+        if fp is not None and decision.accept:
+            vetoed, full_mean = _footprint_mask_veto(current_val, cand_val)
+            if vetoed:
+                decision.accept = False
+                decision.reason += (
+                    f"; REJECTED by footprint-mask veto — masked Δ̄ accepted but the full "
+                    f"unmasked mean Δ={full_mean:+.4f} <= 0")
 
         if (cov_info is not None and decision.accept
                 and (cov_info.get("tipping") or {}).get("flips")):

@@ -128,17 +128,27 @@ yield
 """.split())
 
 
-def touched_symbols(diff_text: str, *, max_symbols: int = 40) -> set[str]:
-    """Named surfaces defined, called or declared on the changed (+/-) lines of a diff.
+def touched_symbols(diff_text: str, *, max_symbols: int = 40) -> tuple[set[str], bool]:
+    """Named surfaces defined, called or declared on the changed (+/-) lines of a diff, and
+    whether the diff is UNLOCALIZABLE.
 
     ``max_symbols`` is a give-up threshold, not a truncation: a diff that names more distinct
     surfaces than this is a rewrite rather than a targeted edit, and its footprint would cover
     the split anyway. Returning the empty set makes the caller fall back to measuring
     everything, which is the honest answer for a rewrite.
+
+    Masking a task out of the delta vector is a claim that the edit provably cannot reach it.
+    A changed line that names no surface AND sits outside any enclosing definition (a prose
+    sentence in a policy/prompt file, a bare data value) gives no such proof — the line could
+    change anything a task does, and nothing here can say which tasks. ``unlocalizable=True``
+    for exactly that case tells the caller to abandon the WHOLE footprint (fall back to the
+    full vector) rather than quietly footprint on only the hunks that happen to name a symbol,
+    which would zero-pad the tasks the unlocalizable hunk actually broke (issue #755).
     """
     out: set[str] = set()
     hunk: set[str] = set()          # surfaces named by THIS hunk's own changed lines
     enclosing: str | None = None    # nearest definition seen in context before them
+    unlocalizable = False
     lines = list((diff_text or "").splitlines())
 
     def _close():
@@ -165,16 +175,25 @@ def touched_symbols(diff_text: str, *, max_symbols: int = 40) -> set[str]:
                 enclosing = m.group(1)
             continue
         if line[:1] in ("+", "-"):
+            matched = False
             for m in _SURFACE.finditer(line[1:]):
+                matched = True
                 w = m.group(1) or m.group(2) or m.group(3)
                 if w and w.lower() not in _STOP:
                     hunk.add(w)
+            if not matched and not enclosing and line[1:].strip():
+                # No recognizable surface on this line, and no enclosing definition
+                # vouches for it either — prose/policy/data content outside any named
+                # scope. The edit's reach cannot be proven, so the whole diff is not
+                # safe to footprint.
+                unlocalizable = True
         else:
             for m in _ENCLOSING.finditer(line):
                 if m.group(1).lower() not in _STOP:
                     enclosing = m.group(1)        # nearest one wins
     _close()
-    return set() if len(out) > max_symbols else out
+    symbols = set() if len(out) > max_symbols else out
+    return symbols, unlocalizable
 
 
 def in_footprint_tasks(run_dir, tags, symbols, split: str = "val") -> set[str]:
@@ -237,9 +256,11 @@ def footprint(run_dir, *, parent_dir, cand_dir, tags, split: str = "val",
 
     ``None`` means "no usable footprint data": the caller must measure the full split, the
     behaviour every run had before this existed. It is returned for a candidate whose diff
-    is empty or too broad to localize, whose rollouts are not on disk, and — importantly —
-    whose footprint turns out to cover every task that was measured, since restricting to
-    everything is not a restriction and claiming one would be misleading.
+    is empty or too broad to localize, whose rollouts are not on disk, whose diff touches
+    UNLOCALIZABLE content (a changed line naming no code surface and sitting outside any
+    enclosing definition — prose, a policy sentence, a prompt line: see ``touched_symbols``),
+    and — importantly — whose footprint turns out to cover every task that was measured,
+    since restricting to everything is not a restriction and claiming one would be misleading.
     """
     from .harness import _diff_capabilities
 
@@ -251,8 +272,8 @@ def footprint(run_dir, *, parent_dir, cand_dir, tags, split: str = "val",
                                   context=12)
     except Exception:  # noqa: BLE001 — an unreadable snapshot means no footprint, not a crash
         return None
-    symbols = touched_symbols(diff)
-    if not symbols:
+    symbols, unlocalizable = touched_symbols(diff)
+    if unlocalizable or not symbols:
         return None
     tasks = in_footprint_tasks(run_dir, tags, symbols, split)
     if not tasks:

@@ -71,6 +71,15 @@ All notable changes to cap-evolve are documented here. The format follows
 - Kept from #880: the diversity gate compares ADDED lines, a P2 job gets one in-thread retry, tau2 native-sim result files are named by
   process, thread and a random suffix.
 ### Fixed
+- Causal-footprint masking (`gate_footprint`, default on) could accept a net-negative candidate (#755): a diff
+  hunk that names no code surface and sits outside any enclosing definition (a prose rule, a policy or prompt
+  line) was silently dropped from the footprint instead of being recognized as unprovable, so the tasks it broke
+  were zero-padded out of the paired delta vector while the tasks a sibling code edit fixed stayed in — the
+  masked mean could read positive while the full-split mean was negative. `footprint.touched_symbols` now flags
+  such a diff UNLOCALIZABLE, and `footprint.footprint` abandons (falls back to the full vector) on it, same as
+  it already did for a too-broad or ubiquitous surface. Defense in depth: `harness.run_step` also vetoes any
+  masked accept whose full (unmasked) paired-delta mean is <= 0, via the new `harness._footprint_mask_veto`,
+  regardless of why the footprint narrowed.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters
