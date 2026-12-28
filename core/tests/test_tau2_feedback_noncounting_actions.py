@@ -246,3 +246,34 @@ def test_no_basis_db_matched_action_failed_still_reported(arm, load):
           "action_checks": [{"action": GOLD, "action_match": False}], "communicate_checks": []}
     fb = load(arm).Adapter._build_feedback(0.0, ri, {"trace": [], "tool_calls": []})
     assert "book_reservation" in fb, fb
+
+
+# ---- finding 4: a no-basis trial with reward 1.0 still claims an action defect ----------------
+#
+# tau2 multiplies every reward_basis component, so reward 1.0 proves ACTION was not in the basis
+# (a failed action check would have zeroed the reward). With no reward_basis AND no
+# reward_breakdown recorded (older tau2 data), treating actions as counting makes a passing trial
+# report a false "Action-level defects" lead.
+
+@pytest.mark.parametrize("arm", ["airline", "template"])
+def test_no_basis_full_reward_action_failed_not_reported(arm, build):
+    ri = {"reward": 1.0, "reward_basis": None, "reward_breakdown": None,
+          "db_check": {"db_match": True},
+          "action_checks": [{"action": GOLD, "action_match": False}], "communicate_checks": []}
+    fb = build(arm, 1.0, ri)
+    assert not any(d in fb for d in DEFECT), fb
+
+
+@pytest.mark.parametrize("arm", ["direct", "blackbox"])
+def test_no_basis_full_reward_action_failed_not_reported_sierra(arm, load):
+    ri = {"reward": 1.0, "reward_basis": None, "reward_breakdown": None,
+          "db_check": {"db_match": True},
+          "action_checks": [{"action": GOLD, "action_match": False, "tool_type": "write"}],
+          "communicate_checks": []}
+    msgs = _messages((_call(500.0), '{"reservation_id": "ABC123"}', False))  # a real mismatch
+    mod = load(arm)
+    if arm == "direct":
+        fb = mod._feedback({"messages": msgs, "termination_reason": "user_stop"}, ri, 1.0)
+    else:
+        fb = mod._feedback(ri, msgs)
+    assert not any(d in fb for d in DEFECT), fb

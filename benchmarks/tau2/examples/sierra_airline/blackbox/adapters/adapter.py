@@ -333,7 +333,8 @@ def _feedback(ri: dict, messages: list) -> str:
     # pinned tau2 every airline task is scored on DB + COMMUNICATE); otherwise their lines are labeled as not
     # counting and come last, so the label covers only them.
     scored = _scored_components(ri)
-    actions_count = not scored or "ACTION" in scored
+    reward = float(ri.get("reward") or 0.0)
+    actions_count = "ACTION" in scored or (not scored and reward < 1.0)
     action_lines: list = []
     for chk in ri.get("action_checks") or []:
         if chk.get("action_match"):

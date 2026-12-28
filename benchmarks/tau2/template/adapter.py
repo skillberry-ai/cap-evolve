@@ -1027,7 +1027,7 @@ class Adapter(CapabilityAdapter):
         # Action checks: localize each failed action at the ARGUMENT level. Not reported on a
         # passing trial whose reward does not include ACTION: there is nothing to fix.
         action_checks = reward_info.get("action_checks") or []
-        if basis and "ACTION" not in basis and reward >= 1.0:
+        if "ACTION" not in basis and reward >= 1.0:
             action_checks = []
         details: list[str] = []
         for ac in action_checks:
