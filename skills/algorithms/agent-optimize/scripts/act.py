@@ -57,8 +57,8 @@ from pathlib import Path
 import _bootstrap  # noqa: F401  # side-effect import: seeds sys.path for cap_evolve
 
 import digest
-from cap_evolve import (RunDir, eval_index, graph, harness, hypotheses, integrity, optimizer_config, posterior,
-                        sched, schema_v2)
+from cap_evolve import (RunDir, capability_scope, eval_index, graph, harness, hypotheses, integrity,
+                        optimizer_config, posterior, sched, schema_v2)
 from cap_evolve.candidate_graph import CandidateGraph
 from cap_evolve.dashboard import write_dashboard_safe
 from cap_evolve.rundir import _file_lock
@@ -189,6 +189,29 @@ def _hypothesis(a, ctx) -> dict | None:
     return h
 
 
+def _guard_protected_paths(ctx, tag: str, parent: str, cand_dir: Path, *, stage: str) -> None:
+    """Refuse (discard, never score/commit) a candidate whose bytes, RIGHT NOW, touch one of
+    the spec's ``protected_paths`` globs relative to ``parent``.
+
+    ``propose()``'s own check only sees the diff AT THAT CALL — ``work/<tag>`` stays writable
+    after propose returns ``stage=checked``, so an edit made afterward (before ``probe``
+    spends a rollout, or before ``commit`` freezes the committed snapshot) went uncaught
+    (found live: ``probe --plan`` returned ok on a candidate tampered after "checked"). So
+    every path that spends a rollout or writes a committed snapshot calls this SAME helper
+    right before doing so, instead of each re-implementing the diff — mirroring how the
+    deterministic loops' ``integrity.snapshot``/``verify`` bracket the WHOLE turn, not just
+    its start.
+    """
+    protected = harness.parse_protected_paths(ctx.spec.get("protected_paths"))
+    if not protected:
+        return
+    changed = capability_scope.changed_files(digest.cand_dir(ctx.run_dir, parent), cand_dir)
+    hit = sorted(rel for rel in changed if any(fnmatch.fnmatch(rel, pat) for pat in protected))
+    if hit:
+        raise Refused(f"{tag} changed {len(hit)} protected file(s) (sealed by protected_paths): "
+                      + ", ".join(hit[:10]), stage=stage, protected_files=hit)
+
+
 def propose(a, ctx):
     run_dir, tag = ctx.run_dir, a.tag
     ctx.check_budget(a)
@@ -210,15 +233,9 @@ def propose(a, ctx):
     # A hard lock (the spec's `protected_paths`, no owning capability) is checked before any
     # other check spends anything: unlike capability_scope's read-only note below, which only
     # logs, a protected-path edit discards the whole candidate — the same "indecisive, not
-    # scored" discipline hill-climb/skillopt/gepa give their own content-hash seal.
-    from cap_evolve import capability_scope
-    protected = harness.parse_protected_paths(ctx.spec.get("protected_paths"))
-    if protected:
-        changed = capability_scope.changed_files(digest.cand_dir(run_dir, parent), work)
-        hit = sorted(rel for rel in changed if any(fnmatch.fnmatch(rel, pat) for pat in protected))
-        if hit:
-            raise Refused(f"{tag} changed {len(hit)} protected file(s) (sealed by protected_paths): "
-                          + ", ".join(hit[:10]), stage="proposed", protected_files=hit)
+    # scored" discipline hill-climb/skillopt/gepa give their own content-hash seal. Re-checked
+    # again (same helper) at probe/commit, since work/<tag> stays writable after this call.
+    _guard_protected_paths(ctx, tag, parent, work, stage="proposed")
     lenient = bool(getattr(a, "lenient_hypothesis", False))
     try:
         h = _hypothesis(a, ctx)
@@ -402,6 +419,10 @@ def probe(a, ctx):
     val_ids = ctx.val_ids()
     node = graph.latest_node(run_dir, tag) or {}
     parent = (node.get("parents") or ["seed"])[0]
+    # Re-checked here too (same helper propose() uses): work/<tag> stays writable after
+    # propose's own check ran, so a tamper landed between "checked" and the first rollout
+    # spend must still be caught — before --plan's estimate, and before any real eval.
+    _guard_protected_paths(ctx, tag, parent, d, stage="probed")
     ids, how = probe_ids(a, ctx, tag, parent, val_ids)
     h = eval_index.cap_hash(d)
     miss = eval_index.missing(run_dir, h, ids, a.n)
@@ -657,6 +678,11 @@ def commit(ctx, tag, decision, note, extra: list[str], verdict=None, reference=N
     if len(ps) == 1 and "--parents" not in extra:    # a merge keeps its two parents as recorded
         extra = [*extra, "--parents", ps[0]]
     if decision == "accept":
+        # Re-checked here too (same helper): a single-parent edit's snapshot is about to be
+        # frozen into candidates/<tag> — a merge (2+ parents) has no single baseline to diff
+        # against and already gets its own staleness check in merge_verify/verify-merge.
+        if len(ps) == 1:
+            _guard_protected_paths(ctx, tag, ps[0], ctx.work(tag), stage="committed")
         # best_id only moves on the eval surface the run started with (#762); also covers the conductor
         guard_eval_surface(ctx, "promote")
         # The caller passes the verdict it really measured and the champion it measured it against;

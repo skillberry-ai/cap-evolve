@@ -335,6 +335,29 @@ def test_propose_refuses_a_protected_path_edit_before_spending_anything(tmp_path
     assert rc == 0, out
 
 
+def test_probe_refuses_a_protected_path_edit_made_after_propose_checked(tmp_path, capsys, monkeypatch):
+    """Pre-review finding: propose()'s protected_paths guard is point-in-time. work/<tag> stays
+    writable after propose returns stage=checked, so a tamper landing AFTER that call (but
+    before probe spends anything, including a --plan that spends nothing) went uncaught —
+    probe --plan returned ok on a candidate tampered after "checked". The guard must be
+    re-checked wherever a rollout is spent or a candidate is committed, not just at propose."""
+    rd, project, work, val = _run(tmp_path, extra="protected_paths: [level.txt]\n")
+    # make level.txt match parent "cur" first (clean guard pass), plus an unrelated edit so
+    # cand_1 != cur (avoid the duplicate-candidate refusal) -> propose succeeds, stage=checked.
+    (work / "cand_1" / "level.txt").write_text(rd.candidate_dir("cur").joinpath("level.txt").read_text())
+    (work / "cand_1" / "other.txt").write_text("an unrelated edit")
+    monkeypatch.setenv("CAPEVOLVE_FAILURE_CLUSTERING", "0")
+    rc, out = _act(monkeypatch, capsys, ["propose", "cand_1", "--parent", "cur", *_args(rd, project)])
+    assert rc == 0 and out["result"]["stage"] == "checked", out
+
+    # NOW tamper the protected file, after the guard already ran and returned clean.
+    (work / "cand_1" / "level.txt").write_text("TAMPERED AFTER CHECK\n")
+
+    rc, out = _act(monkeypatch, capsys,
+                   ["probe", "cand_1", "--tasks", val[0], "--n", "1", "--plan", *_args(rd, project)])
+    assert rc == 2 and "protected_paths" in out["error"] and out["protected_files"] == ["level.txt"], out
+
+
 def test_propose_enforces_the_multi_task_rule_and_failure_clustering_off_waives_it(tmp_path, capsys, monkeypatch):
     rd, _, _, val = _run(tmp_path)
     (rd.root / "clusters.json").write_text(json.dumps([{"cluster_id": "C1", "tasks": val[:2], "headroom": 0.02}]))
