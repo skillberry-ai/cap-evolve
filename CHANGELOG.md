@@ -9,10 +9,12 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Fixed
-- `SB_REUSE_LATEST_BASELINE=1` no longer leaves a prior run's per-task sealed-test rollouts readable
-  in the reuse copy (`$WORK/reused_seed_run/run_suite/rollouts/test`) after `rescore_run.py` rebuilds
-  `final.json` from them — `harness.reuse_baseline` only ever reads the aggregated test score off
-  `final.json`, never those rollout files, so they are deleted once the rescore is done (#784).
+- `SB_REUSE_LATEST_BASELINE=1` no longer leaves a prior run's per-task sealed-test detail readable
+  in the reuse copy (`$WORK/reused_seed_run/run_suite`): `rescore_run.py` needs the per-task test
+  rollouts on disk to rebuild `final.json`'s test score, and bakes that same per-task detail
+  (task id, feedback text, raw, metrics) into `final.json` itself — both are now stripped once the
+  rescore is done, since `harness.reuse_baseline`/`_prior_seed_test` only ever read the aggregate
+  fields of that result (#784).
 
 ### Added
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,

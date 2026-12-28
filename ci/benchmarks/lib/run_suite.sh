@@ -1161,6 +1161,24 @@ PY
   # Leaving them in this copy would hand the optimizer, which can read anywhere under $WORK, a
   # prior run's full per-task sealed-test evaluation (issue #784).
   rm -rf "$RESCORED/run_suite/rollouts/test"
+  # rescore_run.py also rebuilt final.json's test/test_baseline/seed.test/best.test with a full
+  # per_task array (task_id, feedback text, raw, metrics) — the same sealed detail, just moved
+  # from the rollout files into final.json. harness.reuse_baseline/_prior_seed_test only ever
+  # read the AGGREGATE fields of a test SplitResult (reward, stderr, n_tasks, ...), so strip
+  # per_task off every nested test result here too, and keep the rest.
+  "$PY" - "$RESCORED/run_suite/final.json" <<'PY' || exit 1
+import json, sys
+p = sys.argv[1]
+final = json.load(open(p))
+def strip_test_per_task(d):
+    if isinstance(d, dict):
+        if d.get("split") == "test":
+            d["per_task"] = []
+        for v in d.values():
+            strip_test_per_task(v)
+strip_test_per_task(final)
+json.dump(final, open(p, "w"), indent=2)
+PY
   REUSE_YAML="reuse_baseline:     \"$RESCORED/run_suite\""
 fi
 
