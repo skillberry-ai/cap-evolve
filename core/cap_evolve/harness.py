@@ -3523,7 +3523,10 @@ def copy_rollout_for_optimizer(src, dst) -> None:
         shutil.copyfile(src, dst)
         return
     sc["metrics"] = [m for m in metrics if not (isinstance(m, dict) and m.get("optimizer_hidden"))]
-    dst.write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        dst.write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
+    except UnicodeEncodeError:  # a lone surrogate (stored as a \udcxx escape) is not UTF-8: keep it escaped
+        dst.write_text(json.dumps(rec, indent=2), encoding="utf-8")
 
 
 def _copy_step_trajectories(adapter, run_dir: RunDir, workdir: Path, split: str,

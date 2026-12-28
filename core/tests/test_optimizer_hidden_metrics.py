@@ -137,3 +137,25 @@ def test_hc2_cluster_context_strips_hidden_metrics(tmp_path):
                               params=hc2.HC2Params(), confirm_ids=[])
     copies = list(wd.rglob("*.json"))
     assert copies and not [c for c in copies if "self_score_calibration" in c.read_text()]
+
+
+def test_stripped_copy_keeps_non_ascii_readable(tmp_path):
+    rec = _record()
+    rec["rollout"]["trace"] = "שלום 日本"
+    src = tmp_path / "t001__seed__t0.json"
+    src.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    harness.copy_rollout_for_optimizer(src, tmp_path / "out.json")
+    txt = (tmp_path / "out.json").read_text(encoding="utf-8")
+    assert "self_score_calibration" not in txt and "שלום 日本" in txt
+
+
+def test_stripped_copy_keeps_a_lone_surrogate(tmp_path):
+    """The harness stores rollouts with ensure_ascii=True, so a lone surrogate (bytes decoded with
+    surrogateescape, a string cut mid-emoji) is a valid \\udcxx escape; the copy must not raise."""
+    rec = _record()
+    rec["rollout"]["output"] = "partial \udcff bytes"
+    src = _write(tmp_path / "t001__seed__t0.json", rec)
+    harness.copy_rollout_for_optimizer(src, tmp_path / "out.json")
+    out = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert out["rollout"]["output"] == "partial \udcff bytes"
+    assert "self_score_calibration" not in json.dumps(out)
