@@ -132,3 +132,43 @@ def test_reuse_baseline_mismatch_marker_refuses_finalize_too(tmp_path):
     best_dir = run_dir.candidate_dir("seed")
     with pytest.raises(integrity.EvalSurfaceTampered, match="adapters/adapter.py"):
         harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir, baseline_dir=best_dir)
+
+
+def test_seal_retries_an_interrupted_private_dir_migration(tmp_path, monkeypatch):
+    """Pre-review follow-up: ``RunDir.seal()`` moves ``private/`` (e.g. the eval-surface manifest
+    written before a legacy hill-climb run first seals its val split) into the sealed dir. If that
+    move is interrupted -- a crash, EXDEV, a permission error -- it must not be orphaned forever:
+    seal() used to commit `sealed_dir` to state and migrate exactly once, so a later seal() call
+    (as a resumed run would make) short-circuited on the already-set `sealed_dir` and never
+    retried, leaving the manifest stuck behind private_dir's move -- and a later
+    guard_eval_surface_at_finalize would then see 'eval_surface_recorded' in the events but no
+    manifest at private_dir and raise a false EvalSurfaceTampered.
+    """
+    from cap_evolve import RunDir
+
+    rd = RunDir.create(tmp_path / ".capevolve", ts="t1")
+    private = rd.root / "private"
+    private.mkdir()
+    (private / "eval_surface.json").write_text("{}", encoding="utf-8")
+
+    real_move = shutil.move
+    calls = {"n": 0}
+
+    def flaky_move(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("simulated crash / EXDEV during migration")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(shutil, "move", flaky_move)
+
+    target = rd.seal()
+    assert (private / "eval_surface.json").exists(), "a failed move must leave the source in place"
+    assert not (target / "private" / "eval_surface.json").exists()
+    events = [json.loads(line) for line in rd.events_path.read_text(encoding="utf-8").splitlines()]
+    assert any(e.get("kind") == "private_dir_migration_incomplete" for e in events), \
+        "a failed move must be logged, not swallowed silently"
+
+    rd.seal()   # retry: a later seal() call (e.g. a resumed run) must finish the migration
+    assert not (private / "eval_surface.json").exists()
+    assert (target / "private" / "eval_surface.json").exists()

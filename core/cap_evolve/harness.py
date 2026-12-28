@@ -1208,6 +1208,11 @@ def guard_eval_surface_at_finalize(run_dir: RunDir) -> None:
     Does nothing when no seal was ever recorded (a project with no eval surface, or no project at
     all) -- there is nothing to compare against. A manifest that existed and is now gone is treated
     as tamper, not as "nothing to check": removing the seal itself must not look like a clean run.
+
+    Trust boundary (same as act.py's guard_eval_surface): deleting BOTH the manifest and the
+    ``eval_surface_recorded`` event in ``events.jsonl`` leaves nothing for this check to notice --
+    it is not a defense against someone who can edit the run dir's own event log, only against an
+    optimizer/agent that edits the project's eval surface without touching the run dir.
     """
     marker = Path(run_dir.private_dir) / "eval_surface_tampered.json"
     if marker.is_file():   # --reuse-baseline found the eval surface changed since the earlier baseline

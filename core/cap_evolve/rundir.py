@@ -747,12 +747,45 @@ class RunDir:
             return None
         return Path(v) if v else None
 
+    def _migrate_private_dir(self, target: Path) -> None:
+        """Move any files already under ``<run>/private`` into ``<target>/private``.
+
+        ``private_dir`` moves from ``<run>/private`` to ``<target>/private`` the instant
+        ``sealed_dir`` is set (its property reads ``sealed_dir`` live), which would otherwise
+        orphan anything written there before the run was sealed -- e.g. the eval-surface manifest
+        ``baseline()`` seals before a legacy hill-climb run ever calls ``seal()``. Idempotent (a
+        destination that already exists is left alone) and called on EVERY ``seal()``, not just the
+        first, so a move an earlier call could not finish (a crash, EXDEV, a permission error) is
+        retried rather than orphaning the file forever. A move that still fails is never swallowed
+        silently: it's logged so the leftover is visible instead of surfacing only as a much later,
+        confusing "the seal was removed" refusal. #1087
+        """
+        old_private = self.root / "private"
+        if not old_private.is_dir():
+            return
+        new_private = target / "private"
+        new_private.mkdir(parents=True, exist_ok=True)
+        failed = []
+        for p in sorted(old_private.iterdir()):
+            dst = new_private / p.name
+            if dst.exists():
+                continue
+            try:
+                shutil.move(str(p), str(dst))
+            except OSError as e:
+                failed.append(f"{p.name}: {e}")
+        if failed:
+            self.log_event("private_dir_migration_incomplete", target=str(new_private), failed=failed,
+                          msg="some private/ file(s) could not be moved into the sealed dir on this "
+                              "seal() call; retried on the next one")
+
     def seal(self, path=None) -> Path:
         """Create (once) and record the sealed directory. Default: ``<project>.sealed/<run name>``, a
         sibling of the project directory (the run dir is ``<project>/.capevolve/<run>``); override with
         ``path`` or ``CAPEVOLVE_SEALED_DIR`` (a parent: the run name is appended)."""
         have = self.sealed_dir
         if have is not None:
+            self._migrate_private_dir(have)   # retry: an earlier call may not have finished moving
             return have
         env = os.environ.get("CAPEVOLVE_SEALED_DIR")
         if path:
@@ -763,23 +796,11 @@ class RunDir:
             proj = self.root.resolve().parent.parent       # absolute: a relative run root has no usable parents
             target = proj.with_name(proj.name + ".sealed") / self.root.name
         target.mkdir(parents=True, exist_ok=True)
+        self._migrate_private_dir(target)   # before the state write: nothing can read sealed_dir yet
         with _file_lock(self._state_lock):
             st = self._read_state()
             st["sealed_dir"] = str(target)
             self._write_state(st)
-        # private_dir moves from <run>/private to <target>/private the instant sealed_dir is set
-        # (its property reads sealed_dir live) -- migrate anything already written there (e.g. the
-        # eval-surface manifest baseline() seals before a legacy hill-climb run ever calls seal())
-        # so the move doesn't orphan it and make a later reader see a removed seal. #1087
-        old_private = self.root / "private"
-        if old_private.is_dir():
-            new_private = target / "private"
-            new_private.mkdir(parents=True, exist_ok=True)
-            for p in old_private.iterdir():
-                dst = new_private / p.name
-                if not dst.exists():
-                    with contextlib.suppress(OSError):
-                        shutil.move(str(p), str(dst))
         return target
 
     @property

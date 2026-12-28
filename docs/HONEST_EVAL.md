@@ -21,7 +21,10 @@ construction*, and the rules below are enforced in code, not just documented.
    instead of silently scoring a compromised harness. This applies to every
    algorithm — hill-climb, gepa, skillopt, and agent-optimize — because they
    all score the sealed test split through this one `harness.finalize`.
-   (See `harness.guard_eval_surface_at_finalize`, `integrity.py`.)
+   (See `harness.guard_eval_surface_at_finalize`, `integrity.py`.) Trust
+   boundary: this only catches an edit to the project's eval surface — it
+   cannot detect someone who deletes both the sealed manifest and the
+   `eval_surface_recorded` event from the run dir's own event log.
 
 3. **Acceptance is gated on val, with significance.** `gate.decide(...)` refuses
    any split but `val` (`TrainGateError`) and accepts a candidate only when the

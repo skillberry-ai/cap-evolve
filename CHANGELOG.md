@@ -125,6 +125,12 @@ All notable changes to cap-evolve are documented here. The format follows
   already on disk (the eval-surface manifest baseline writes before a legacy hill-climb run first
   seals its val split under `hc_feedback_split: train`) into the sealed dir instead of orphaning it
   — without this, the new finalize check misread that orphaning as the seal having been removed.
+  That migration now also runs on EVERY `seal()` call, not only the first, and before `sealed_dir`
+  is committed to state: a move interrupted by a crash, EXDEV or a permission error used to commit
+  `sealed_dir` anyway and then never retry (every later `seal()` call short-circuited on it already
+  being set), permanently orphaning the manifest and making the new finalize check refuse a clean
+  run as tampered. A move that still fails is logged (`private_dir_migration_incomplete`), not
+  swallowed.
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the
