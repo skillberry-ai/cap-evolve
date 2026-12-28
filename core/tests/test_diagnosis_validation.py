@@ -254,6 +254,23 @@ This iteration I fixed some things.
 
 No tables here.
 """
-    
+
     result = harness._parse_process_md_tables(process_text)
     assert result is None
+
+
+def test_process_seed_does_not_restate_diagnose_tag_taxonomy():
+    """#390: the seed must not hardcode a tag enum that can drift from
+    skills/phases/diagnose/SKILL.md's taxonomy (which also has DECISION / PERMISSION).
+
+    diagnose owns the tag set. core restating a truncated copy of it in the
+    table header and the DIAGNOSIS.json example is exactly the drift that caused
+    decision/permission clusters to be mis-filed as BEHAVIORAL (see #381).
+
+    (The edit "lever" field is a different, capability-owned enum and legitimately
+    keeps its own CONTRACT/KNOWLEDGE/BEHAVIORAL/... values — only the cluster
+    "tag" column/field must defer to diagnose.)
+    """
+    assert "tag (KNOWLEDGE" not in harness._PROCESS_SEED
+    assert '"tag": "KNOWLEDGE' not in harness._PROCESS_SEED
+    assert "guidance/diagnose/SKILL.md" in harness._PROCESS_SEED

@@ -2264,7 +2264,7 @@ _PROCESS_SEED = (
     "Re-cluster ALL of the current champion's failures every round, not just last round's. "
     "agent-optimize's commit.py refuses a header-only table "
     "(--missing-ranked-issues-justification is the escape hatch).\n"
-    "| rank | cluster | tasks | shared root cause | tag (KNOWLEDGE / BEHAVIORAL / CAPABILITY-GAP) | planned change class |\n"
+    "| rank | cluster | tasks | shared root cause | tag (see ./guidance/diagnose/SKILL.md) | planned change class |\n"
     "| --- | --- | --- | --- | --- | --- |\n\n"
     "## Changes made this iteration (one row per edit — aim for MULTIPLE classes, incl. a NEW tool when a cluster needs one)\n"
     "| cluster | edit class | file / tool | what & why it generalizes | protects passing? |\n"
@@ -2294,7 +2294,7 @@ _PROCESS_SEED = (
     '    {"id": "A", "name": "Short cluster name",\n'
     '     "detail": "Root cause explanation", "tasks": ["task-id", ...],\n'
     '     "scope": "BOUNDED|WIDESPREAD|SYSTEMIC", "latent": false,\n'
-    '     "tag": "KNOWLEDGE|BEHAVIORAL|CAPABILITY-GAP"}\n'
+    '     "tag": "see ./guidance/diagnose/SKILL.md for the tag taxonomy"}\n'
     "  ],\n"
     '  "edits": [\n'
     '    {"id": "E1", "title": "What this edit does",\n'
