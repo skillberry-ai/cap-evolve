@@ -124,7 +124,9 @@ class Score:
     stderr: float = 0.0
     trial_rewards: list = field(default_factory=list)
     raw: dict = field(default_factory=dict)
-    metrics: list = field(default_factory=list)  # shown-only catalog; see _validate_metrics
+    metrics: list = field(default_factory=list)  # shown-only catalog; see _validate_metrics.
+    # An entry with ``optimizer_hidden: true`` stays out of the optimizer's rollout copies
+    # (harness.copy_rollout_for_optimizer), not off disk; docs/ADAPTER_CONTRACT.md.
 
     def __post_init__(self) -> None:
         self.reward = _clamp01(self.reward)

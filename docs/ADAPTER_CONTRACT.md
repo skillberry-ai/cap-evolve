@@ -37,6 +37,11 @@ class Adapter(CapabilityAdapter):
   dashboard. Example (tau2 airline): primary `reward` plus shown-only `db_match`
   (higher) and `cost_usd` (lower). See `benchmarks/tau2/examples/airline/adapters/adapter.py`
   `_shown_metrics()`. Leave `metrics` empty to keep the plain scalar-reward behavior.
+  Add `optimizer_hidden: true` to a secondary that is for evaluation only (a diagnostic
+  that must not steer the search): it is dropped from the copies of the rollouts the
+  optimizer reads (`trajectories/`, `prior_iterations/`, HC-2's `contrast/`, agent-optimize's
+  `taskeval.py` output). It stays in the run dir, so the dashboard and reports still show it.
+  This hides it from the optimizer's inputs only, not from disk.
 
 ## Optional hooks (working defaults provided)
 
