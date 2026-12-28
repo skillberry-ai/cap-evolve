@@ -2243,9 +2243,14 @@ def _fold_accumulator(workdir: Path, run_dir: RunDir, *, filename: str, seed: st
     base = base.replace(mark, "").rstrip()
     # Per entry, not the whole tail: a tail "A + B" where the run file already holds A
     # must add only B.
-    parts = tail.split("\n## ")
-    entries = [parts[0].strip()] + ["## " + p.strip() for p in parts[1:]]
-    new = [e for e in entries if e and e.strip() != "##" and e not in base]
+    def _entries(text: str) -> list[str]:
+        parts = text.split("\n## ")
+        return [parts[0].strip()] + ["## " + p.strip() for p in parts[1:]]
+
+    # Whole entries compared with ==, not a substring test: a new entry that is the start
+    # of an old one is still new.
+    have = set(_entries(base)) | {e.strip() for e in base.split("\n\n")}
+    new = [e for e in _entries(tail) if e and e.strip() != "##" and e not in have]
     if not new:  # already recorded — do not duplicate
         return
     try:

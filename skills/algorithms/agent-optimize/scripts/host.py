@@ -1063,8 +1063,10 @@ def _stage_context(*, run_dir: Path, project: Path, workdir: Path, spec: dict,
         # `seed_framework_memory`, not `_seed_journal` alone: LEDGER.md, RUNMAP.md and
         # prior_iterations/ are named by the staged CLAUDE.md pointer AND by JOURNAL.md's own
         # seed text, and seeding only the journal is what left them absent for a whole run.
+        seeded: list[str] = []
         try:
-            harness.resolve_memory(ctx.memory_skill).seed(rd.candidate_dir(rd.best_id or "seed"), rd)
+            seeded = list(harness.resolve_memory(ctx.memory_skill).seed(
+                rd.candidate_dir(rd.best_id or "seed"), rd) or [])
         except Exception as exc:  # noqa: BLE001
             rd.log_event("optimizer_context_warning", what="framework_memory",
                          error=str(exc)[:300])
@@ -1078,11 +1080,10 @@ def _stage_context(*, run_dir: Path, project: Path, workdir: Path, spec: dict,
         # surface with no guidance is the exact defect this host was fixed for; leaving half of
         # it quiet just moves the blind spot. The staged list was already reported; what was
         # missing is the comparison against what the spec asked for.
-        # The lessons files this run seeded into the shared folder, the only ones safe to fold
-        # back at the end. History off seeds only PROCESS.md, so the shared lessons files
-        # still hold an earlier run's entries.
-        lessons = ([f for f, _, _ in harness._ACCUMULATORS] if harness.history_enabled()
-                   else [])
+        # The lessons files this run's memory seed wrote, the only ones safe to fold back at
+        # the end. History off seeds only PROCESS.md and wiki memory seeds no lessons file,
+        # so there the shared lessons files still hold an earlier run's entries.
+        lessons = [f for f, _, _ in harness._ACCUMULATORS if f in seeded]
         staged = {"staged": True, "capabilities": list(caps), "guidance": guidance,
                   "guidance_missing": [c for c in caps if c not in guidance],
                   "lessons": lessons}

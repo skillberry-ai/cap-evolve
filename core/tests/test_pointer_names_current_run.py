@@ -159,12 +159,12 @@ def _toy_adapter(monkeypatch):
     return adapter
 
 
-def _staged_run(host, harness, adapter, tmp_path, ts):
+def _staged_run(host, harness, adapter, tmp_path, ts, **spec):
     rd = _new_run(tmp_path, ts)
     harness.ensure_splits(adapter, rd, seed=0)
     harness.baseline(adapter, tmp_path / "seed", run_dir=rd)
     _, context = host._stage_context(run_dir=rd.root, project=EXAMPLE, workdir=tmp_path,
-                                     spec={"capabilities": ["system-prompt"]},
+                                     spec={"capabilities": ["system-prompt"], **spec},
                                      agent="claude-code")
     return rd, context
 
@@ -192,6 +192,23 @@ def test_history_off_run_does_not_get_an_earlier_runs_lessons(tmp_path, monkeypa
 
     monkeypatch.setenv("CAPEVOLVE_HISTORY", "0")
     rd2, ctx2 = _staged_run(host, harness, adapter, tmp_path, "run2")
+    assert ctx2["staged"] and ctx2["lessons"] == []
+    host._keep_lessons_files(tmp_path, rd2.root, files=ctx2["lessons"])
+    run2 = rd2.root / name
+    assert not run2.exists() or "run1 lesson" not in run2.read_text(encoding="utf-8")
+
+
+def test_wiki_memory_run_does_not_get_an_earlier_runs_lessons(tmp_path, monkeypatch):
+    from cap_evolve import harness
+
+    host = _host(monkeypatch)
+    adapter = _toy_adapter(monkeypatch)
+    shutil.copytree(EXAMPLE / "capability", tmp_path / "seed")
+    rd1, ctx1 = _staged_run(host, harness, adapter, tmp_path, "run1")
+    name = _write_lesson(tmp_path, harness, "## run1 lesson")
+    host._keep_lessons_files(tmp_path, rd1.root, files=ctx1["lessons"])
+
+    rd2, ctx2 = _staged_run(host, harness, adapter, tmp_path, "run2", memory_skill="wiki")
     assert ctx2["staged"] and ctx2["lessons"] == []
     host._keep_lessons_files(tmp_path, rd2.root, files=ctx2["lessons"])
     run2 = rd2.root / name
@@ -236,3 +253,19 @@ def test_folding_a_plus_b_into_a_file_holding_a_adds_only_b(tmp_path):
     text = (rd.root / name).read_text(encoding="utf-8")
     assert text.count("## lesson A") == 1 and text.count("## lesson B") == 1
     assert "why B" in text
+
+
+def test_a_new_entry_that_starts_an_old_one_is_still_folded(tmp_path):
+    from cap_evolve import harness
+
+    rd = _new_run(tmp_path, "prefix")
+    work = tmp_path / "work"
+    work.mkdir()
+    name, seed, mark = harness._ACCUMULATORS[0]
+    old, new = "## Fix retries on 429", "## Fix retries"
+    (rd.root / name).write_text(seed.rstrip() + "\n\n" + old + "\n", encoding="utf-8")
+    (work / name).write_text(seed.rstrip() + "\n\n" + mark + "\n" + new + "\n",
+                            encoding="utf-8")
+    harness._fold_accumulator(work, rd, filename=name, seed=seed, mark=mark)
+    lines = (rd.root / name).read_text(encoding="utf-8").splitlines()
+    assert old in lines and new in lines
