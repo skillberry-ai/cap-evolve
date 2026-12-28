@@ -251,12 +251,14 @@ def main(argv=None) -> int:
             tags=[*cur_tags, args.candidate], split="val",
             all_task_ids=[pt.get("task_id") for pt in (cand.per_task or [])])
 
-    # Real coverage against the frozen split (see `_frozen_coverage`), min of both sides —
-    # a candidate OR a reference measured on a subset is equally invalid to gate on.
-    cand_frozen_cov = _frozen_coverage(run_dir, cand.per_task, "val")
-    cur_frozen_cov = _frozen_coverage(run_dir, cur.per_task, "val")
-    frozen_coverage = min(cand_frozen_cov, cur_frozen_cov)
+    # Real coverage against the frozen split (see `_frozen_coverage`): the JOINT fraction with a
+    # valid paired comparison on BOTH sides (issue #758), not each side's own marginal coverage —
+    # a candidate and a reference can each look 70% covered while sharing a valid pair on only 40%
+    # of the split, if their errors fall on different tasks. min(marginal, marginal) cannot see
+    # that; `harness.joint_coverage` can, and is never more lenient than the old min().
     frozen_ids = {str(i) for i in (run_dir.read_splits().ids("val") or [])}
+    frozen_coverage = harness.joint_coverage(cur, cand, planned=frozen_ids or None)
+    n_dropped = harness.n_dropped_pairs(cur, cand, planned=frozen_ids or None)
     cand_ids = {str(pt.get("task_id")) for pt in (cand.per_task or []) if has_valid_trials(pt)}
     missing_from_frozen_val = sorted(frozen_ids - cand_ids)
 
@@ -338,6 +340,7 @@ def main(argv=None) -> int:
                       "missing_from_frozen_val": missing_from_frozen_val},
         "gate": d.to_dict(),
         "paired_n": len(deltas or []),
+        "n_dropped_pairs": n_dropped,
         # What the delta was measured over. `restricted: false` means the edit's surface could
         # not be determined, so every val task is in the vector and the SE carries the noise of
         # tasks the edit cannot reach — read the verdict knowing that.

@@ -24,6 +24,12 @@ from dataclasses import dataclass, field
 
 from . import selection
 
+#: The coverage guard's default floor (``decide``/``_verdict``'s ``min_coverage=``), overridable
+#: per run via the ``gate_min_coverage`` spec key (``harness.add_paper_switch_arguments`` ->
+#: ``--min-coverage`` -> ``gate_kwargs["min_coverage"]``). One named constant so the two
+#: ``decide``/``_verdict`` signatures below can't drift apart.
+DEFAULT_MIN_COVERAGE = 0.6
+
 #: Default objectives for ``mode="pareto"`` when the caller/config does not supply
 #: ``objectives`` — reward is always maximized; cost is the default second objective,
 #: subject to the fallback chain below.
@@ -225,7 +231,7 @@ def decide(
     paired_deltas: list | None = None,
     paired_se_floor: float = 0.0,
     coverage: float | None = None,
-    min_coverage: float = 0.6,
+    min_coverage: float = DEFAULT_MIN_COVERAGE,
     run_dir=None,
     broke: list | None = None,
     fixed: list | None = None,
@@ -307,7 +313,7 @@ def _verdict(
     paired_deltas: list | None = None,
     paired_se_floor: float = 0.0,
     coverage: float | None = None,
-    min_coverage: float = 0.6,
+    min_coverage: float = DEFAULT_MIN_COVERAGE,
     run_dir=None,
     objectives: list[dict] | None = None,
     metrics_candidate: dict | None = None,
