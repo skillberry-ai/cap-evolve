@@ -9,23 +9,26 @@ against the REAL ``gate.decide`` function, seeded and deterministic, and pins it
 analytic value within Monte Carlo tolerance, so it fails if the gate's accept rule
 changes without anyone noticing.
 
-DEFAULT_K_SE = 0.2 is the shipped default everywhere a real run gets it without
-setting it: core/cap_evolve/_scaffold/project/capevolve.yaml's `gate_k_se`, cli.py's
-`spec.get("gate_k_se", 0.2)` fallback, and every algorithm's own `--k-se` default
+``cap_evolve.gate.DEFAULT_GATE_K_SE`` is the shipped default everywhere a real run
+gets it without setting it: cli.py's `spec.get("gate_k_se", DEFAULT_GATE_K_SE)`
+fallback and every algorithm's own `--k-se` default
 (skills/algorithms/{hill-climb,gepa,skillopt}/scripts/run.py, agent-optimize's
-run.py/grow.py/gate_check.py/round.py). ``gate.decide``'s own keyword default
-(k_se=1.0) is never reached by a real run — every real caller passes k_se explicitly
-from config (see #914) — so it is not what this test calibrates.
+run.py/grow.py/gate_check.py/round.py) import or mirror it. ``gate.decide``'s own
+keyword default (k_se=1.0) is never reached by a real run — every real caller
+passes k_se explicitly from config (see #914) — so it is not what this test
+calibrates. The analytic rate below is derived from the constant, not a hardcoded
+percentage, so a deliberate change to the default re-derives the expectation
+instead of silently going stale; a test below also pins the two shipped
+``capevolve.yaml`` scaffolds to the same constant so they cannot drift from it
+independently.
 """
 
 import math
 import random
+from pathlib import Path
 
-from cap_evolve.gate import decide
-
-#: The default every real run gets (see module docstring) — not gate.decide's own
-#: keyword default, which no real caller reaches.
-DEFAULT_K_SE = 0.2
+from cap_evolve.gate import DEFAULT_GATE_K_SE, decide
+from cap_evolve.specfile import read_spec_file
 
 #: Typical val split size (matches issue #756's repro script).
 _N_TASKS = 30
@@ -54,11 +57,11 @@ def test_per_iteration_false_accept_rate_at_default_k_se():
     accepted = 0
     for _ in range(_TRIALS):
         deltas = _draw_noop_paired_deltas(rng, _N_TASKS)
-        verdict = decide(0.5, 0.5, mode="paired", paired_deltas=deltas, k_se=DEFAULT_K_SE)
+        verdict = decide(0.5, 0.5, mode="paired", paired_deltas=deltas, k_se=DEFAULT_GATE_K_SE)
         if verdict.accept:
             accepted += 1
     measured = accepted / _TRIALS
-    analytic = _analytic_false_accept_rate(DEFAULT_K_SE)
+    analytic = _analytic_false_accept_rate(DEFAULT_GATE_K_SE)
     assert abs(measured - analytic) < _TOLERANCE, (measured, analytic)
 
 
@@ -75,12 +78,32 @@ def test_cumulative_false_accept_rate_over_10_iterations_at_default_k_se():
         accepted_once = False
         for _ in range(10):
             deltas = _draw_noop_paired_deltas(rng, _N_TASKS)
-            verdict = decide(0.5, 0.5, mode="paired", paired_deltas=deltas, k_se=DEFAULT_K_SE)
+            verdict = decide(0.5, 0.5, mode="paired", paired_deltas=deltas, k_se=DEFAULT_GATE_K_SE)
             if verdict.accept:
                 accepted_once = True
         if accepted_once:
             any_accept += 1
     measured = any_accept / _TRIALS
-    p = _analytic_false_accept_rate(DEFAULT_K_SE)
+    p = _analytic_false_accept_rate(DEFAULT_GATE_K_SE)
     analytic_cumulative = 1.0 - (1.0 - p) ** 10
     assert abs(measured - analytic_cumulative) < _TOLERANCE, (measured, analytic_cumulative)
+
+
+def test_shipped_scaffolds_pin_gate_k_se_to_the_default_constant():
+    """The two shipped ``capevolve.yaml`` scaffolds must not drift from the constant.
+
+    Both ship an explicit ``gate_k_se`` rather than relying on cli.py's fallback, so
+    nothing stops them silently disagreeing with ``DEFAULT_GATE_K_SE`` (and so with
+    each other) if one is edited and not the other. This is what this file calibrates
+    against, so pin it.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    scaffolds = [
+        repo_root / "benchmarks" / "_scaffold" / "project" / "capevolve.yaml",
+        repo_root / "core" / "cap_evolve" / "_scaffold" / "project" / "capevolve.yaml",
+    ]
+    found = [p for p in scaffolds if p.is_file()]
+    assert found, f"no scaffold capevolve.yaml found among {scaffolds}"
+    for path in found:
+        spec = read_spec_file(path)
+        assert spec.get("gate_k_se") == DEFAULT_GATE_K_SE, (path, spec.get("gate_k_se"))
