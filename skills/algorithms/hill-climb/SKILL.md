@@ -86,7 +86,12 @@ of tasks and trials, so about half of all *no-op* edits measure as a small posit
 Δ by chance. Accepting on Δ > 0 therefore ratchets on noise: val creeps up, the
 sealed test does not move, and the run reports a gain that was never there. The bar
 is the noise scale itself, so a win has to be larger than the measurement error that
-produced it. `phases/gate` owns the full statement of the decision and its modes.
+produced it — but it is a screening heuristic, not a significance test with a chosen
+alpha: a no-op candidate still clears the shipped default `k_se = 0.2` about 42% of
+the time per iteration, ~99.6% over 10 accept-replaces-parent iterations (at
+`k_se = 1.0`, ~16% per iteration, ~82% over 10); there is no multiplicity correction
+across iterations. Measured in `core/tests/test_gate_false_accept_calibration.py`
+(issue #756). `phases/gate` owns the full statement of the decision and its modes.
 
 ## Which split the proposer learns from (`hc_feedback_split`)
 

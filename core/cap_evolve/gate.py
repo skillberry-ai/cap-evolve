@@ -10,8 +10,15 @@ fallback for a bare caller that has no per-task data.
 The bar is ``Δ > k·SE``, not ``Δ > 0``, because search is a noise amplifier:
 screen enough candidates and the best-looking one is best by luck, so a ``Δ > 0``
 rule banks noise as progress and the val curve climbs while nothing improved.
-Requiring the gain to clear ``k`` standard errors of its own measurement error is
-what makes an accept mean something.
+Requiring the gain to clear ``k`` standard errors of its own measurement error
+makes an accept mean *less than chance*, not *nothing*: it is a one-sided test
+whose false-accept rate on a no-op candidate is ``1 - Phi(k)``. At the shipped
+default ``k_se = 0.2`` (see #914 — not this function's own ``k_se=1.0`` keyword
+default, which no real run reaches) that is ``~42%`` per iteration and ``~99.6%``
+cumulative over 10 accept-replaces-parent iterations; at ``k_se = 1.0`` it is
+``~16%`` per iteration and ``~82%`` over 10. Measured against this function by
+``core/tests/test_gate_false_accept_calibration.py`` (issue #756); there is no
+multiplicity correction across iterations.
 
 All gates compare on VAL and never on TRAIN — ``decide`` takes an explicit
 ``split`` and refuses anything but ``val``.

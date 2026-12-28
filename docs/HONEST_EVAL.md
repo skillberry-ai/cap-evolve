@@ -21,8 +21,12 @@ construction*, and the rules below are enforced in code, not just documented.
    search is a noise amplifier: screen enough candidates and the best-looking one
    is best by *luck*, so a `Δ > 0` rule banks noise and the val curve climbs while
    nothing actually improved. Clearing `k` standard errors of the measurement's own
-   error is what makes an accept mean something — which is why turning the gate
-   down to `strict` on a stochastic scorer quietly invalidates the whole run.
+   error is a screening heuristic, not a chosen-alpha significance test: at the
+   shipped default `k_se = 0.2` a no-op candidate still clears the bar ~42% of the
+   time per iteration, ~99.6% over 10 accept-replaces-parent iterations, with no
+   multiplicity correction across iterations (measured in
+   `core/tests/test_gate_false_accept_calibration.py`, issue #756). Turning the
+   gate down to `strict` on a stochastic scorer quietly invalidates the whole run.
 
    **Gate modes** (`gate_mode` in `capevolve.yaml`, `gate_k_se` sets `k`):
 
