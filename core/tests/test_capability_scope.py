@@ -326,7 +326,8 @@ def test_hc2_tells_and_logs_an_out_of_scope_edit(tmp_path):
     assert viol and viol[0]["files"][0]["path"] == "tools/helpers.py"
 
 
-def test_act_propose_logs_out_of_scope_once_after_a_refused_hypothesis(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("refusal", ["hypothesis", "pregate"])
+def test_act_propose_logs_out_of_scope_once_after_a_refusal(tmp_path, capsys, monkeypatch, refusal):
     """agent-optimize: a refused propose makes the agent re-run it; the violation is logged once."""
     sys.path.insert(0, str(Path(__file__).parent))
     from test_digest_and_act_verbs import SWITCHES, Sh, _act, _args
@@ -343,12 +344,17 @@ def test_act_propose_logs_out_of_scope_once_after_a_refused_hypothesis(tmp_path,
     shutil.copytree(cur, work / "cand_1")
     (work / "cand_1" / "tools" / "helpers.py").write_text("x = 2\n")
     (work / "cand_1" / "prompt.txt").write_text("changed\n")
-    sh = Sh(**{"pregate.py": (0, json.dumps({"ok": True}), "")})
-    monkeypatch.setenv("CAPEVOLVE_FAILURE_CLUSTERING", "1")          # no hypothesis -> refused
-    rc, _ = _act(monkeypatch, capsys, ["propose", "cand_1", "--parent", "cur", *_args(rd, project)], sh)
+    good = Sh(**{"pregate.py": (0, json.dumps({"ok": True}), "")})
+    if refusal == "hypothesis":   # failure clustering on and no hypothesis: refused
+        monkeypatch.setenv("CAPEVOLVE_FAILURE_CLUSTERING", "1")
+        first = good
+    else:                         # pregate fails
+        monkeypatch.setenv("CAPEVOLVE_FAILURE_CLUSTERING", "0")
+        first = Sh(**{"pregate.py": (1, json.dumps({"ok": False, "failure": "x"}), "")})
+    rc, _ = _act(monkeypatch, capsys, ["propose", "cand_1", "--parent", "cur", *_args(rd, project)], first)
     assert rc == 2
     monkeypatch.setenv("CAPEVOLVE_FAILURE_CLUSTERING", "0")          # the agent re-runs propose
-    rc, out = _act(monkeypatch, capsys, ["propose", "cand_1", "--parent", "cur", *_args(rd, project)], sh)
+    rc, out = _act(monkeypatch, capsys, ["propose", "cand_1", "--parent", "cur", *_args(rd, project)], good)
     assert rc == 0, out
     assert (out.get("result") or out).get("capability_scope_violation") == ["tools/helpers.py"]
     ev = [ln for ln in (rd.root / "events.jsonl").read_text().splitlines() if '"capability_scope_violation"' in ln]
