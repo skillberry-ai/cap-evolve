@@ -2094,10 +2094,15 @@ def _fold_accumulator(workdir: Path, run_dir: RunDir, *, filename: str, seed: st
     except Exception:  # noqa: BLE001
         base = seed
     base = base.replace(mark, "").rstrip()
-    if tail in base:  # already recorded — do not duplicate
+    # Per entry, not the whole tail: a tail "A + B" where the run file already holds A
+    # must add only B.
+    parts = tail.split("\n## ")
+    entries = [parts[0].strip()] + ["## " + p.strip() for p in parts[1:]]
+    new = [e for e in entries if e and e.strip() != "##" and e not in base]
+    if not new:  # already recorded — do not duplicate
         return
     try:
-        run_file.write_text(base + "\n\n" + tail + "\n", encoding="utf-8")
+        run_file.write_text(base + "\n\n" + "\n\n".join(new) + "\n", encoding="utf-8")
     except Exception as e:  # noqa: BLE001
         run_dir.log_event("optimizer_context_warning", what=filename, error=str(e)[:300])
 

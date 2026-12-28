@@ -318,7 +318,7 @@ def _save_launch_args(run_dir: Path, argv: list[str]) -> None:
 GATE_CONCURRENCY = 8
 
 
-def _keep_lessons_files(workdir: Path, run_dir: Path) -> None:
+def _keep_lessons_files(workdir: Path, run_dir: Path, files=None) -> None:
     """Fold the agent's end-of-run lessons from the shared working folder into the run folder.
 
     The next run in the same shared folder overwrites those files, so the run keeps its own
@@ -326,15 +326,23 @@ def _keep_lessons_files(workdir: Path, run_dir: Path) -> None:
     candidate's lessons into it), so this folds rather than copies: only what the agent wrote
     below the marker is added, an entry the run copy already has is skipped, and it works
     whether or not the run file exists yet. Safe to call more than once. A failure is logged
-    as an ``optimizer_context_warning`` event, not swallowed."""
+    as an ``optimizer_context_warning`` event, not swallowed.
+
+    ``files`` names the lessons files this run seeded (``_stage_context``'s ``lessons``);
+    ``None`` means all of them. Any other file in the shared folder may hold an earlier
+    run's lessons and is left alone."""
     from cap_evolve import RunDir, harness
 
+    if files is not None and not files:
+        return
     try:
         rd = RunDir.open(Path(run_dir))
     except Exception as exc:  # noqa: BLE001
         print(f"warning: could not save lessons files: {exc}", file=sys.stderr)
         return
     for filename, seed, mark in harness._ACCUMULATORS:
+        if files is not None and filename not in files:
+            continue
         try:
             harness._fold_accumulator(Path(workdir), rd, filename=filename, seed=seed, mark=mark)
         except Exception as exc:  # noqa: BLE001
@@ -1055,15 +1063,21 @@ def _stage_context(*, run_dir: Path, project: Path, workdir: Path, spec: dict,
         # surface with no guidance is the exact defect this host was fixed for; leaving half of
         # it quiet just moves the blind spot. The staged list was already reported; what was
         # missing is the comparison against what the spec asked for.
+        # The lessons files this run seeded into the shared folder, the only ones safe to fold
+        # back at the end. History off seeds only PROCESS.md, so the shared lessons files
+        # still hold an earlier run's entries.
+        lessons = ([f for f, _, _ in harness._ACCUMULATORS] if harness.history_enabled()
+                   else [])
         staged = {"staged": True, "capabilities": list(caps), "guidance": guidance,
-                  "guidance_missing": [c for c in caps if c not in guidance]}
+                  "guidance_missing": [c for c in caps if c not in guidance],
+                  "lessons": lessons}
         try:
             rd.log_event("host_context", capabilities=list(caps), agent=agent, staged=True)
         except Exception:  # noqa: BLE001 — the event is a nicety, the staging is the point
             pass
         return ctx, staged
     except Exception as exc:  # noqa: BLE001
-        return ctx, {"staged": False, "capabilities": list(caps),
+        return ctx, {"staged": False, "capabilities": list(caps), "lessons": [],
                      "error": f"{type(exc).__name__}: {exc}"[:400]}
 
 
@@ -1219,11 +1233,16 @@ def main(argv=None) -> int:
     workdir = _common_parent(run_dir, project)
     ctx, context = _stage_context(run_dir=run_dir, project=project, workdir=workdir,
                                   spec=spec, agent=args.agent)
-    # Save the agent's lessons on EVERY way out (a crash or interrupt too), not only after the
-    # seal. Idempotent: folding twice adds nothing.
+    # Save the agent's lessons not only after the seal: atexit also covers a normal exit,
+    # sys.exit and an unhandled exception (Ctrl-C too), but not SIGTERM or SIGKILL.
+    # Idempotent: folding twice adds nothing. Only the files THIS run seeded are folded.
+    # Unregistered after the explicit calls below, so repeated main() calls do not pile up.
     import atexit
+    import functools
 
-    atexit.register(_keep_lessons_files, workdir, run_dir)
+    keep_lessons = functools.partial(_keep_lessons_files, workdir, run_dir,
+                                     files=context.get("lessons", ()))
+    atexit.register(keep_lessons)
 
     prompt_dir = run_dir / "host"
     prompt_dir.mkdir(parents=True, exist_ok=True)
@@ -1270,6 +1289,7 @@ def main(argv=None) -> int:
                           "workdir": str(workdir), "context": context,
                           "instructions_file": arm_path,
                           "instructions_warning": arm_warning}, indent=2))
+        atexit.unregister(keep_lessons)  # no agent ran, nothing to fold
         return 0
     if not context["staged"]:
         print(f"::warning::optimizer context not staged for the hosted agent "
@@ -1442,9 +1462,10 @@ def main(argv=None) -> int:
             continue
         break
 
-    _keep_lessons_files(workdir, run_dir)
+    keep_lessons()
     seal = _seal(run_dir, project, spec, timeout=args.timeout)
-    _keep_lessons_files(workdir, run_dir)
+    keep_lessons()
+    atexit.unregister(keep_lessons)
 
     # AFTER the seal on purpose. The abandoned round's evals were still running when the agent
     # exited — on run 32814848187 its table landed 14 minutes later, during measure.py — so a

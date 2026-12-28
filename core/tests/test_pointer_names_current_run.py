@@ -146,3 +146,93 @@ def test_two_stagings_through_the_host_name_the_current_run(tmp_path, monkeypatc
     text = (work / "CLAUDE.md").read_text(encoding="utf-8")
     assert str(runs[1].root) in text and str(runs[0].root) not in text
     assert text.count(harness._NATIVE_POINTER_MARK) == 1
+
+
+def _toy_adapter(monkeypatch):
+    from cap_evolve import check
+
+    spec = importlib.util.spec_from_file_location("toy_calc_adapter_1049", EXAMPLE / "adapter.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    adapter = mod.Adapter()
+    monkeypatch.setattr(check, "load_adapter", lambda project: adapter)
+    return adapter
+
+
+def _staged_run(host, harness, adapter, tmp_path, ts):
+    rd = _new_run(tmp_path, ts)
+    harness.ensure_splits(adapter, rd, seed=0)
+    harness.baseline(adapter, tmp_path / "seed", run_dir=rd)
+    _, context = host._stage_context(run_dir=rd.root, project=EXAMPLE, workdir=tmp_path,
+                                     spec={"capabilities": ["system-prompt"]},
+                                     agent="claude-code")
+    return rd, context
+
+
+def _write_lesson(work, harness, entry):
+    name, _, mark = harness._ACCUMULATORS[0]
+    path = work / name
+    path.write_text(path.read_text(encoding="utf-8").rstrip() + "\n" + entry + "\n",
+                    encoding="utf-8")
+    assert mark in path.read_text(encoding="utf-8")
+    return name
+
+
+def test_history_off_run_does_not_get_an_earlier_runs_lessons(tmp_path, monkeypatch):
+    from cap_evolve import harness
+
+    host = _host(monkeypatch)
+    adapter = _toy_adapter(monkeypatch)
+    shutil.copytree(EXAMPLE / "capability", tmp_path / "seed")
+    rd1, ctx1 = _staged_run(host, harness, adapter, tmp_path, "run1")
+    assert ctx1["staged"] and ctx1["lessons"]
+    name = _write_lesson(tmp_path, harness, "## run1 lesson")
+    host._keep_lessons_files(tmp_path, rd1.root, files=ctx1["lessons"])
+    assert "## run1 lesson" in (rd1.root / name).read_text(encoding="utf-8")
+
+    monkeypatch.setenv("CAPEVOLVE_HISTORY", "0")
+    rd2, ctx2 = _staged_run(host, harness, adapter, tmp_path, "run2")
+    assert ctx2["staged"] and ctx2["lessons"] == []
+    host._keep_lessons_files(tmp_path, rd2.root, files=ctx2["lessons"])
+    run2 = rd2.root / name
+    assert not run2.exists() or "run1 lesson" not in run2.read_text(encoding="utf-8")
+
+
+def test_a_run_that_did_not_stage_folds_nothing(tmp_path, monkeypatch):
+    from cap_evolve import check, harness
+
+    host = _host(monkeypatch)
+
+    def _boom(project):
+        raise RuntimeError("no adapter")
+
+    monkeypatch.setattr(check, "load_adapter", _boom)
+    rd = _new_run(tmp_path, "nostage")
+    work = tmp_path / "work"
+    work.mkdir()
+    name, seed, mark = harness._ACCUMULATORS[0]
+    (work / name).write_text(seed + "\n" + mark + "\n## old run lesson\n", encoding="utf-8")
+    _, context = host._stage_context(run_dir=rd.root, project=EXAMPLE, workdir=work,
+                                     spec={"capabilities": ["system-prompt"]},
+                                     agent="claude-code")
+    assert not context["staged"] and context["lessons"] == []
+    host._keep_lessons_files(work, rd.root, files=context["lessons"])
+    for filename, _, _ in harness._ACCUMULATORS:
+        assert not (rd.root / filename).exists()
+
+
+def test_folding_a_plus_b_into_a_file_holding_a_adds_only_b(tmp_path):
+    from cap_evolve import harness
+
+    rd = _new_run(tmp_path, "ab")
+    work = tmp_path / "work"
+    work.mkdir()
+    name, seed, mark = harness._ACCUMULATORS[0]
+    a, b = "## lesson A\nwhy A", "## lesson B\nwhy B"
+    (rd.root / name).write_text(seed.rstrip() + "\n\n" + a + "\n", encoding="utf-8")
+    (work / name).write_text(seed.rstrip() + "\n\n" + mark + "\n" + a + "\n\n" + b + "\n",
+                            encoding="utf-8")
+    harness._fold_accumulator(work, rd, filename=name, seed=seed, mark=mark)
+    text = (rd.root / name).read_text(encoding="utf-8")
+    assert text.count("## lesson A") == 1 and text.count("## lesson B") == 1
+    assert "why B" in text
