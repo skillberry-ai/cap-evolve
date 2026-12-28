@@ -52,7 +52,7 @@ def _host(*argv: str, expect_rc: int = 0) -> dict:
         raise AssertionError(f"host.py did not emit JSON: {p.stdout[:500]}") from exc
 
 
-def _project(tmp: Path, *, n: int = 20, stop: str = "") -> Path:
+def _project(tmp: Path, *, n: int = 20, stop: str = "", caps: str = "system-prompt") -> Path:
     """A real project dir the subprocess can load — same shape the skill's check uses."""
     project = tmp / "project"
     (project / "adapters").mkdir(parents=True, exist_ok=True)
@@ -64,7 +64,7 @@ def _project(tmp: Path, *, n: int = 20, stop: str = "") -> Path:
     stop = stop or "reach val mean >= 0.9, or stop after $5 or 30 minutes"
     (project / "capevolve.yaml").write_text(
         "num_trials: 1\ngate_mode: paired\ngate_k_se: 1.0\n"
-        "capabilities: [system-prompt]\ncapability_path: seed_capability\n"
+        f"capabilities: [{caps}]\ncapability_path: seed_capability\n"
         f'stop_condition: "{stop}"\n',
         encoding="utf-8")
     return project
@@ -203,9 +203,10 @@ def test_two_rejections_escalate_the_form_rather_than_ending_the_run(tmp_path):
     was a guard in the tool code. It never happened.
 
     So the briefing states this as a precondition on the round, not as encouragement: after two
-    rejects, the same surface-and-form is off the table.
+    rejects, the same surface-and-form is off the table. The spec selects BOTH capabilities:
+    under a prompt-only spec ``tools/`` is read-only, so tool code is not an option there.
     """
-    project = _project(tmp_path)
+    project = _project(tmp_path, caps="system-prompt, tools")
     run_dir = _run_dir(tmp_path)
     seed = run_dir.root / "candidates" / "seed"
     (seed / "policy").mkdir(parents=True, exist_ok=True)
@@ -345,7 +346,8 @@ def test_the_briefing_carries_the_same_measured_blocks_the_deterministic_prompt_
     body = Path(out["prompt_path"]).read_text(encoding="utf-8")
 
     # The capability brief, verbatim from the shared source.
-    expected = harness.OptimizerContext(capabilities=("system-prompt", "tools")).capability_brief()
+    expected = harness.OptimizerContext(capabilities=("system-prompt", "tools")).capability_brief(
+        root=run_dir.root / "candidates" / "seed")
     assert expected.strip() and expected.strip() in body, (
         "the briefing does not carry harness's capability brief — the block that names tool "
         "code as the highest-leverage surface")
