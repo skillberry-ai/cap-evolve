@@ -188,7 +188,10 @@ def _parse_optimizer_cost(stdout: str) -> dict | None:
             tokens = c.get("tokens")
             if usd is None and tokens is None:
                 return None
-            return {"cost_usd": float(usd or 0.0), "tokens": int(tokens or 0)}
+            out = {"cost_usd": float(usd or 0.0), "tokens": int(tokens or 0)}
+            if usd is None:
+                out["unpriced"] = True  # tokens but no dollar figure: $ caps cannot see this spend
+            return out
     return None
 
 
@@ -1089,7 +1092,7 @@ def baseline(adapter, seed_dir: Path, *, run_dir: RunDir, n_trials: int = 1, ks=
                                split="val", n_trials=n_trials, ks=ks, tag="seed", workers=workers)
     train_result, train_note = _baseline_train(adapter, run_dir, n_trials=n_trials, ks=ks,
                                                workers=workers)
-    baseline_payload = {"val": result.to_dict(), "best_id": "seed"}
+    baseline_payload = {"val": result.to_dict(), "best_id": "seed", "n_trials": n_trials}
     if train_result is not None:
         baseline_payload["train"] = train_result.to_dict()
     if train_note:
@@ -1213,6 +1216,62 @@ def _carry_eval_surface(prior: Path, run_dir: RunDir) -> None:
     print(f"WARNING: reused baseline: {reason}", file=sys.stderr)
 
 
+def reuse_baseline_mismatches(prior_run_dir: Path, capability_dir: Path, *, n_trials: int,
+                              split_seed: int | None = None, split_mode: str | None = None) -> list[str]:
+    """What differs between the current run's inputs and a prior run's baseline (empty list = safe to reuse).
+
+    Compares the seed capability folder with the prior ``candidates/seed`` (by content hash), the trial
+    count with the one the prior baseline was scored with, and (when given) the split seed and split mode.
+    Reusing a pooled run is refused: the copy would lose the feedback/confirm partition.
+    """
+    prior = Path(prior_run_dir)
+    out: list[str] = []
+    prior_pooled = False
+    try:
+        prior_pooled = json.loads((prior / "baseline.json").read_text(encoding="utf-8")).get("split") == "feedback"
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    try:
+        prior_pooled = prior_pooled or bool(
+            json.loads((prior / "splits.json").read_text(encoding="utf-8")).get("pooled"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    if split_mode is not None:
+        now_pooled = split_mode == "pooled"
+        if now_pooled != prior_pooled:
+            out.append(f"split_mode is {'pooled' if now_pooled else 'legacy'} now but the prior baseline was "
+                       f"{'pooled' if prior_pooled else 'legacy'}")
+    if prior_pooled and (split_mode is None or (split_mode == "pooled") == prior_pooled):
+        out.append("--reuse-baseline does not support pooled runs yet")
+    prior_seed = prior / "candidates" / "seed"
+    if prior_seed.is_dir() and Path(capability_dir).is_dir():
+        if hash_candidate_dir(prior_seed) != hash_candidate_dir(Path(capability_dir)):
+            out.append(f"the seed capability ({capability_dir}) differs from the prior run's seed")
+    try:
+        base = json.loads((prior / "baseline.json").read_text(encoding="utf-8"))
+        if base.get("split") != "feedback":  # pooled runs use max(n_trials, incumbent_trials)
+            prior_n = base.get("n_trials")
+            if prior_n is None:  # older run: the per-task count the baseline itself recorded
+                try:
+                    per_task = RunDir(prior).read_baseline()["val"]["per_task"]
+                    ns = {int(r["raw"]["n_trials"]) for r in per_task}
+                except (OSError, ValueError, AttributeError, TypeError, KeyError):
+                    ns = set()
+                prior_n = ns.pop() if len(ns) == 1 else None
+            if prior_n is not None and int(prior_n) != int(n_trials):
+                out.append(f"num_trials is {n_trials} now but the prior baseline used {prior_n}")
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    if split_seed is not None:
+        try:
+            ps = json.loads((prior / "splits.json").read_text(encoding="utf-8")).get("seed")
+            if ps is not None and int(ps) != int(split_seed):
+                out.append(f"the split seed is {split_seed} now but the prior run used {ps}")
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+    return out
+
+
 def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir) -> SplitResult:
     """Reuse a PRIOR run's baseline instead of recomputing it.
 
@@ -1334,6 +1393,16 @@ def optimizer_from_command(cmd_template: list[str]) -> OptimizerFn:
     # switches optimizer never reuses another optimizer's summaries.
     _run.command = " ".join(cmd_template)  # type: ignore[attr-defined]
     return _run
+
+
+def _note_unpriced_optimizer(run_dir, cid: str, report: dict) -> None:
+    """Log ``optimizer_cost_unpriced`` once per run when an optimizer gave tokens but no dollars."""
+    if (report.get("unpriced") and report.get("tokens")
+            and not getattr(run_dir, "_optimizer_unpriced_logged", False)):
+        run_dir._optimizer_unpriced_logged = True
+        run_dir.log_event("optimizer_cost_unpriced", candidate=cid, tokens=int(report["tokens"]),
+                          note="optimizer reported tokens but no dollar cost; "
+                               "max_optimizer_usd / max_usd cannot bound it")
 
 
 def _record_optimizer_stderr(run_dir, cid: str, text) -> None:
@@ -2039,11 +2108,12 @@ def _paired_deltas(current_val: SplitResult, cand_val: SplitResult,
 #                 subagents/features used, what to preserve).
 #   RUNMAP.md   — FRAMEWORK-owned manifest of every prior iteration's working dir, with
 #                 each prior PROCESS.md + capability diff copied into ./prior_iterations/.
-#   INSIGHTS.md / META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — OPTIMIZER-owned,
-#                 append-only across the WHOLE run like JOURNAL.md, but a SUMMARY layer
-#                 above it (verified findings / process meta-learning / cross-run
-#                 framework feedback) so a future iteration need not re-read the whole
-#                 journal. See the comment near ``_INSIGHTS_MARK``.
+#   META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — OPTIMIZER-owned, append-only
+#                 across the WHOLE run like JOURNAL.md (process meta-learning / cross-run
+#                 framework feedback). See the comment near ``_META_INSIGHTS_MARK``.
+# The short summary of the journal is FRAMEWORK-written: ``_journal_index`` builds one
+# line per iteration from the RESULT stamps and puts it at the top of the optimizer's
+# copy of JOURNAL.md, so every summarized lesson is backed by a measurement.
 # Rule: FACTS are deterministic + framework-owned; JUDGMENT and PROCESS are agent-owned.
 
 _JOURNAL_MARK = "<!-- cap-evolve:journal-append-below — add your Iteration entry under this line; do not edit anything above it -->"
@@ -2053,9 +2123,10 @@ _JOURNAL_SEED = (
     "YOU (the optimizer) own this file. It is the running, accumulating handover across "
     "ALL iterations — accepted AND rejected — and it is NEVER reset. Each iteration you "
     "APPEND one new entry at the bottom (under the marker line); you do NOT edit or "
-    "delete earlier entries. Read the whole journal before proposing, so you build on "
-    "EVERY prior attempt (not just the last accepted one) and never re-test a refuted "
-    "idea.\n\n"
+    "delete earlier entries. Before proposing, read the framework INDEX (one line per prior "
+    "iteration, with its measured RESULT), then the last few entries in full, and any older "
+    "entry the index shows is relevant to your cluster — so you build on EVERY prior attempt "
+    "(not just the last accepted one) and never re-test a refuted idea.\n\n"
     "You CANNOT know your own gate result while you write — the harness scores you AFTER "
     "you stop and stamps a **RESULT** line (outcome + Δ + the tasks you measurably broke/fixed, "
     "plus the ones whose move was too small to resolve) "
@@ -2085,14 +2156,17 @@ _JOURNAL_SEED = (
     "    - Focus next iteration:\n"
 )
 
-#   INSIGHTS.md / META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — OPTIMIZER-owned,
-#   append-only across the WHOLE run like JOURNAL.md, but each is a SUMMARY layer
-#   above it: JOURNAL.md is the per-iteration narrative (verbose, one entry per
-#   candidate); these three are the compressed, verified takeaways a future
-#   iteration (or a human) should read INSTEAD of re-reading the whole journal.
-#   Same accumulate-across-the-run mechanic as JOURNAL.md, no framework RESULT
-#   stamp (that is journal-specific) — see ``_seed_accumulator``/``_fold_accumulator``.
+#   META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — OPTIMIZER-owned, append-only
+#   across the WHOLE run like JOURNAL.md: process meta-learning and cross-run framework
+#   feedback, neither of which a per-iteration journal entry covers. Same
+#   accumulate-across-the-run mechanic as JOURNAL.md, no framework RESULT stamp (that
+#   is journal-specific) — see ``_seed_accumulator``/``_fold_accumulator``.
 
+# INSIGHTS.md is not seeded, folded or advertised by core: its lessons belong in the
+# journal entry, under the RESULT that measures them, and the journal's summary is the
+# framework-written index (``_journal_index``). The template below is the text older run
+# dirs hold in their INSIGHTS.md; the dashboard uses it to flag an untouched one, and the
+# file name stays in every skip/hash-ignore list so those run dirs read the same.
 _INSIGHTS_MARK = "<!-- cap-evolve:insights-append-below -->"
 _INSIGHTS_SEED = (
     "# INSIGHTS — summarized, verified findings (accumulate across the whole run)\n\n"
@@ -2176,7 +2250,6 @@ def _fold_accumulator(workdir: Path, run_dir: RunDir, *, filename: str, seed: st
 
 
 _ACCUMULATORS = (
-    ("INSIGHTS.md", _INSIGHTS_SEED, _INSIGHTS_MARK),
     ("META_INSIGHTS.md", _META_INSIGHTS_SEED, _META_INSIGHTS_MARK),
     ("FRAMEWORK_IMPROVEMENTS.md", _FRAMEWORK_IMPROVEMENTS_SEED, _FRAMEWORK_IMPROVEMENTS_MARK),
 )
@@ -2620,9 +2693,9 @@ def _pareto_metrics_kwargs(current_val: SplitResult, cand_val: SplitResult) -> d
 
     Hill-climb's per-iteration data (#684 item 8) has exactly one secondary objective
     on offer: per-task ``cost_usd`` (written by ``evaluate_candidate`` into each
-    ``Score.raw``). Mean + between-task SE over the tasks BOTH sides validly measured —
-    same estimator ``aggregate_scores``/``stats.combined_stderr`` use for reward, applied
-    to cost instead. Any other declared objective name (e.g. ``latency``) is left for
+    ``Score.raw``). Mean + between-task SE (``stats.stderr`` of the per-task costs) over the tasks BOTH
+    sides validly measured — the term ``stats.combined_stderr`` is built on for reward,
+    applied to cost instead. Any other declared objective name (e.g. ``latency``) is left for
     ``gate._resolve_pareto_objectives`` to refuse on its own (missing from these dicts),
     rather than fabricated here.
 
@@ -2830,12 +2903,101 @@ def _build_ledger(workdir: Path, run_dir: RunDir) -> None:
     (workdir / "LEDGER.md").write_text(text, encoding="utf-8")
 
 
+_JOURNAL_INDEX_OPEN = "<!-- cap-evolve:journal-index (framework-generated, rebuilt every iteration) -->"
+_JOURNAL_INDEX_CLOSE = "<!-- /cap-evolve:journal-index -->"
+_JOURNAL_INDEX_RE = re.compile(re.escape(_JOURNAL_INDEX_OPEN) + r".*?" + re.escape(_JOURNAL_INDEX_CLOSE)
+                               + r"\n*", re.S)
+#: The machine-readable comment ``_reconcile_journal`` writes under every RESULT line.
+_RESULT_STAMP_RE = re.compile(r"<!-- (\S+): (ACCEPTED|rejected|unresolved) val=(\S+) Δ=(\S+) -->")
+_INDEX_HEADLINE_MAX = 120
+#: How many of the newest entries the index tells the optimizer to read in full.
+_INDEX_READ_LAST = 3
+
+
+def _stamp_count(result_line: str, key: str) -> str | None:
+    """Number of task ids in a RESULT line's ``key={...}`` list: "0" for "—" (empty), "unknown"
+    when there was no per-task comparison, "n/a" for "n/a ...", None when the key is absent."""
+    m = re.search(r"\b" + key + r"=\{([^}]*)\}", result_line)
+    if not m:
+        return None
+    body = m.group(1).strip()
+    if body in ("", "—"):
+        return "0"
+    if body.startswith("n/a"):
+        return "n/a"
+    if body == "unknown":
+        return "unknown"
+    return str(len([t for t in body.split(",") if t.strip()]))
+
+
+def _journal_index(text: str) -> str:
+    """One line per RESULT-stamped iteration in ``text`` (a run-level journal), oldest first.
+
+    Every line is read off the framework's own RESULT stamp (verdict, val, Δ, fixed/broke
+    counts) plus the headline of the ``## Iteration`` heading the optimizer wrote above it,
+    so the summary carries only measured outcomes. Returns "" when there is no stamped
+    entry yet. Only the optimizer's working copy gets the index (``_seed_journal``); the
+    run-level file stays pure accumulated entries."""
+    stamps = list(_RESULT_STAMP_RE.finditer(text))
+    if not stamps:
+        return ""
+    lines = []
+    prev_end = 0
+    for n, m in enumerate(stamps, 1):
+        cid, verdict, val, delta = m.groups()
+        block = text[prev_end:m.start()]
+        prev_end = m.end()
+        heads = list(re.finditer(r"(?m)^## Iteration[ \t]+\S+[ \t]*(.*)$", block))
+        headline = heads[-1].group(1).strip().lstrip("—–-:").strip() if heads else ""
+        if len(headline) > _INDEX_HEADLINE_MAX:
+            headline = headline[:_INDEX_HEADLINE_MAX - 1].rstrip() + "…"
+        result = ""
+        rpos = block.rfind("**RESULT (framework, measured):**")
+        if rpos >= 0:
+            result = block[rpos:]
+        counts = {k: _stamp_count(result, k) for k in ("fixed", "broke", "regressed")}
+        if counts["fixed"] in ("n/a", "unknown"):
+            moved = f"per-task moves {counts['fixed']}"
+        else:
+            moved = " · ".join(f"{k} {c}" for k, c in counts.items() if c is not None)
+        parts = [f"{n}. `{cid}`", f"{verdict.upper()} val={val} Δ={delta}"]
+        if moved:
+            parts.append(moved)
+        if headline:
+            parts.append(headline)
+        lines.append(" · ".join(parts))
+    last = len(stamps)
+    first_full = max(1, last - _INDEX_READ_LAST + 1)
+    read = (f"entry {last}" if first_full == last else f"entries {first_full}–{last}")
+    return (f"{_JOURNAL_INDEX_OPEN}\n"
+            "### Index (framework, from the RESULT stamps — one line per iteration, oldest first)\n\n"
+            f"Read this index, then {read} in full. Open an older entry (search for its id) "
+            "when its line touches your cluster, or when it was ACCEPTED and you are about to "
+            "change what it added.\n\n"
+            + "\n".join(lines) + f"\n{_JOURNAL_INDEX_CLOSE}\n")
+
+
+def _with_journal_index(text: str) -> str:
+    """``text`` (a run-level journal, no marker) with a freshly built index placed right
+    before its first entry — after the seed header, so the reading instructions come first.
+    Any index already in ``text`` is dropped first, so the copy never carries two."""
+    text = _JOURNAL_INDEX_RE.sub("", text)
+    index = _journal_index(text)
+    if not index:
+        return text
+    first = re.search(r"(?m)^## ", text)
+    if first is None:
+        return text.rstrip() + "\n\n" + index
+    return text[:first.start()] + index + "\n" + text[first.start():]
+
+
 def _seed_journal(workdir: Path, run_dir: RunDir) -> None:
     """Copy the run-level append-only JOURNAL into the workdir (or seed it on iter 1).
 
     The run-level JOURNAL at ``run_dir.root/JOURNAL.md`` accumulates across ALL
     iterations (accepted and rejected). We copy it into the workdir so the optimizer
-    reads the full handover history; it appends its new entry below ``_JOURNAL_MARK``,
+    reads the full handover history, with a framework index of every RESULT at the top of
+    the entries (``_journal_index``); it appends its new entry below ``_JOURNAL_MARK``,
     and ``_reconcile_journal`` folds that back into the run-level file after the step."""
     run_journal = run_dir.root / "JOURNAL.md"
     if run_journal.exists():
@@ -2849,6 +3011,10 @@ def _seed_journal(workdir: Path, run_dir: RunDir) -> None:
     # transiently here so the optimizer appends its new entry below it; the marker is
     # stripped again when we fold the entry back into the run-level file.
     text = text.replace(_JOURNAL_MARK, "").rstrip()
+    try:
+        text = _with_journal_index(text).rstrip()
+    except Exception as e:  # noqa: BLE001 — the index is a reading aid; the journal must still be seeded
+        run_dir.log_event("optimizer_context_warning", what="JOURNAL.md index", error=str(e)[:300])
     text = text + "\n\n" + _JOURNAL_MARK + "\n"
     (workdir / "JOURNAL.md").write_text(text, encoding="utf-8")
 
@@ -2895,11 +3061,14 @@ def _reconcile_journal(workdir: Path, run_dir: RunDir, cid: str, *,
     fb = feedback_split(run_dir)
     impact = _candidate_task_impact(run_dir, cid, fb) or {}
     reason = _hide_val_ids(run_dir, reason)
-    broke = ", ".join(str(t) for t in (impact.get("broke") or [])[:30]) or "—"
-    fixed = ", ".join(str(t) for t in (impact.get("fixed") or [])[:30]) or "—"
-    regr = _fmt_moves(impact, "regressed", 30, "—")
-    impr = _fmt_moves(impact, "improved", 30, "—")
-    unres = ", ".join(str(t) for t in (impact.get("unresolved") or [])[:30]) or "—"
+    # "—" is an empty list; with no per-task comparison at all (one side has no rollouts, or a
+    # rejected candidate under train feedback) the lists are UNKNOWN, and must not read as empty.
+    none = "—" if impact else "unknown"
+    broke = ", ".join(str(t) for t in (impact.get("broke") or [])[:30]) or none
+    fixed = ", ".join(str(t) for t in (impact.get("fixed") or [])[:30]) or none
+    regr = _fmt_moves(impact, "regressed", 30, none)
+    impr = _fmt_moves(impact, "improved", 30, none)
+    unres = ", ".join(str(t) for t in (impact.get("unresolved") or [])[:30]) or none
     if impact.get("causal") is False:
         broke = fixed = regr = impr = "n/a (too few trials per task for a causal claim)"
         unres = (f"{impact['n_flips']} tasks differ vs ~{impact['null_flips']:.0f} expected from "
@@ -3069,8 +3238,12 @@ def record_iteration(run_dir: RunDir, workdir: Path, cid: str, *,
     run_dir.update_spent(iterations=1 if count_iteration else 0,
                          accepted=None if indecisive or not count_iteration else accepted,
                          best_val=val if accepted and val is not None and val_verified else None)
+    # One explicit parent is the lineage the step names; the gate reference stays beside it.
+    lineage = parents[0] if parents and len(parents) == 1 else parent_id
+    if lineage != parent_id:
+        extra.setdefault("gate_ref", parent_id)
     run_dir.log_event("step", candidate=cid, accept=accepted, reason=reason,
-                      val=val, parent=parent_id, parent_val=parent_val, **extra)
+                      val=val, parent=lineage, parent_val=parent_val, **extra)
     resolve_memory(memory_skill).write_handover(
         run_dir, workdir, cid, accepted=accepted, val=val, parent_val=parent_val,
         reason=reason, indecisive=indecisive)
@@ -3104,7 +3277,7 @@ def _prior_trajectories(run_dir: RunDir, cid: str, dst: Path) -> int:
         shutil.rmtree(tdir)
     tdir.mkdir(parents=True)
     for f in files:
-        shutil.copyfile(f, tdir / f.name)
+        copy_rollout_for_optimizer(f, tdir / f.name)
     return len(files)
 
 
@@ -3226,7 +3399,7 @@ def seed_framework_memory(target: Path, run_dir: RunDir) -> list[str]:
 
     The set is exactly what ``_write_instructions_pointer`` and ``_augment_instructions``
     promise: ``LEDGER.md``, ``JOURNAL.md``, ``PROCESS.md``, ``RUNMAP.md`` +
-    ``prior_iterations/<id>/``, and the three accumulators. All of them are pure functions
+    ``prior_iterations/<id>/``, and the two accumulators. All of them are pure functions
     of the run dir's ``step`` events and candidate snapshots, so this is idempotent and
     cheap to call again — which is why it can be the ONE place that guarantees the promise.
 
@@ -3361,8 +3534,8 @@ def _augment_instructions(instructions: str, workdir: Path, run_dir: RunDir) -> 
       - PROCESS.md — optimizer-authored explainability, fresh each iteration;
       - RUNMAP.md + prior_iterations/ — framework manifest + copies of every prior
         iteration's PROCESS.md and capability diff (real prior-work-dir access).
-      - INSIGHTS.md / META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — optimizer-authored,
-        append-only summary layer above JOURNAL.md (see the comment near ``_INSIGHTS_MARK``).
+      - META_INSIGHTS.md / FRAMEWORK_IMPROVEMENTS.md — optimizer-authored, append-only
+        process / framework notes (see the comment near ``_META_INSIGHTS_MARK``).
     """
     seed_framework_memory(workdir, run_dir)
 
@@ -3383,20 +3556,19 @@ def _augment_instructions(instructions: str, workdir: Path, run_dir: RunDir) -> 
         "it MEASURABLY broke/fixed, plus the ones whose move was under 2·SE and so resolves "
         "nothing. Never re-introduce a change that broke a task; never redesign an edit "
         "because a task landed in `unresolved`.\n"
-        "- `JOURNAL.md` — HANDOVER (yours, append-only across the whole run): read the whole "
-        "thing, then APPEND your entry for this iteration below the marker line. Do NOT edit "
-        "earlier entries. This is how you avoid repeating refuted ideas and hitting the same "
-        "plateau.\n"
+        "- `JOURNAL.md` — HANDOVER (yours, append-only across the whole run): read its "
+        "framework INDEX (one line per prior iteration with its measured RESULT), the last few "
+        "entries in full and any older entry the index shows is relevant, then APPEND your "
+        "entry for this iteration below the marker line. Put every lesson in that entry — the "
+        "framework stamps the RESULT that confirms or contradicts it right under it. Do NOT "
+        "edit earlier entries. This is how you avoid repeating refuted ideas and hitting the "
+        "same plateau.\n"
         "- `PROCESS.md` — EXPLAINABILITY (yours, REQUIRED this iteration): fill it in as you "
         "work (ranked issues, every edit + class, verify-the-fix, subagents/features used, "
         "what to preserve, what you skipped). It is snapshotted with your candidate.\n"
         "- `RUNMAP.md` + `./prior_iterations/<id>/` — every prior iteration's PROCESS.md + "
         "capability diff, copied in for you. Read the ones targeting your cluster BEFORE "
         "proposing, so you build on prior work instead of repeating it.\n"
-        "- `INSIGHTS.md` — SUMMARIZED, VERIFIED findings (yours, append-only, optional most "
-        "iterations): a distilled 'what worked / what didn't / what's promising' a future "
-        "iteration reads INSTEAD of the whole journal. Add an entry whenever you have a new "
-        "CONFIRMED finding (cite the RESULT that confirmed it).\n"
         "- `META_INSIGHTS.md` — about the SEARCH PROCESS itself (yours, append-only): which "
         "strategies helped or stalled, what to try next. Update AT LEAST once, at the end of "
         "the run.\n"
@@ -3412,7 +3584,7 @@ def _augment_instructions(instructions: str, workdir: Path, run_dir: RunDir) -> 
 
 
 class MdFilesMemory(MemorySkill):
-    """Default memory scheme: LEDGER/JOURNAL/PROCESS/RUNMAP + the three summary
+    """Default memory scheme: LEDGER/JOURNAL/PROCESS/RUNMAP + the two optimizer-owned
     accumulators (see the file-header comment near ``_JOURNAL_MARK``) — exactly the
     behavior every algorithm has always had, now reachable through the plug-in
     interface instead of only via bare module functions."""
@@ -3504,6 +3676,31 @@ def resolve_memory(name: str | None) -> MemorySkill:
     return MEMORY_SKILLS.get(str(name or "md-files").strip()) or MEMORY_SKILLS["md-files"]
 
 
+def copy_rollout_for_optimizer(src, dst) -> None:
+    """Copy one rollout file into an optimizer-visible dir, without the score metrics the
+    adapter marked ``optimizer_hidden`` (diagnostics reported for evaluation that must not
+    steer the search). The run dir's own file is untouched, so the dashboard, gate and
+    reports still read them. A file that is not a rollout record (not JSON, no ``score``),
+    or that carries no hidden metric, is copied byte for byte; usable as a ``copytree``
+    ``copy_function``."""
+    src, dst = Path(src), Path(dst)
+    try:
+        rec = json.loads(src.read_text(encoding="utf-8")) if src.suffix == ".json" else None
+    except (OSError, UnicodeDecodeError, ValueError):
+        rec = None
+    sc = rec.get("score") if isinstance(rec, dict) else None
+    metrics = sc.get("metrics") if isinstance(sc, dict) else None
+    if not isinstance(metrics, list) or not any(
+            isinstance(m, dict) and m.get("optimizer_hidden") for m in metrics):
+        shutil.copyfile(src, dst)
+        return
+    sc["metrics"] = [m for m in metrics if not (isinstance(m, dict) and m.get("optimizer_hidden"))]
+    try:
+        dst.write_text(json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8")
+    except UnicodeEncodeError:  # a lone surrogate (stored as a \udcxx escape) is not UTF-8: keep it escaped
+        dst.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+
+
 def _copy_step_trajectories(adapter, run_dir: RunDir, workdir: Path, split: str,
                             tag: str | None = None) -> None:
     """Copy ONLY the current best/parent candidate's per-tag rollouts for ``split``
@@ -3543,7 +3740,7 @@ def _copy_step_trajectories(adapter, run_dir: RunDir, workdir: Path, split: str,
                 shutil.rmtree(dst)
             dst.mkdir(parents=True, exist_ok=True)
             for f in files:
-                shutil.copyfile(f, dst / f.name)
+                copy_rollout_for_optimizer(f, dst / f.name)
             return True
         except Exception as e:  # noqa: BLE001
             run_dir.log_event("optimizer_context_warning",
@@ -3588,7 +3785,7 @@ def _copy_step_trajectories(adapter, run_dir: RunDir, workdir: Path, split: str,
         if traj_src.is_dir() and any(traj_src.iterdir()):
             if dst.exists():
                 shutil.rmtree(dst)
-            shutil.copytree(traj_src, dst)
+            shutil.copytree(traj_src, dst, copy_function=copy_rollout_for_optimizer)
     except Exception as e:  # noqa: BLE001
         run_dir.log_event("optimizer_context_warning", what="trajectories", error=str(e)[:300])
 
@@ -3609,9 +3806,8 @@ def stage_capability_guidance(run_dir: RunDir, dest: Path, *, capabilities=None,
     """
     caps = [c for c in (capabilities or []) if c]
     if caps:
-        skills_root = _capabilities_root()
         for c in caps:
-            src = skills_root / c
+            src = _skill_dir("capabilities", c)
             if not src.is_dir():
                 continue
             try:
@@ -3647,7 +3843,7 @@ def stage_capability_guidance(run_dir: RunDir, dest: Path, *, capabilities=None,
 
     # the diagnose phase skill (the failure-clustering method) as local guidance.
     repo_root = Path(__file__).resolve().parents[2]
-    diag_src = repo_root / "skills" / "phases" / "diagnose"
+    diag_src = _skill_dir("phases", "diagnose")
     if diag_src.is_dir():
         try:
             dst = dest / "guidance" / "diagnose"
@@ -3702,7 +3898,7 @@ def _inject_optimizer_context(adapter, run_dir: RunDir, workdir: Path, *, split:
 
     # 4) the resolved optimizer's features reference (parallel subagents etc.).
     if optimizer_name:
-        ref_src = (repo_root / "skills" / "optimizers" / "run-optimizer"
+        ref_src = (_skill_dir("optimizers", "run-optimizer")
                    / "references" / f"{optimizer_name}.md")
         if ref_src.is_file():
             try:
@@ -3731,8 +3927,7 @@ def _inject_memory_skill_guidance(run_dir: RunDir, workdir: Path, memory_skill: 
     copied — so ``wiki``'s pointer text ("full format: ./guidance/memory-wiki/SKILL.md")
     resolves to a real file instead of a promise. Best-effort: a missing skill dir
     just means the inline pointer text is all the optimizer gets."""
-    repo_root = Path(__file__).resolve().parents[2]
-    src = repo_root / "skills" / "memory" / memory_skill
+    src = _skill_dir("memory", memory_skill)
     if not src.is_dir():
         return
     try:
@@ -3756,7 +3951,7 @@ def _inject_native_skills(run_dir: RunDir, workdir: Path, caps, repo_root: Path,
     guaranteed channel.
     """
     try:
-        reg_path = repo_root / "skills" / "optimizers" / "registry.yaml"
+        reg_path = _optimizer_registry_path()
         if not reg_path.is_file():
             return
         try:
@@ -3770,15 +3965,14 @@ def _inject_native_skills(run_dir: RunDir, workdir: Path, caps, repo_root: Path,
         skills_dir = str(row.get("skills_dir") or "").strip()
         instructions_file = str(row.get("instructions_file") or "").strip()
 
-        cap_root = _capabilities_root()
-        diag_src = repo_root / "skills" / "phases" / "diagnose"
+        diag_src = _skill_dir("phases", "diagnose")
         ignore = shutil.ignore_patterns("__pycache__", "scripts", "*.pyc")
 
         # Native skills dir: copy each chosen capability skill + the diagnose skill.
         if skills_dir:
             native_root = workdir / skills_dir
             for c in [x for x in (caps or []) if x]:
-                src = cap_root / c
+                src = _skill_dir("capabilities", c)
                 if not src.is_dir():
                     continue
                 try:
@@ -3825,9 +4019,11 @@ _POINTER_FILES = (
      "it measurably broke/fixed, and the ones whose move was too small to resolve. Never "
      "re-introduce a change that broke a task."),
     ("JOURNAL.md",
-     "`./JOURNAL.md` — HANDOVER (yours, append-only across the whole run): read it, then "
-     "APPEND your entry for this iteration below the marker line. Do not edit earlier "
-     "entries. Each entry carries the framework's RESULT stamp under it."),
+     "`./JOURNAL.md` — HANDOVER (yours, append-only across the whole run): read its "
+     "framework INDEX (one line per prior iteration with its measured RESULT), the last few "
+     "entries in full and any older entry the index shows is relevant, then APPEND your "
+     "entry for this iteration below the marker line. Do not edit earlier entries. Each "
+     "entry carries the framework's RESULT stamp under it."),
     ("PROCESS.md",
      "`./PROCESS.md` — EXPLAINABILITY (yours, REQUIRED this iteration): fill it in as you "
      "work. It is snapshotted with your candidate."),
@@ -3835,10 +4031,6 @@ _POINTER_FILES = (
      "`./RUNMAP.md` + `./prior_iterations/<id>/` — every prior iteration's PROCESS.md, "
      "capability `diff.patch` and its own `trajectories/`, copied in for you. Read the ones "
      "targeting your cluster BEFORE proposing, so you build on prior work instead of repeating it."),
-    ("INSIGHTS.md",
-     "`./INSIGHTS.md` — SUMMARIZED, VERIFIED findings (yours, append-only): the distilled "
-     "'what worked / what didn't / what's promising' a future iteration reads instead of "
-     "the whole journal."),
     ("META_INSIGHTS.md",
      "`./META_INSIGHTS.md` — about the SEARCH PROCESS itself (yours, append-only): which "
      "strategies helped or stalled, what to try next. Update at least once."),
@@ -3974,14 +4166,53 @@ def _tamper_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path,
     }
 
 
-_MAX_CONSECUTIVE_EVAL_ERRORS = 3  # N raises in a row -> the environment, not the candidates
+_MAX_CONSECUTIVE_EVAL_ERRORS = 3  # N candidates in a row that gave up -> the environment, not the candidates
+_EVAL_RETRIES_PER_CANDIDATE = 1    # extra attempts on the SAME candidate before giving up on it
+_EVAL_RETRY_BACKOFF_S = 0.5        # short pause before a retry (a transient error); x attempt number
+_MAX_CONSECUTIVE_OPTIMIZER_ERRORS = 3  # optimizer calls in a row that raised -> the optimizer itself is broken
+
+
+class OptimizerBroken(RuntimeError):
+    """The optimizer failed ``_MAX_CONSECUTIVE_OPTIMIZER_ERRORS`` times in a row.
+
+    Raised BEFORE finalize so the sealed test split is never spent on a seed that no
+    optimizer ever changed."""
+
+
+def note_optimizer_outcome(run_dir, cid: str, error) -> None:
+    """Track consecutive optimizer failures; raise ``OptimizerBroken`` on the Nth.
+
+    The streak lives on the in-memory run_dir object, so it is not kept across ``--resume``."""
+    if not error:
+        run_dir._consecutive_optimizer_errors = 0
+        return
+    streak = getattr(run_dir, "_consecutive_optimizer_errors", 0) + 1
+    run_dir._consecutive_optimizer_errors = streak
+    if streak >= _MAX_CONSECUTIVE_OPTIMIZER_ERRORS:
+        msg = (f"the optimizer failed {streak} times in a row, so the run was stopped before "
+               f"finalize (the test split was not scored). Last optimizer error: {error}")
+        run_dir.log_event("optimizer_broken", candidate=cid, consecutive=streak,
+                          error=str(error)[:500], error_full=str(error))
+        raise OptimizerBroken(msg)
+
+
+def raise_if_optimizer_never_ran(run_dir, steps: list[dict]) -> None:
+    """A loop that ends with EVERY step a failed no-edit optimizer call (a run too short to reach the
+    streak, e.g. ``max_iterations: 1`` gives 2 turns) must not go on to finalize and score test on the seed."""
+    if steps and all(s.get("optimizer_error") and s.get("eval_error") == s.get("optimizer_error")
+                     for s in steps):
+        err = str(steps[-1]["optimizer_error"])
+        run_dir.log_event("optimizer_broken", candidate=steps[-1]["candidate_id"], consecutive=len(steps),
+                          error=err[:500], error_full=err)
+        raise OptimizerBroken(f"every optimizer call failed ({len(steps)} of {len(steps)}), so the run was "
+                              f"stopped before finalize (the test split was not scored). Last optimizer error: {err}")
 
 
 def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, error: str,
                      current_val: SplitResult, optimizer_seconds: float,
                      opt_cost_usd: float, opt_tokens: int, optimizer_error,
-                     memory_skill: str | None = None) -> dict:
-    """An INDECISIVE step for a candidate whose ``evaluate_candidate`` call raised —
+                     memory_skill: str | None = None, what: str = "candidate evaluation raised") -> dict:
+    """An INDECISIVE step for a candidate whose evaluation could not run —
     e.g. an adapter's ``live()``/rollout setup blew up (#286). The run keeps going
     (that is the whole point: one candidate's cost, not the run's) but the candidate
     was NEVER MEASURED, so it takes the same path as a 0%-coverage eval and a tamper:
@@ -3995,14 +4226,21 @@ def _eval_error_step(run_dir: RunDir, *, cid: str, parent_id, workdir: Path, err
         rediscovering that a rollout crash was not a content regression);
       * no reward is recorded, so nothing poisons the split mean or the paired gate.
 
-    A genuinely unrunnable environment is caught by ``_MAX_CONSECUTIVE_EVAL_ERRORS``
-    in the caller, which re-raises — not by letting the stall counter guess.
+    ``count_iteration=False`` on purpose: this step and the BudgetExhausted step (which also uses
+    it) do not charge an iteration — nothing was measured, so no iteration of the budget was used.
+
+    The hill-climb loop does not count such a step against ``max_iterations`` (it adds a turn, up to
+    twice the limit in total), so a gave-up candidate does not shorten the run.
+
+    A genuinely unrunnable environment is caught by ``_MAX_CONSECUTIVE_EVAL_ERRORS`` in the caller:
+    ``run_step`` retries the candidate briefly, returns this step when it keeps failing, and raises
+    only when that many DIFFERENT candidates in a row gave up — not by letting the stall counter guess.
     """
-    reason = f"indecisive (evaluation error): candidate evaluation raised: {error}"
+    reason = f"indecisive (evaluation error): {what}: {error}"
     run_dir.snapshot(cid, workdir, ignore=_SNAPSHOT_IGNORE)  # forensics only — never best
     record_iteration(run_dir, workdir, cid, parent_id=parent_id, accepted=False,
                      reason=reason, val=None, parent_val=current_val.reward,
-                     indecisive=True, memory_skill=memory_skill,
+                     indecisive=True, memory_skill=memory_skill, count_iteration=False,
                      optimizer_seconds=round(optimizer_seconds, 2),
                      opt_cost_usd=round(opt_cost_usd, 6), opt_tokens=opt_tokens)
     run_dir.log_event("step_indecisive", candidate=cid, reason=_hide_val_ids(run_dir, reason))
@@ -4101,7 +4339,16 @@ def run_step(
         # Rule P screens on the full UNMASKED vector with the paired k_se gate and nothing else.
         footprint_gate = False
         gate_kwargs.update(mode="paired", k_se=promo.k_se)
-    cid = candidate_id or f"cand_{run_dir.spent.iterations + 1:04d}"
+    if candidate_id:
+        cid = candidate_id
+    else:
+        # A gave-up (eval-error) step does not move ``spent.iterations``, so that count alone would hand
+        # the NEXT candidate the same id and overwrite the failed one's snapshot. Skip ids already on
+        # disk (a snapshot always exists for a gave-up candidate, so this is stable across --resume).
+        n = run_dir.spent.iterations + 1
+        while (run_dir.candidates / f"cand_{n:04d}").exists() or (run_dir.root / "work" / f"cand_{n:04d}").exists():
+            n += 1
+        cid = f"cand_{n:04d}"
     # Lineage edge for the dashboard/report: the parent is the candidate this step
     # was forked from (the current best by default in a global hill-climb). Captured
     # before any accept flips ``best_id`` so the edge points at the true parent.
@@ -4141,6 +4388,7 @@ def run_step(
         if isinstance(opt_report, dict):
             opt_cost_usd = float(opt_report.get("cost_usd") or 0.0)
             opt_tokens = int(opt_report.get("tokens") or 0)
+            _note_unpriced_optimizer(run_dir, cid, opt_report)
             _record_optimizer_stderr(run_dir, cid, opt_report.get("stderr"))
     except Exception as e:  # noqa: BLE001
         # A failed proposal (e.g. a transient optimizer/API error) must not abort a
@@ -4160,6 +4408,22 @@ def run_step(
     optimizer_seconds = time.time() - _opt_t0
     run_dir.update_spent(optimizer_seconds=optimizer_seconds, optimizer_usd=opt_cost_usd,
                          optimizer_tokens=opt_tokens)
+    # A failed call that already edited the candidate (e.g. it hit its own budget cap after
+    # writing a good change) keeps that edit and goes on to the normal checks and gate; only a
+    # failed call that changed nothing is indecisive and counts toward the broken-optimizer streak.
+    no_edit = bool(optimizer_error) and hash_candidate_dir(workdir) == hash_candidate_dir(parent_dir)
+    note_optimizer_outcome(run_dir, cid, optimizer_error if no_edit else None)
+
+    if no_edit:
+        # The optimizer call raised, so the candidate is just the parent. That is not a reject (it
+        # must not feed the stall rule: a broken optimizer is stopped by OptimizerBroken, not by
+        # finalizing on the seed) and evaluating it would only spend rollouts on candidate == parent.
+        return _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
+                                error=optimizer_error, current_val=current_val,
+                                optimizer_seconds=optimizer_seconds,
+                                opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
+                                optimizer_error=optimizer_error, memory_skill=ctx.memory_skill,
+                                what="the optimizer call raised")
 
     # Verify BEFORE evaluate_candidate: still before the gate, and it refuses to pay
     # for a rollout batch whose result is already void.
@@ -4171,6 +4435,12 @@ def run_step(
                                 optimizer_seconds=optimizer_seconds,
                                 opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
                                 optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
+
+    # A change to a file only an UNSELECTED capability owns is logged, never undone: the
+    # optimizer was told the file is read-only, and the paid-for candidate is measured as
+    # produced. A hard lock is ``protected_paths``.
+    from . import capability_scope
+    capability_scope.log_violations(run_dir, cid, ctx.capabilities, parent_dir, workdir)
 
     # The capability's OWN validity rules, checked here (still before the gate, and
     # before any rollout is paid for) rather than left to prose the optimizer may skip.
@@ -4207,49 +4477,62 @@ def run_step(
                             rejected=rejected, memory_skill=ctx.memory_skill)
 
     p2_out = None
-    try:
-        if p2 is not None:
-            cand_val, p2_out = _p2_evaluate(adapter, run_dir, workdir, cid, parent_id, p2,
-                                            errored_policy=sw["errored_trial_policy"])
-        else:
-            cand_val = evaluate_candidate(adapter, workdir, run_dir=run_dir, split="val",
-                                          n_trials=n_trials, tag=cid,
-                                          errored_policy=sw["errored_trial_policy"])
-    except BudgetExhausted as e:
-        # The reservation did not fit: nothing was dispatched. The candidate is unmeasured (pending),
-        # not rejected, and the loop must stop rather than retry what cannot be paid for.
-        run_dir.log_event("budget_reserved", candidate=cid, error=str(e)[:500])
-        run_dir.mark_unfunded(str(e))
-        stopped = _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
-                                   error=str(e), current_val=current_val,
-                                   optimizer_seconds=optimizer_seconds,
-                                   opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
-                                   optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
-        stopped["budget_unfunded"] = True
-        return stopped
-    except Exception as e:  # noqa: BLE001
-        # Mirrors the optimizer-call protection above (#286): an adapter can raise
-        # from live()/rollout setup for a reason specific to ONE candidate (a bad
-        # sandbox, an unrunnable candidate artifact) — that must cost an iteration,
-        # not the run. But N of these IN A ROW means the environment itself is
-        # unrunnable, not that N candidates in a row happened to be unlucky — that
-        # must still fail loudly rather than silently look like N skipped candidates.
-        streak = getattr(run_dir, "_consecutive_eval_errors", 0) + 1
-        run_dir._consecutive_eval_errors = streak
-        eval_error = str(e)
-        _logged = _hide_val_ids(run_dir, eval_error)      # the val eval's error may name a val task
-        run_dir.log_event("evaluate_error", candidate=cid, error=_logged[:500],
-                          error_full=_logged, consecutive=streak)
-        if streak >= _MAX_CONSECUTIVE_EVAL_ERRORS:
-            raise RuntimeError(
-                f"{streak} consecutive candidate evaluations raised — this looks like "
-                f"a broken environment/adapter, not bad candidates. Last error: {eval_error}"
-            ) from e
-        return _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
-                                error=eval_error, current_val=current_val,
-                                optimizer_seconds=optimizer_seconds,
-                                opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
-                                optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
+    # An evaluation that raises is retried a bounded number of times on THIS candidate (#876): a transient
+    # error then costs neither an iteration nor a new optimizer call. The P2 path is never retried: its
+    # ``open_round`` opens a new round on every call, so a retry after rollouts ran would leave the first
+    # attempt's rollouts behind and could charge the metric budget twice.
+    max_attempts = 1 if p2 is not None else 1 + _EVAL_RETRIES_PER_CANDIDATE
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            if p2 is not None:
+                cand_val, p2_out = _p2_evaluate(adapter, run_dir, workdir, cid, parent_id, p2,
+                                                errored_policy=sw["errored_trial_policy"])
+            else:
+                cand_val = evaluate_candidate(adapter, workdir, run_dir=run_dir, split="val",
+                                              n_trials=n_trials, tag=cid,
+                                              errored_policy=sw["errored_trial_policy"])
+            break
+        except BudgetExhausted as e:
+            # The reservation did not fit: nothing was dispatched. The candidate is unmeasured (pending),
+            # not rejected, and the loop must stop rather than retry what cannot be paid for.
+            # Like the eval-error step, this step does not charge an iteration (on purpose).
+            run_dir.log_event("budget_reserved", candidate=cid, error=str(e)[:500])
+            run_dir.mark_unfunded(str(e))
+            stopped = _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
+                                       error=str(e), current_val=current_val,
+                                       optimizer_seconds=optimizer_seconds,
+                                       opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
+                                       optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
+            stopped["budget_unfunded"] = True
+            return stopped
+        except Exception as e:  # noqa: BLE001
+            # Mirrors the optimizer-call protection above (#286): an adapter can raise from live()/rollout
+            # setup for a reason specific to ONE candidate. Retry it briefly; if it keeps failing, give up
+            # on THIS candidate (an indecisive step, no iteration charged, the next iteration proposes a
+            # new one). Only N candidates in a row that all gave up mean the environment itself is
+            # unrunnable, and that must still fail loudly.
+            eval_error = str(e)
+            _logged = _hide_val_ids(run_dir, eval_error)      # the val eval's error may name a val task
+            prior = getattr(run_dir, "_consecutive_eval_errors", 0)
+            run_dir.log_event("evaluate_error", candidate=cid, error=_logged[:500],
+                              error_full=_logged, consecutive=prior + 1, attempt=attempt)
+            if attempt < max_attempts:
+                time.sleep(_EVAL_RETRY_BACKOFF_S * attempt)
+                continue
+            streak = prior + 1
+            run_dir._consecutive_eval_errors = streak
+            if streak >= _MAX_CONSECUTIVE_EVAL_ERRORS:
+                raise RuntimeError(
+                    f"{streak} consecutive candidate evaluations raised — this looks like "
+                    f"a broken environment/adapter, not bad candidates. Last error: {eval_error}"
+                ) from e
+            return _eval_error_step(run_dir, cid=cid, parent_id=parent_id, workdir=workdir,
+                                    error=eval_error, current_val=current_val,
+                                    optimizer_seconds=optimizer_seconds,
+                                    opt_cost_usd=opt_cost_usd, opt_tokens=opt_tokens,
+                                    optimizer_error=optimizer_error, memory_skill=ctx.memory_skill)
     run_dir._consecutive_eval_errors = 0
 
     # Paired gate is the default when per-task data is available: candidate and
@@ -4680,7 +4963,7 @@ _CAP_EDIT_SPACE = {
 }
 
 
-def _capability_brief(capabilities) -> str:
+def _capability_brief(capabilities, root: Path | None = None) -> str:
     """A compact 'what you are allowed to edit' block for the optimizer prompt.
 
     ``capabilities`` is the list from the spec (e.g. ``["system-prompt", "tools"]``).
@@ -4688,24 +4971,24 @@ def _capability_brief(capabilities) -> str:
     pointer to the full capability SKILL.md so the optimizer can use the whole
     edit space (e.g. composite tools) rather than guessing from the files alone.
     Returns "" when no capabilities are known (older callers) so behavior is additive.
+    ``root`` (the parent candidate) lets the read-only note name real files, not globs.
     """
     caps = [c for c in (capabilities or []) if c]
     if not caps:
         return ""
-    skills_root = _capabilities_root()
     lines = ["## What you are editing (the allowed edit space)",
              "The capability under optimization is composed of these editable artifact(s). "
              "Use the FULL edit space below — do not limit yourself to trivial wording tweaks."]
     for c in caps:
         summary = ""
-        meta = skills_root / c / "meta.yaml"
+        meta = _skill_dir("capabilities", c) / "meta.yaml"
         if meta.exists():
             for ln in meta.read_text(encoding="utf-8").splitlines():
                 if ln.startswith("summary:"):
                     summary = ln.split(":", 1)[1].strip()
                     break
         edit = _CAP_EDIT_SPACE.get(c, "")
-        skill_md = skills_root / c / "SKILL.md"
+        skill_md = _skill_dir("capabilities", c) / "SKILL.md"
         lines.append(f"- **{c}** — {summary}")
         if edit:
             lines.append(f"  - Allowed edits: {edit}")
@@ -4713,6 +4996,13 @@ def _capability_brief(capabilities) -> str:
             # The full skill is copied into the workdir at ./guidance/<c>/ (see
             # run_step) so the optimizer can read it without leaving its dir.
             lines.append(f"  - Full guidance (read it): ./guidance/{c}/SKILL.md")
+    # The files of every capability the spec did NOT select are read-only. Stated here, before
+    # the turn, because a candidate is not changed after the optimizer has been paid for it.
+    from . import capability_scope
+    files = capability_scope.candidate_files(root) if root is not None and Path(root).is_dir() else None
+    scope_note = capability_scope.brief(capability_scope.resolve(caps), files)
+    if scope_note:
+        lines += ["", scope_note]
     return "\n".join(lines)
 
 
@@ -5092,8 +5382,7 @@ def _optimizer_parallel(optimizer_name: str | None) -> bool:
     if not optimizer_name:
         return False
     try:
-        repo_root = Path(__file__).resolve().parents[2]
-        reg_path = repo_root / "skills" / "optimizers" / "registry.yaml"
+        reg_path = _optimizer_registry_path()
         if not reg_path.is_file():
             return False
         from .specfile import read_yaml
@@ -5118,15 +5407,87 @@ def _parallel_note(parallel: bool, optimizer_name: str | None) -> str:
             "real, safe fix, not just the biggest one.")
 
 
-def _capabilities_root() -> Path:
-    """Where the capability skills live: ``CAPEVOLVE_SKILLS_DIR`` if set, else the
-    repo's own ``skills/`` (running from source). An installed tree does not sit next
-    to this module, so resolving only relative to ``__file__`` silently finds nothing —
-    and a capability we cannot find is a capability whose rules go unenforced."""
+def _skill_dir(component: str, name: str) -> Path:
+    """Folder of one skill, in either layout: ``<root>/<component>/<name>`` (source
+    checkout) or flat ``<root>/<name>`` (what install.sh makes). Tries
+    ``CAPEVOLVE_SKILLS_DIR`` first, then the repo's own ``skills/`` next to this file.
+    Returns the source-layout path when nothing exists (callers check ``is_dir``)."""
+    roots = []
     env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
-    if env and (Path(env) / "capabilities").is_dir():
-        return Path(env) / "capabilities"
-    return Path(__file__).resolve().parents[2] / "skills" / "capabilities"
+    if env:
+        roots.append(Path(env))
+    roots.append(Path(__file__).resolve().parents[2] / "skills")
+    for root in roots:
+        for cand in (root / component / name, root / name):
+            if cand.is_dir():
+                return cand
+    return roots[-1] / component / name
+
+
+def _own_skills_tree(here) -> Path | None:
+    """The skills tree a script lives in: ``here`` is the script's folder. Flat install
+    (``<root>/<skill>/scripts``) has the root at ``here.parents[1]``; a source checkout
+    (``skills/<component>/<skill>/scripts``) at ``here.parents[2]``. Marked by
+    ``_registry/manifest.json``."""
+    here = Path(here).resolve()
+    for i in (1, 2):
+        if len(here.parents) > i:
+            root = here.parents[i]
+            if (root / "_registry" / "manifest.json").is_file():
+                return root
+    return None
+
+
+def skills_root(here=None) -> Path:
+    """The skills folder. An explicit ``CAPEVOLVE_SKILLS_DIR`` wins (the CLI and host set
+    it on purpose so child scripts agree with the run). Otherwise the tree the calling
+    script lives in (pass its folder as ``here``), then the source checkout's ``skills/``
+    next to this package."""
+    env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
+    if env:
+        return Path(env)
+    if here is not None:
+        own = _own_skills_tree(here)
+        if own is not None:
+            return own
+    return Path(__file__).resolve().parents[2] / "skills"
+
+
+def skills_path(component: str, name: str, root=None) -> Path:
+    """Layout-neutral folder of one skill (source ``<root>/<component>/<name>`` or the flat
+    ``<root>/<name>`` install.sh makes). ``root`` overrides the search root; the source
+    checkout is the last fallback."""
+    if root is None:
+        return _skill_dir(component, name)
+    for cand in (Path(root) / component / name, Path(root) / name):
+        if cand.is_dir():
+            return cand
+    return Path(root) / component / name
+
+
+def optimizer_registry_path(here=None) -> Path:
+    """``optimizers/registry.yaml``: ``$CAPEVOLVE_OPTIMIZER_REGISTRY`` when set and present (as the
+    CLI and run-optimizer read it), then ``CAPEVOLVE_SKILLS_DIR``, then the tree the calling
+    script lives in (``here``), then the source checkout."""
+    reg = os.environ.get("CAPEVOLVE_OPTIMIZER_REGISTRY")
+    if reg and Path(reg).is_file():
+        return Path(reg)
+    src = Path(__file__).resolve().parents[2] / "skills" / "optimizers" / "registry.yaml"
+    roots = []
+    env = os.environ.get("CAPEVOLVE_SKILLS_DIR")
+    if env:
+        roots.append(Path(env))
+    own = _own_skills_tree(here) if here is not None else None
+    if own is not None:
+        roots.append(own)
+    for r in roots:
+        cand = r / "optimizers" / "registry.yaml"
+        if cand.is_file():
+            return cand
+    return src
+
+
+_optimizer_registry_path = optimizer_registry_path  # old private name, kept as an alias
 
 
 def _load_capability_abstract(name: str, tag: str) -> tuple:
@@ -5139,7 +5500,7 @@ def _load_capability_abstract(name: str, tag: str) -> tuple:
     """
     import importlib.util
 
-    abstract_path = _capabilities_root() / name / "scripts" / "abstract.py"
+    abstract_path = _skill_dir("capabilities", name) / "scripts" / "abstract.py"
     if not abstract_path.exists():
         return None, f"no abstract.py at {abstract_path}"
     try:
@@ -5445,10 +5806,9 @@ def _capability_is_empty(capabilities, cand_dir: Path) -> bool | None:
         return None
     import importlib.util
 
-    skills_root = _capabilities_root()
     complete = True  # did we get a usable is_empty() from EVERY requested capability?
     for name in caps:
-        abstract_path = skills_root / name / "scripts" / "abstract.py"
+        abstract_path = _skill_dir("capabilities", name) / "scripts" / "abstract.py"
         if not abstract_path.exists():
             complete = False
             continue
@@ -5516,7 +5876,8 @@ def _focus_instructions(current_val: SplitResult, focus_ids, label: str,
                         seed_empty: bool | None = None,
                         target_reader: str = "", run_dir=None, optimizer=None,
                         feedback_budget: "feedback_digest.Budget | None" = None,
-                        split: str = "val", gate_val: SplitResult | None = None) -> str:
+                        split: str = "val", gate_val: SplitResult | None = None,
+                        parent_dir: Path | None = None) -> str:
     """Render one iteration's INSTRUCTIONS by substituting dynamic blocks into the
     optimizer-instructions template. ``run_dir`` enables the full-feedback files and, with the
     run's ``optimizer``, the feedback summaries (``feedback_digest``); without them long entries
@@ -5557,7 +5918,9 @@ def _focus_instructions(current_val: SplitResult, focus_ids, label: str,
     failures = _failures_block(always_fail, flaky, errored, run_dir=run_dir, optimizer=optimizer,
                                budget=feedback_budget)
     passing = _passing_block(protect) if history_enabled() else ""
-    cap = _capability_brief(capabilities)
+    if parent_dir is None and run_dir is not None:
+        parent_dir = run_dir.candidate_dir(run_dir.best_id or "seed")
+    cap = _capability_brief(capabilities, root=parent_dir)
     split_mode = gatecfg.GateConfig.for_run(run_dir).split_mode if run_dir is not None else ""
     algo = _algorithm_brief(
         gate_val if (on == "train" and gate_val is not None) else current_val, algorithm,
@@ -5770,7 +6133,7 @@ class OptimizerContext:
     # per-iteration contract that instructions() wraps around it. Each returns "" when it
     # has nothing to say, so a caller can concatenate unconditionally.
 
-    def capability_brief(self) -> str:
+    def capability_brief(self, root: Path | None = None) -> str:
         """What the capability is and the FULL allowed edit space, per declared capability.
 
         Carries ``_CAP_EDIT_SPACE`` — including the measured "highest-leverage edit is a new
@@ -5778,7 +6141,7 @@ class OptimizerContext:
         rule can" guidance. A prompt that omits this is how an optimizer with tool code in
         scope spends every round rewording prose.
         """
-        return _capability_brief(list(self.capabilities))
+        return _capability_brief(list(self.capabilities), root=root)
 
     def reader_brief(self) -> str:
         """Who consumes the capability at runtime, and what that implies for the edit.
@@ -5897,7 +6260,8 @@ class OptimizerContext:
             algorithm=algorithm, instructions_file=self.instructions_file,
             bench_repo=self.bench_repo, optimizer_name=self.optimizer_name,
             seed_empty=seed_empty, target_reader=self.target_reader, run_dir=run_dir,
-            optimizer=optimizer, feedback_budget=feedback_budget, split=split, gate_val=gate_val)
+            optimizer=optimizer, feedback_budget=feedback_budget, split=split, gate_val=gate_val,
+            parent_dir=parent_dir)
         return (text.rstrip() + "\n\n" + extra.strip() + "\n") if extra.strip() else text
 
 
@@ -6047,7 +6411,10 @@ def hill_climb_loop(
     baseline_val = current_val.reward   # the bar every candidate must clear, at loop entry
     convergence_stop = ""
     budget_stop = ""
-    for i in range(max_iterations):
+    gave_up = 0   # candidates whose evaluation kept failing: they cost a turn but score no iteration
+    for i in range(max_iterations * 2):    # hard cap on total steps, whatever the failures
+        if i - gave_up >= max_iterations:
+            break
         exhausted, why = run_dir.budget_exhausted()
         if exhausted:
             break
@@ -6122,6 +6489,8 @@ def hill_climb_loop(
             protected_patterns=protected_patterns, feedback_tag=fb_tag,
         )
         steps.append(step)
+        if step.get("eval_error") and not step.get("budget_unfunded"):
+            gave_up += 1
         if step.get("budget_unfunded"):
             if step["accepted"]:     # accepted, then its champion train eval could not be funded
                 current_val = SplitResult.from_dict(step.get("baseline_val") or step["candidate_val"])
@@ -6139,6 +6508,7 @@ def hill_climb_loop(
                 # then the failure lists and the trajectories both stay the previous champion's (``fb_tag``).
                 retry_tag = step["candidate_id"]
 
+    raise_if_optimizer_never_ran(run_dir, steps)
     _, why = run_dir.budget_exhausted()
     internal = _internal_estimate(adapter, run_dir, gate_kwargs)
     return {
@@ -6262,14 +6632,34 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
 
     # Full bookend: seed AND best on train + val too, so final.json shows the whole
     # seed-vs-best comparison across every split the run has, not only the held-out one.
-    best_tv = _finalize_train_val(adapter, run_dir, run_dir.best_id, run_dir.best_id,
-                                  n_trials=n_trials, ks=ks)
-    payload["best"] = {**best_tv, "test": payload["test"]}
-    if baseline_dir is not None:
-        seed_tv = _finalize_train_val(adapter, run_dir, "seed", "seed",
-                                      n_trials=n_trials, ks=ks)
-        payload["seed"] = {**seed_tv, "test": payload["test_baseline"]}
     splits = run_dir.read_splits()
+    if splits.pooled:
+        # Pooled: train + val = F + the hidden confirm stratum C. Scoring them here would measure C and
+        # write its per-task rollouts outside the sealed dir, so skip; C's estimate is internal_estimate.
+        skipped = {"status": "skipped: split_mode pooled — train/val contain the hidden confirm stratum"}
+        payload["best"] = {"train": dict(skipped), "val": dict(skipped), "test": payload["test"]}
+        if baseline_dir is not None:
+            payload["seed"] = {"train": dict(skipped), "val": dict(skipped),
+                               "test": payload["test_baseline"]}
+        est = run_dir.root / "internal_estimate.json"
+        if not est.exists():     # agent-optimize's conductor saves the same P2 estimate under this name
+            est = run_dir.root / "final_estimate.json"
+        if est.exists():       # aggregate numbers only (no per-task C ids or scores)
+            try:
+                payload["internal_estimate"] = json.loads(est.read_text(encoding="utf-8"))
+            except ValueError as e:     # corrupt file: say so, never hide it
+                run_dir.log_event("internal_estimate_unreadable", path=str(est), error=str(e))
+                payload["internal_estimate"] = {"status": "unreadable: internal_estimate.json is corrupt"}
+        else:
+            payload["internal_estimate"] = {"status": "not computed"}
+    else:
+        best_tv = _finalize_train_val(adapter, run_dir, run_dir.best_id, run_dir.best_id,
+                                      n_trials=n_trials, ks=ks)
+        payload["best"] = {**best_tv, "test": payload["test"]}
+        if baseline_dir is not None:
+            seed_tv = _finalize_train_val(adapter, run_dir, "seed", "seed",
+                                          n_trials=n_trials, ks=ks)
+            payload["seed"] = {**seed_tv, "test": payload["test_baseline"]}
     payload["train_equals_val"] = bool(splits.train) and set(splits.train) == set(splits.val)
 
     run_dir.write_record("final.json", payload)     # a sealed split's per-task results stay sealed

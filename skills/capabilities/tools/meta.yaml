@@ -1,6 +1,7 @@
 component: capability
 name: tools
 summary: Optimize an agent's own tool surface — docs, parameter schema/API, tool code, composing tools that call existing tools, adding/removing tools.
+owns: [tools.json, policy.json, "tools/*"]   # files this capability edits; read-only to a run that does not select it
 entry: scripts/run.py
 abstract: scripts/abstract.py
 check: scripts/check.py
