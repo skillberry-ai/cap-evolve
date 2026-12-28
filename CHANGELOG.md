@@ -22,6 +22,11 @@ All notable changes to cap-evolve are documented here. The format follows
   candidate was measured, never carried a RESULT, and repeated the journal entry. Lessons go in the `JOURNAL.md`
   entry, under the RESULT that measures them. Older run dirs keep their file; it stays out of capability hashes
   and diffs, and the dashboard still shows it. `META_INSIGHTS.md` and `FRAMEWORK_IMPROVEMENTS.md` are unchanged.
+- `reward_gated` (#780): cost gates an accept only when the spec declares a cost objective; with none, a
+  reward-superior candidate is accepted on reward alone. The accept bar is a one-sided split of 5% over 8
+  re-evaluations and the accept branches that are on: with no cost objective the cost-win path is off, so
+  the reward bar drops from z 2.73 to 2.50; with a cost objective both branches stay on and the bar stays 2.73. `gate_check.py --mode reward_gated` now reads `objectives`
+  from the spec when `--objectives` is not given.
 - **Behaviour change for hill-climb runs whose split has distinct `train` and `val` ids:** the proposer now
   learns from TRAIN and the gate still decides on VAL. Before, plain hill-climb (no `hc2` / P2 / `split_mode:
   pooled`) used val for both: the proposer's trajectories, failure lists, focus order, LEDGER broke/fixed lists

@@ -18,7 +18,9 @@ States (a simple, deterministic state machine over the project dir):
   running     — a run_* dir, test split not used
                                               -> next: `cap-evolve run --resume`
   finalized   — splits.json test_used         -> next: a NEW run with --reuse-baseline
-                                                 (report only inspects the sealed one)
+                                                 (report only inspects the sealed one),
+                                                 except a pooled run, which can't reuse a
+                                                 baseline yet -> plain `cap-evolve run --spec`
 
 Runs are globbed unconditionally. Requiring state.json would hide a run that is
 mid-create behind an older sealed one and report it as `finalized` while an
@@ -59,6 +61,17 @@ def _check_green(project: Path) -> bool | None:
         return False
 
 
+def _is_pooled(run: Path, spd: dict) -> bool:
+    """Same test as harness.reuse_baseline_mismatches: pooled flag or a feedback-split baseline."""
+    if spd.get("pooled"):
+        return True
+    try:
+        b = json.loads((run / "baseline.json").read_text(encoding="utf-8"))
+        return b.get("split") == "feedback"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _run_state(run: Path) -> dict:
     """Classify the newest run dir. Never claims a seal it cannot read."""
     ts = run.name[len("run_"):]
@@ -79,6 +92,15 @@ def _run_state(run: Path) -> dict:
                               "honesty-critical artifact, so the seal cannot be confirmed "
                               "either way. Inspect it before spending more budget."}
         if spd.get("test_used"):
+            if _is_pooled(run, spd):
+                return {"state": "finalized",
+                        "next": "cap-evolve run --spec .capevolve/project/capevolve.yaml",
+                        "run": str(run),
+                        "reason": "test is sealed/used — this run's headline number is recorded "
+                                  "and cannot be re-scored. It was a pooled run, and pooled runs "
+                                  "can't reuse a baseline yet (--reuse-baseline is refused), so "
+                                  "a new run scores the seed again; `/cap-evolve:report` only "
+                                  "inspects it."}
             return {"state": "finalized",
                     "next": ("cap-evolve run --spec .capevolve/project/capevolve.yaml "
                              f"--reuse-baseline {run}"),
