@@ -1182,6 +1182,64 @@ def _logged_a_reused_baseline(run_dir: RunDir) -> bool:
     return False
 
 
+def _eval_surface_was_recorded(run_dir: RunDir) -> bool:
+    """True if this run ever logged ``eval_surface_recorded`` (at baseline, or carried from a
+    reused one) -- i.e. a seal manifest is supposed to exist, even if it's missing now."""
+    try:
+        lines = Path(run_dir.events_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        if ev.get("kind") == "eval_surface_recorded":
+            return True
+    return False
+
+
+def guard_eval_surface_at_finalize(run_dir: RunDir) -> None:
+    """#1087: refuse ``finalize`` when the project's eval surface (adapter/scorer/tasks) changed
+    since the run's baseline-time seal -- the check agent-optimize's ``act.py guard_eval_surface``
+    already does for itself, applied here so hill-climb/gepa/skillopt get it too, since every one
+    of them calls this ``finalize`` directly instead of going through ``act.py``.
+
+    Does nothing when no seal was ever recorded (a project with no eval surface, or no project at
+    all) -- there is nothing to compare against. A manifest that existed and is now gone is treated
+    as tamper, not as "nothing to check": removing the seal itself must not look like a clean run.
+    """
+    marker = Path(run_dir.private_dir) / "eval_surface_tampered.json"
+    if marker.is_file():   # --reuse-baseline found the eval surface changed since the earlier baseline
+        try:
+            m = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            m = {}
+        m = m if isinstance(m, dict) else {}
+        reason = m.get("reason") or "the eval surface changed since the reused baseline was scored"
+        run_dir.log_event("tamper", verb="finalize", verdict="tamper", reason=reason,
+                          modified=m.get("modified") or [], added=m.get("added") or [],
+                          removed=m.get("removed") or [])
+        raise integrity.EvalSurfaceTampered(f"finalize refused: {reason}")
+    path = Path(run_dir.private_dir) / integrity.EVAL_SURFACE_MANIFEST
+    if not path.is_file():
+        if _eval_surface_was_recorded(run_dir):
+            reason = "TAMPERED: the eval-surface seal recorded at this run's baseline was removed"
+            run_dir.log_event("tamper", verb="finalize", verdict="tamper", reason=reason)
+            raise integrity.EvalSurfaceTampered(f"finalize refused: {reason}")
+        return   # no seal was ever recorded for this run -- nothing to compare against
+    try:
+        man = integrity.read_manifest(path)
+    except (OSError, ValueError):
+        man = {}
+    rep = integrity.verify_eval_surface(man if isinstance(man, dict) else {}, run_dir.eval_surface_project())
+    if rep.ok:
+        return
+    run_dir.log_event("tamper", verb="finalize", verdict="tamper", reason=rep.reason,
+                      modified=rep.modified, added=rep.added, removed=rep.removed)
+    raise integrity.EvalSurfaceTampered(f"finalize refused: {rep.reason}")
+
+
 def reused_seed_test(run_dir: RunDir) -> dict | None:
     """The seed's test result carried over by ``reuse_baseline``, if the seed is still those bytes.
 
@@ -6679,6 +6737,7 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     algorithm-specific — instead of prompted behaviour that a run can skip.
     """
     run_dir.begin_test_attempt()
+    guard_eval_surface_at_finalize(run_dir)
     # A seed test score carried over by reuse_baseline (same seed bytes, same frozen split) stands
     # in for re-scoring the seed on test — the test rollouts of the seed are the costliest eval.
     reused = reused_seed_test(run_dir)

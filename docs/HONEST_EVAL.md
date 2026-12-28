@@ -15,6 +15,14 @@ construction*, and the rules below are enforced in code, not just documented.
    and raises `TestSealError` on any second access. The held-out number is
    produced exactly once, at `finalize`. (See `splits.py`, `rundir.py`.)
 
+   `finalize` also re-verifies the eval surface (the project's adapter/scorer/
+   tasks files, hashed once at baseline) before scoring test: an edit made
+   between baseline and finalize raises `integrity.EvalSurfaceTampered`
+   instead of silently scoring a compromised harness. This applies to every
+   algorithm — hill-climb, gepa, skillopt, and agent-optimize — because they
+   all score the sealed test split through this one `harness.finalize`.
+   (See `harness.guard_eval_surface_at_finalize`, `integrity.py`.)
+
 3. **Acceptance is gated on val, with significance.** `gate.decide(...)` refuses
    any split but `val` (`TrainGateError`) and accepts a candidate only when the
    improvement exceeds `k · SE`. The bar is `Δ > k·SE` and not `Δ > 0` because

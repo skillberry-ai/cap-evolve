@@ -133,6 +133,11 @@ def _walk_protected(root: Path, patterns: Sequence[str]) -> dict[str, str]:
     return dict(sorted(out.items()))
 
 
+class EvalSurfaceTampered(RuntimeError):
+    """Raised when a verb refuses because the project's eval surface (adapter/scorer/tasks)
+    changed since the run's baseline-time seal. The score is not data; discard it."""
+
+
 @dataclass
 class TamperReport:
     ok: bool

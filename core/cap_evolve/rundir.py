@@ -767,6 +767,19 @@ class RunDir:
             st = self._read_state()
             st["sealed_dir"] = str(target)
             self._write_state(st)
+        # private_dir moves from <run>/private to <target>/private the instant sealed_dir is set
+        # (its property reads sealed_dir live) -- migrate anything already written there (e.g. the
+        # eval-surface manifest baseline() seals before a legacy hill-climb run ever calls seal())
+        # so the move doesn't orphan it and make a later reader see a removed seal. #1087
+        old_private = self.root / "private"
+        if old_private.is_dir():
+            new_private = target / "private"
+            new_private.mkdir(parents=True, exist_ok=True)
+            for p in old_private.iterdir():
+                dst = new_private / p.name
+                if not dst.exists():
+                    with contextlib.suppress(OSError):
+                        shutil.move(str(p), str(dst))
         return target
 
     @property
