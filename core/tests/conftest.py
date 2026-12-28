@@ -17,11 +17,24 @@ _CORE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def _cap_evolve_tree_mismatch(core_dir, cap_evolve_module):
     """None if `cap_evolve_module` was imported from `core_dir`'s cap_evolve package,
-    else an actionable message naming both paths."""
-    installed = os.path.realpath(os.path.dirname(os.path.abspath(cap_evolve_module.__file__)))
-    expected = os.path.realpath(os.path.join(core_dir, "cap_evolve"))
-    if installed == expected:
+    else an actionable message naming both paths.
+
+    Compares file identity (os.path.samefile), not path strings: on a case-insensitive
+    filesystem (macOS APFS, Windows) the same file can be reached through differently-cased
+    paths, and os.path.normcase is a no-op on POSIX, so a string/realpath compare would call
+    that a mismatch. samefile needs both paths to exist; fall back to a plain comparison
+    when either doesn't (this checkout's cap_evolve always exists under a real pytest run).
+    """
+    installed = os.path.dirname(os.path.abspath(cap_evolve_module.__file__))
+    expected = os.path.join(core_dir, "cap_evolve")
+    try:
+        same = os.path.samefile(installed, expected)
+    except OSError:
+        same = os.path.realpath(installed) == os.path.realpath(expected)
+    if same:
         return None
+    installed = os.path.realpath(installed)
+    expected = os.path.realpath(expected)
     return (
         f"cap_evolve resolves to {installed}, not this checkout's {expected}. Two cap_evolve "
         "trees are importable (e.g. an editable install from another worktree/checkout) and "
