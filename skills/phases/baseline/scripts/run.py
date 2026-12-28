@@ -152,6 +152,22 @@ def main(argv=None) -> int:
     except Exception:  # noqa: BLE001 — provenance must never block a baseline
         pass
 
+    # Freeze the resolved ablation switches NOW, once, at the moment the run first uses them
+    # (#1042): resolve() consults CAPEVOLVE_* env, which can differ between this process and a
+    # later `finalize` process/shell — recording the live value only at finalize time would
+    # misreport what the run actually executed with. Readers of final.json fall back to a live
+    # resolve() only for a run dir with no such event (started before this fix).
+    try:
+        from cap_evolve import optimizer_config
+        from cap_evolve.specfile import spec_for_run
+        if not any('"ablation_resolved"' in ln
+                  for ln in (run_dir.events_path.read_text(encoding="utf-8").splitlines()
+                             if run_dir.events_path.exists() else [])):
+            run_dir.log_event("ablation_resolved",
+                              ablation=optimizer_config.resolve(spec_for_run(run_dir, Path(args.project))))
+    except Exception:  # noqa: BLE001 — provenance must never block a baseline
+        pass
+
     # The helper gate (cap_evolve.helper_gate), checked before the first rollout of the run: a gate that cannot
     # run (unreadable ids_file, missing fixtures file, an invalid helpers table) stops the run HERE, not after
     # the baseline was paid for; a run with helpers on and the gate off is warned about and logged.

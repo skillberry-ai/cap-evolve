@@ -6672,8 +6672,10 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     is spent, unless deliberately overridden.
 
     Pass ``spec`` (the run's resolved spec dict) so ``final.json["optimizer"]["ablation"]``
-    records which ablation switches produced this result (#1042); omitted, it resolves
-    to the stock defaults (env still wins).
+    records which ablation switches produced this result (#1042) — read from the
+    ``ablation_resolved`` event the baseline phase logs at run start when present (so a
+    ``CAPEVOLVE_*`` env change before finalize cannot misreport it), else a live
+    ``resolve(spec)`` (the stock defaults when ``spec`` is also omitted).
 
     ``finalize`` is the ONE place ``final.json`` is written, and every path that ever
     produces a sealed run goes through it — the deterministic ``finalize`` phase, and
@@ -6694,7 +6696,7 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
         result = evaluate_candidate(adapter, best_dir, run_dir=run_dir, split="test",
                                     n_trials=n_trials, ks=ks, tag="FINAL", _finalize=True)
     payload = {"test": result.to_dict(), "best_id": run_dir.best_id,
-               "optimizer": {"ablation": optimizer_config.resolve(spec)}}
+               "optimizer": {"ablation": optimizer_config.resolved_for_run(run_dir, spec)}}
     if reused:
         payload["seed_test_reused_from"] = reused["prior_run_dir"]
         run_dir.log_event("seed_test_reused", prior_run_dir=reused["prior_run_dir"],
