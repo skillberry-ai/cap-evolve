@@ -4,13 +4,13 @@
 # Kept flat (no inline maps) so the zero-dependency reader can parse it.
 
 # --- what to optimize -------------------------------------------------------
-capabilities: [system-prompt]            # (default: none, required) list of capability skills to optimize jointly
+capabilities: [system-prompt]            # (default: [] = no capability list passed to the optimizer) list of capability skills to optimize jointly
 #   (e.g. [system-prompt, tools] to optimize a prompt AND tools together)
 capability_path: seed_capability         # (default: seed_capability) the artifact dir (a copy is optimized)
-actions: [edit]                          # (default: [edit]) allowed edits (capability-specific)
+actions: [edit]                          # (no default: informational, not read by cap-evolve) allowed edits (capability-specific)
 
 # --- who proposes edits -----------------------------------------------------
-optimizer_skill: mock                    # (default: mock) optimizer NAME (resolved by run-optimizer via optimizers/registry.yaml)
+optimizer_skill: mock                    # (required) optimizer NAME (resolved by run-optimizer via optimizers/registry.yaml)
 optimizer_model: ""                      # (default: empty = the optimizer's own default) backend-specific (e.g. a claude model id)
 optimizer_max_turns: 0                   # integer >= 0 (default: 0); 0 = off; per-iteration WORK cap passed to the agent CLI
 #   (claude-code → --max-turns N), bounding the cost/work of each optimization step
@@ -43,9 +43,9 @@ target_model: ""                         # (default: empty = profile-agnostic) m
 target_profile_file: ""                  # (default: empty = built-in brief) path to a brief file
 
 # --- how to iterate ---------------------------------------------------------
-algorithm_skill: hill-climb              # (default: hill-climb) algorithms/<skill>: hill-climb | gepa | skillopt | agent-optimize (REQUIRES orchestration_mode: agent). evograph is deprecated -- use agent-optimize.
+algorithm_skill: hill-climb              # (required) algorithms/<skill>: hill-climb | gepa | skillopt | agent-optimize (REQUIRES orchestration_mode: agent). evograph is deprecated -- use agent-optimize.
 algorithm_focus: all                     # (default: all) hill-climb schedule: all | cyclic | hardest-first
-orchestration_mode: deterministic        # allowed: deterministic | agent (default: deterministic) deterministic (cap-evolve sequences the loop) | agent (the coding agent drives the loop via cap-evolve primitives, sealing with the finalize phase script)
+orchestration_mode: deterministic        # (default: deterministic) deterministic (cap-evolve sequences the loop) | agent (the coding agent drives the loop via cap-evolve primitives, sealing with the finalize phase script)
 memory_skill: md-files                   # (default: md-files) cross-iteration memory: md-files (LEDGER/JOURNAL/PROCESS/RUNMAP) | wiki (weakness-graph format, skills/memory/wiki/SKILL.md)
 
 # --- what context the optimizer gets (hill-climb | gepa | skillopt) ---------
@@ -64,7 +64,7 @@ capability_sources: []                   # (default: []) list of file paths
 #  cap-evolve's own per-rollout JSON. No config needed.)
 
 # --- data + splits ----------------------------------------------------------
-dataset_source: tasks.jsonl             # file/dir, or "adapter" to use tasks() (default: tasks.jsonl)
+dataset_source: tasks.jsonl              # (no default: read by your adapter; cap-evolve only records it) file/dir, or "adapter" to use tasks()
 split_seed: 0                            # integer (default: 0); seed for the split
 split_train: 0.5                         # fraction 0..1 (default: 0.5); the three fractions should sum to 1
 split_val: 0.25                          # fraction 0..1 (default: 0.25); the promotion rule is decided on val
@@ -96,7 +96,7 @@ stop_condition: ""           # (default: empty = none) agent-mode free-text halt
 # The promotion rule decides whether a candidate replaces the current best. gate_mode picks the
 # statistical test; promotion_rule (below) optionally swaps in a stricter two-stage rule.
 # Each key lists its allowed values and default; (default: X) is what you get when the key is absent.
-gate_mode: paired                        # allowed: paired | significant | strict | threshold | pareto | epsilon_constraint; (default: paired). paired (recommended: per-task paired SE, same tasks both sides — banks real 1-task gains) | significant (unpaired fallback) | strict | threshold | pareto (multi-objective, native in round.py's own --mode; hill-climb natively per-iteration) | epsilon_constraint (maximize reward subject to a hard ceiling on another metric, native in round.py's own --mode)
+gate_mode: paired                        # (default: paired) paired (recommended: per-task paired SE, same tasks both sides — banks real 1-task gains) | significant (unpaired fallback) | strict | threshold | pareto (multi-objective, native in round.py's own --mode; hill-climb natively per-iteration) | epsilon_constraint (maximize reward subject to a hard ceiling on another metric, native in round.py's own --mode)
 gate_k_se: 0.2                           # promotion bar in standard errors: accept if the val gain > k * SE; any number >= 0 (default: 0.2)
 # Optional measurement switches (hill-climb, skillopt, gepa). Every key below is OFF by default and
 # an absent key leaves behaviour exactly as before, except gate_footprint, which is ON by default.
@@ -130,8 +130,8 @@ gate_k_se: 0.2                           # promotion bar in standard errors: acc
 # missing_impute: -0.5          #   (default: -0.5) delta imputed for each missing pair by the tipping-point check
 # missing_retries: 2            #   (default: 2) attempts to re-run a missing cell
 # fault_attribution: true       # true | false (default: false). tag exceptions raised by the candidate's own code (innermost non-stdlib frame under its dir) as error_kind=candidate
-# ledger_noise_guard: true      # true | false (default: false). LEDGER.md: no causal broke/fixed below ledger_min_trials (default: 3) trials per task
-# ledger_min_trials: 3         # integer >= 1 (default: 3); trials per task needed before LEDGER.md names a causal broke/fixed
+# ledger_noise_guard: true      # true | false (default: false). LEDGER.md: no causal broke/fixed below ledger_min_trials trials per task
+# ledger_min_trials: 3        # integer >= 1 (default: 3); trials per task needed before LEDGER.md names a causal broke/fixed
 # hc_feedback_split: val        # auto | train | val (default: auto). hill-climb (legacy loop): the split the PROPOSER learns from. Default auto = train when
 #                               #   train and val differ (val rollouts sealed; each accepted champion run once on train,
 #                               #   |train| x num_trials rollouts), else val. val = the old loop. The gate is always val.

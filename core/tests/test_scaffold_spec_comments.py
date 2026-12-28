@@ -61,7 +61,9 @@ def test_every_active_scaffold_key_states_a_default():
         while j >= 0 and lines[j].startswith("#"):
             block.append(lines[j])
             j -= 1
-        assert any("(default" in b for b in block), f"{m.group(1)}: no '(default ...)' note"
+        # a required key, or one only the adapter reads, says so instead of inventing a default
+        assert any(t in b for b in block for t in ("(default", "(required", "(no default")), \
+            f"{m.group(1)}: no '(default ...)', '(required)' or '(no default ...)' note"
 
 
 def test_other_gate_keys_defaults_match_code(monkeypatch):
