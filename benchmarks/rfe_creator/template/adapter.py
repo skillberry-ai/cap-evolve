@@ -1,7 +1,7 @@
 """cap-evolve adapter for fullsend-ai/rfe-creator, scored by its own agent-eval-harness evals.
 
 One adapter for BOTH work-item types the ``rfe-speedrun`` pipeline handles: RFEs
-(``eval.yaml``, ``eval/dataset/cases``, 28 cases) and Initiatives (``eval-initiative.yaml``,
+(``eval.yaml``, ``eval/dataset/cases``, 29 cases) and Initiatives (``eval-initiative.yaml``,
 ``eval/initiative-dataset/cases``, 23 cases). Task ids carry the type: ``rfe-case-021-…``,
 ``initiative-case-022-…`` (no ``/``: cap-evolve names rollout files after the task id). Both pipelines share the skills under optimization, so a run
 over both catches an edit that helps one type and breaks the other.
@@ -195,8 +195,10 @@ def compose_reward(per_judge: dict, quality_judge: str, annotations: dict,
     penalty   KEY_CHECK_FACTOR per failed applicable KEY_CHECKS check, OTHER_CHECK_FACTOR per
               any other failed check (gate checks included).
     gate      GATE_FACTOR if any GATE_CHECKS judge failed, else 1.
-    A case with no quality value is scored on penalty x gate alone; a case with no value
-    anywhere scores 0 (it was not measured — the caller marks it errored).
+    The type's quality judge always runs (no ``if:`` in the config), so a missing or errored
+    value there means the judge itself failed, not that the case has nothing to score: the
+    caller (``score()``) marks that case ``errored``/unmeasured rather than scoring it on the
+    checks alone, which would otherwise read as a free ~1.0.
     """
     gate_failed = [g for g in GATE_CHECKS if _as01(per_judge.get(g)) == 0.0]
     ranges = ranges or {}
@@ -236,6 +238,7 @@ def format_feedback(per_judge: dict, quality_judge: str, annotations: dict, comp
         return f"{name} — {v:g}/{top:g}{many}"
 
     applicable = set(applicable_checks(annotations))
+    in_reward = {quality_judge, "revision_quality", *GATE_CHECKS, *BEHAVIOR_CHECKS}
     order = ([quality_judge, "revision_quality"] + list(GATE_CHECKS)
              + [c for c in BEHAVIOR_CHECKS if c in applicable]
              + [c for c in BEHAVIOR_CHECKS if c not in applicable])
@@ -250,7 +253,12 @@ def format_feedback(per_judge: dict, quality_judge: str, annotations: dict, comp
         rec = per_judge.get(name)
         if rec is None:
             continue
-        note = "" if name in applicable or name not in BEHAVIOR_CHECKS else " (not applicable to this case; not in the reward)"
+        if name not in in_reward:
+            note = " (not in the reward)"
+        elif name in BEHAVIOR_CHECKS and name not in applicable:
+            note = " (not applicable to this case; not in the reward)"
+        else:
+            note = ""
         body = str(rec.get("error") or rec.get("rationale") or "").strip()
         out.append(f"### {label(name, rec)}{note}\n{body}")
     return "\n\n".join(out)
@@ -409,6 +417,9 @@ class Adapter(CapabilityAdapter):
     # ---- scoring ---------------------------------------------------------
 
     def score(self, task: Task, rollout: Rollout) -> Score:
+        """``compose_reward`` on the harness's judge verdicts. ``raw.errored`` is set on an
+        infra failure, a reward-computation failure, or a case whose quality judge (always
+        on) has no usable value — never on applicable checks alone passing or failing."""
         if rollout.error:
             return Score(task_id=task.id, reward=0.0, feedback=f"infra error: {rollout.error}", n=0,
                          raw={"errored": True})
@@ -439,7 +450,10 @@ class Adapter(CapabilityAdapter):
             cfg = {}
         ranges = judge_ranges(cfg)
         reward, comp = compose_reward(per_judge, quality_judge, annotations, ranges)
-        unmeasured = comp["quality"] is None and comp["penalty"] is None
+        # The type's quality judge always runs: no usable value from it means it errored (or
+        # is missing), not that the case merely has nothing else to score. Scored on the
+        # checks alone, such a trial would read as a free ~1.0 and outrank every judged one.
+        unmeasured = _as01(per_judge.get(quality_judge)) is None
         metrics = [{"name": "reward", "value": reward, "direction": "higher", "primary": True}]
         for k in ("quality", "penalty", "gate"):
             if comp[k] is not None:
@@ -452,7 +466,6 @@ class Adapter(CapabilityAdapter):
                      feedback=format_feedback(per_judge, quality_judge, annotations, comp, ranges),
                      trial_rewards=[reward], metrics=metrics,
                      raw={"per_judge": optimizer_visible_judges(per_judge), "components": comp,
-                          "harness_reward": payload.get("reward"),
                           **({"errored": True} if unmeasured else {})})
 
     # ---- making the candidate live -----------------------------------------

@@ -36,6 +36,12 @@ the `parsec` local-shadow pattern:
   reward.
 - Only `<tier>/tasks.json` (ids + tags + provenance agent) is committed, same as every other
   bench here.
+- **Keeping `self_score_calibration` out of the quality judge depends on an open upstream PR.**
+  `self_score_calibration` is already excluded from the adapter's reward and feedback
+  (`DIAGNOSTIC_JUDGES`), but upstream's own calibration isolation —
+  [`fullsend-ai/rfe-creator#314`](https://github.com/fullsend-ai/rfe-creator/pull/314) — is
+  still **open**. `RFE_CREATOR_REF` tracks `main`, not that PR's head: CI must not pin to an
+  unmerged PR. Once #314 merges, drop this note and the matching comment in `utils/fetch_data.sh`.
 
 ## Tiers
 

@@ -258,6 +258,66 @@ def test_score_builds_with_hidden_diagnostic_metrics():
     assert {m["name"] for m in sc.metrics if m.get("optimizer_hidden")} == set(A.DIAGNOSTIC_JUDGES)
 
 
+def _fake_reward_run(per_judge, harness_reward=0.0):
+    """A stand-in for ``subprocess.run`` of ``agent_eval.harbor.reward``: writes the
+    ``judges.json`` ``score()`` reads, wherever ``--out-dir`` points."""
+    def fake_run(cmd, **kwargs):
+        out_dir = Path(cmd[cmd.index("--out-dir") + 1])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "judges.json").write_text(
+            json.dumps({"reward": harness_reward, "per_judge": per_judge}))
+        return types.SimpleNamespace(returncode=0, stderr="", stdout="")
+    return fake_run
+
+
+def test_score_marks_an_errored_quality_judge_unmeasured(tmp_path, monkeypatch):
+    # rfe_quality always runs (no ``if:``): no usable value from it means the judge
+    # errored, not that the case has nothing else to score. Drives score() end to end
+    # with a fake harness subprocess, all applicable checks passing.
+    case_dir = tmp_path / "case"
+    case_dir.mkdir()
+    cfg = tmp_path / "eval.yaml"
+    cfg.write_text(json.dumps({"judges": []}))
+    per_judge = {c: {"value": True, "rationale": "ok"} for c in A.GATE_CHECKS}
+    per_judge["rfe_quality"] = {"value": None, "error": "judge API error"}
+    monkeypatch.setattr(A.subprocess, "run", _fake_reward_run(per_judge))
+
+    task = A.Task(id="rfe-case-001-x", input={}, metadata={"type": "rfe", "annotations": {}})
+    ro = A.Rollout(task_id=task.id, output=str(case_dir), metadata={"config": str(cfg), "run_id": "r"})
+    sc = A.Adapter().score(task, ro)
+    assert (sc.raw or {}).get("errored") is True, sc.raw
+
+
+def test_score_raw_does_not_leak_the_harness_reward(tmp_path, monkeypatch):
+    # Score.raw is copied verbatim into the optimizer's trajectories/; the harness's own
+    # default reward (which averages every judge, self_score_calibration included) is not
+    # what cap-evolve optimizes and must not leak there.
+    case_dir = tmp_path / "case2"
+    case_dir.mkdir()
+    cfg = tmp_path / "eval2.yaml"
+    cfg.write_text(json.dumps({"judges": []}))
+    per_judge = {c: {"value": True, "rationale": "ok"} for c in A.GATE_CHECKS}
+    per_judge["rfe_quality"] = {"value": 8, "rationale": "q"}
+    monkeypatch.setattr(A.subprocess, "run", _fake_reward_run(per_judge, harness_reward=0.75))
+
+    task = A.Task(id="rfe-case-002-x", input={}, metadata={"type": "rfe", "annotations": {}})
+    ro = A.Rollout(task_id=task.id, output=str(case_dir), metadata={"config": str(cfg), "run_id": "r"})
+    sc = A.Adapter().score(task, ro)
+    assert "harness_reward" not in (sc.raw or {})
+
+
+def test_format_feedback_labels_a_judge_not_in_any_reward_tuple():
+    # a judge upstream defines that the adapter lists in no reward tuple (e.g. a newer
+    # config's needs_attention_source_recorded) must say so, or the optimizer chases it
+    # for nothing.
+    pj = _all_pass()
+    pj["needs_attention_source_recorded"] = {"value": False, "rationale": "x"}
+    assert "needs_attention_source_recorded" not in A.GATE_CHECKS + A.BEHAVIOR_CHECKS
+    _, comp = _reward(pj)
+    fb = A.format_feedback(pj, "rfe_quality", {}, comp, A.judge_ranges(NEW_CFG))
+    assert "### needs_attention_source_recorded — FAIL (not in the reward)" in fb
+
+
 def test_the_yaml_stand_in_does_not_leak_into_other_tests():
     # without PyYAML the stand-in exists only while the adapter is imported
     try:

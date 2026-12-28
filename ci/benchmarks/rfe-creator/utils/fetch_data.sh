@@ -12,13 +12,17 @@
 #
 # dest_dir defaults to $CAPEVOLVE_CI_CACHE/rfe-creator-src (or ~/.cache/capevolve-ci/…).
 # RFE_CREATOR_REF / AGENT_EVAL_HARNESS_REF pick a branch, tag or commit (default: main).
+# RFE_CREATOR_REF tracks main: keeping self_score_calibration out of the quality judge
+# depends on fullsend-ai/rfe-creator#314 (calibration isolation), which is still open. Do
+# not pin this to an unmerged PR head; once #314 merges to main this comment can go (see
+# ci/benchmarks/rfe-creator/README.md).
 #
 # What benchmarks/rfe_creator/template/adapter.py needs from the clone, done here once:
 #   - the RFE and Initiative pipelines bootstrapped (scripts/bootstrap.sh --type rfe and
 #     --type initiative): vendors the assess-rfe rubric into .context/assess-rfe/ and its
 #     scorer agents into .claude/ (the adapter refuses an unbootstrapped clone);
-#   - the architecture context (scripts/fetch-architecture-context.sh), which the
-#     feasibility review reads and architecture_context_used checks.
+#   - the architecture context (scripts/fetch-architecture-context.sh), which
+#     architecture_context_used checks (diagnostic only: never in the reward).
 # Requires git, curl and python3 with pyyaml (ci_setup.sh installs it first).
 #
 # On success, prints three lines to stdout:
