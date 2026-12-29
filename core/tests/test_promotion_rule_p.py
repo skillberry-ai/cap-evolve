@@ -316,14 +316,18 @@ def test_resume_reads_the_confirmation_measurement_under_p(tmp_path):
 
 
 def test_p_screens_the_unmasked_vector_where_the_footprint_gate_would_accept(tmp_path):
-    """#779's r1: a candidate that fixes tasks inside its footprint but breaks tasks outside it. The footprint-masked
-    gate accepts; rule P (unmasked) must not."""
+    """#779's r1: a candidate that fixes tasks inside its footprint but breaks tasks outside it.
+
+    Before the #755 fix, the footprint-masked gate accepted this candidate by default (its
+    prose hunk, naming no code symbol, was silently under-masked); rule P (unmasked) still
+    rejected it. Now the default footprint ALSO abandons on that unlocalizable content and
+    rejects — both paths reject, and rule P's unmasked statistics stay the reference."""
     sys.path.insert(0, str(Path(__file__).parent))
     import test_paper_mode_switches as pm
     masked_dir = tmp_path / "m"
     masked_dir.mkdir()
     _, step_masked = pm._step(masked_dir, pm._R1_SEED, pm._R1_CAND)
-    assert step_masked["accepted"] is True                                  # today's default
+    assert step_masked["accepted"] is False     # the #755 fix: default footprint now falls back too
     p_dir = tmp_path / "p"
     p_dir.mkdir()
     run_dir, step = pm._step(p_dir, pm._R1_SEED, pm._R1_CAND,

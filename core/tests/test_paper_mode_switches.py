@@ -1,9 +1,16 @@
 """Paper-mode measurement switches (#755 footprint, #758 coverage/errored trials, #759 confirmation).
 
-Each switch is OPT-IN and the default behaviour is unchanged; these tests pin both halves:
+Each remaining switch (``gate_coverage``, ``errored_trial_policy``) is OPT-IN and its default
+behaviour is unchanged; those tests pin both halves:
 
-  * the DEFAULT still masks / still drops / still pools (so main's results stay reproducible), and
+  * the DEFAULT still drops / still pools (so main's results stay reproducible), and
   * the new key changes exactly that behaviour and is recorded on the step.
+
+``gate_footprint`` is the one exception: issue #755 found that the DEFAULT (masking) could
+accept a net-negative candidate whenever a hunk named no code symbol (prose/policy content),
+so the footprint logic itself was fixed to abandon (fall back to the full vector) on exactly
+that content instead of silently under-masking. ``gate_footprint: false`` still forces the
+full vector unconditionally and is unaffected.
 
 Reproductions r1 (footprint masking accepts a net-negative candidate) and r2 (candidate crashes and
 marginal-only coverage) come from an offline audit of recorded runs.
@@ -106,12 +113,22 @@ _R1_SEED = {"pass": SEED_PASS, "refund": CAND_FIXES}
 _R1_CAND = {"pass": [t for t in SEED_PASS if t not in CAND_BREAKS] + CAND_FIXES, "refund": CAND_FIXES}
 
 
-def test_default_footprint_masks_and_accepts_a_net_negative_candidate(tmp_path):
-    """Pins the audited DEFAULT (D01): unchanged unless a key is set."""
+def test_default_footprint_falls_back_and_rejects_a_net_negative_candidate(tmp_path):
+    """Issue #755 fix: previously pinned the audited DEFAULT (D01) — the footprint-masked
+    gate accepted this net-negative candidate because ``_R1_CAND``'s prose edit (in
+    ``prompt.md``, breaking ``CAND_BREAKS``) names no code symbol, and the OLD footprint
+    logic silently dropped that hunk's reach instead of recognizing it as unlocalizable.
+
+    Now a changed line naming no surface and sitting outside any enclosing definition marks
+    the WHOLE diff unlocalizable (``footprint.touched_symbols``), so ``footprint.footprint``
+    returns ``None`` and the gate falls back to the full vector — same as explicit
+    ``gate_footprint: false`` (see ``test_gate_footprint_false_gates_on_the_full_vector``
+    just below, which this now matches by default)."""
     run_dir, step = _step(tmp_path, _R1_SEED, _R1_CAND)
-    assert step["accepted"] is True
+    assert step["accepted"] is False
     ev = _step_event(run_dir)
-    assert ev["delta_full"] < 0 < ev["delta_masked"]
+    assert ev["delta_full"] < 0
+    assert ev["delta_masked"] == ev["delta_full"]     # no footprint established: masked == full
 
 
 def test_gate_footprint_false_gates_on_the_full_vector(tmp_path):
