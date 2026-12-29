@@ -806,6 +806,18 @@ def _propose_round(k, window, round_index, *, params, adapter, run_dir, evaluato
     from . import capability_scope
     for cid in diffs:
         capability_scope.log_violations(run_dir, cid, ctx.capabilities, incumbent_dir, workdirs[cid])
+    # A hard lock (protected_paths, no owning capability): a proposal that changed one is dropped
+    # before it is ever scored, same discipline run_step's own content-hash seal gives hill-climb's
+    # one-candidate-per-turn proposals. HC-2 has no gap between the optimizer call and this diff (it
+    # is one synchronous Python call, not act.py's separate propose/probe/commit invocations), so a
+    # live diff against protected_patterns gives the same guarantee without a manifest to write.
+    if ctx.protected_patterns:
+        for cid in list(diffs):
+            hit = capability_scope.changed_protected(incumbent_dir, workdirs[cid], ctx.protected_patterns)
+            if hit:
+                run_dir.log_event("protected_paths_refused", candidate=cid, parent=incumbent_id, files=hit)
+                dropped[cid] = f"changed {len(hit)} protected file(s) (sealed by protected_paths): " + ", ".join(hit[:10])
+                del diffs[cid]
     # The helper gate (cap_evolve.helper_gate), before the round pays for any rollout: a proposal whose helper
     # scripts are refused is dropped, like an empty or duplicate diff, and never enters the round.
     from . import helper_gate
