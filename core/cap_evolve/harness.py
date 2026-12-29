@@ -2782,14 +2782,34 @@ def _classify_moves(par: dict, cand: dict, par_se: dict, cand_se: dict,
             "unresolved": unresolved, "values": values}
 
 
+def _fmt_ids(ids: list | None, limit: int, empty: str = "") -> str:
+    """Join the first ``limit`` ids, with a ``+N more`` marker when the list runs past
+    ``limit`` -- so a cut list never reads as the WHOLE list (#1065)."""
+    ids = ids or []
+    text = ", ".join(str(t) for t in ids[:limit])
+    if len(ids) > limit:
+        more = f"+{len(ids) - limit} more"
+        text = f"{text}, {more}" if text else more
+    return text or empty
+
+
 def _fmt_moves(impact: dict, key: str, limit: int, empty: str = "") -> str:
-    """``task (0.70→0.32), …`` for one of ``impact``'s mover lists, ``empty`` when it has none."""
+    """``task (0.70→0.32), …`` for one of ``impact``'s mover lists, ``empty`` when it has none.
+
+    Appends a ``+N more`` marker when the list runs past ``limit``, same as ``_fmt_ids``
+    (#1065): both are the single place the ledger and the journal RESULT line cut a
+    mover list down for display, so the marker lives here once for every caller."""
     vals = impact.get("values") or {}
+    items = impact.get(key) or []
     out = []
-    for t in (impact.get(key) or [])[:limit]:
+    for t in items[:limit]:
         v = vals.get(t)
         out.append(f"{t} ({v[0]:.2f}→{v[1]:.2f})" if v else str(t))
-    return ", ".join(out) or empty
+    text = ", ".join(out)
+    if len(items) > limit:
+        more = f"+{len(items) - limit} more"
+        text = f"{text}, {more}" if text else more
+    return text or empty
 
 
 def movement(parent_per_task, cand_per_task) -> dict:
@@ -3004,11 +3024,11 @@ def _build_ledger(workdir: Path, run_dir: RunDir) -> None:
             imp = {}
         else:
             imp = imp or {}
-            broke = "{" + ", ".join(str(t) for t in (imp.get("broke") or [])[:20]) + "}"
-            fixed = "{" + ", ".join(str(t) for t in (imp.get("fixed") or [])[:20]) + "}"
+            broke = "{" + _fmt_ids(imp.get("broke"), 20) + "}"
+            fixed = "{" + _fmt_ids(imp.get("fixed"), 20) + "}"
             regr = "{" + _fmt_moves(imp, "regressed", 20) + "}"
             impr = "{" + _fmt_moves(imp, "improved", 20) + "}"
-            unres = "{" + ", ".join(str(t) for t in (imp.get("unresolved") or [])[:20]) + "}"
+            unres = "{" + _fmt_ids(imp.get("unresolved"), 20) + "}"
         if imp.get("causal") is False:
             # Too few draws per task to call a move causal: counts against the null expectation only.
             broke = fixed = regr = impr = "n/a"
@@ -3065,9 +3085,16 @@ _INDEX_HEADLINE_MAX = 120
 _INDEX_READ_LAST = 3
 
 
+_STAMP_MORE_RE = re.compile(r"^\+(\d+) more$")
+
+
 def _stamp_count(result_line: str, key: str) -> str | None:
     """Number of task ids in a RESULT line's ``key={...}`` list: "0" for "—" (empty), "unknown"
-    when there was no per-task comparison, "n/a" for "n/a ...", None when the key is absent."""
+    when there was no per-task comparison, "n/a" for "n/a ...", None when the key is absent.
+
+    A list ``_fmt_ids``/``_fmt_moves`` cut for display (#1065) ends in a trailing ``+N more``
+    token -- itself comma-separated, so a plain token count would undercount by treating it
+    as one more id instead of N uncounted ones."""
     m = re.search(r"\b" + key + r"=\{([^}]*)\}", result_line)
     if not m:
         return None
@@ -3078,7 +3105,12 @@ def _stamp_count(result_line: str, key: str) -> str | None:
         return "n/a"
     if body == "unknown":
         return "unknown"
-    return str(len([t for t in body.split(",") if t.strip()]))
+    tokens = [t.strip() for t in body.split(",") if t.strip()]
+    count = 0
+    for t in tokens:
+        more = _STAMP_MORE_RE.match(t)
+        count += int(more.group(1)) if more else 1
+    return str(count)
 
 
 def _journal_index(text: str) -> str:
@@ -3215,11 +3247,11 @@ def _reconcile_journal(workdir: Path, run_dir: RunDir, cid: str, *,
     # "—" is an empty list; with no per-task comparison at all (one side has no rollouts, or a
     # rejected candidate under train feedback) the lists are UNKNOWN, and must not read as empty.
     none = "—" if impact else "unknown"
-    broke = ", ".join(str(t) for t in (impact.get("broke") or [])[:30]) or none
-    fixed = ", ".join(str(t) for t in (impact.get("fixed") or [])[:30]) or none
+    broke = _fmt_ids(impact.get("broke"), 30, none)
+    fixed = _fmt_ids(impact.get("fixed"), 30, none)
     regr = _fmt_moves(impact, "regressed", 30, none)
     impr = _fmt_moves(impact, "improved", 30, none)
-    unres = ", ".join(str(t) for t in (impact.get("unresolved") or [])[:30]) or none
+    unres = _fmt_ids(impact.get("unresolved"), 30, none)
     if impact.get("causal") is False:
         broke = fixed = regr = impr = "n/a (too few trials per task for a causal claim)"
         unres = (f"{impact['n_flips']} tasks differ vs ~{impact['null_flips']:.0f} expected from "
