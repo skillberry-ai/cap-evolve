@@ -89,6 +89,14 @@ All notable changes to cap-evolve are documented here. The format follows
   decision, changes the adapter contract for every benchmark): scoring a non-infrastructure exception as
   reward 0 / tagging it `error_kind: infra` vs `candidate` by default — `adapter.py`'s contract that `Rollout.error`
   is for infrastructure failures only is unchanged.
+- **Remaining #758/D04 callers closed:** `grow.py` (re-gating a provisional candidate at the pooled n),
+  `skills/phases/gate/scripts/run.py` (rollout mode), and `measure.py` (the final seed-vs-best report) all
+  still passed the candidate's/pooled's own marginal coverage to `gate.decide`. All three now gate on
+  `harness.joint_coverage` against the run's planned/frozen val ids and report `n_dropped_pairs`
+  alongside the verdict, the same discipline `run_step`/`gepa.py`/`gate_check.py` already had.
+  `gate_check.py`'s own `planned=frozen_ids or None` additionally stopped falling back to the union of
+  attempted ids when the frozen split was empty — `joint_coverage`/`n_dropped_pairs` already read an empty
+  `planned` correctly, so `frozen_ids` is passed as-is.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters

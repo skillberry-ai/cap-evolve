@@ -246,8 +246,13 @@ def main(argv=None) -> int:
     # fall on different tasks. min(marginal, marginal) cannot see that; `harness.joint_coverage`
     # can, and is never more lenient than that old min().
     frozen_ids = {str(i) for i in (run_dir.read_splits().ids("val") or [])}
-    frozen_coverage = harness.joint_coverage(cur, cand, planned=frozen_ids or None)
-    n_dropped = harness.n_dropped_pairs(cur, cand, planned=frozen_ids or None)
+    # `joint_coverage`/`n_dropped_pairs` already read an EMPTY `planned` as "nothing to cover,
+    # trivially 1.0 / 0 dropped" (no frozen split recorded -> nothing to be decimated against),
+    # so `frozen_ids` is passed as-is. The old `frozen_ids or None` instead fell back to the
+    # UNION OF ATTEMPTED ids whenever the frozen split was empty, which can read a genuinely
+    # partial pair as fully covered.
+    frozen_coverage = harness.joint_coverage(cur, cand, planned=frozen_ids)
+    n_dropped = harness.n_dropped_pairs(cur, cand, planned=frozen_ids)
     cand_ids = {str(pt.get("task_id")) for pt in (cand.per_task or []) if has_valid_trials(pt)}
     missing_from_frozen_val = sorted(frozen_ids - cand_ids)
 

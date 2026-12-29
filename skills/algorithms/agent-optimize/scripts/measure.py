@@ -95,7 +95,7 @@ def _rescore_status(n: int) -> str:
 
 
 def _compare(seed: SplitResult | None, best: SplitResult | None, *, split: str,
-             k_se: float, mode: str) -> dict:
+             k_se: float, mode: str, planned=None) -> dict:
     """Paired delta + the gate decision on one split. Gate is only meaningful on val."""
     row = {"split": split, "seed": _num(seed), "best": _num(best)}
     if seed is None or best is None:
@@ -124,9 +124,15 @@ def _compare(seed: SplitResult | None, best: SplitResult | None, *, split: str,
                                        "2*SE of its own per-task measurement; smaller movers "
                                        "are in `unresolved` and are not evidence either way"}
     if split == "val":
+        # Issue #758 (D04): gate on the JOINT paired coverage against the frozen val split
+        # (`planned`), not `best.coverage` (the candidate's own marginal n_scored/n_tasks) --
+        # this report must never show "accept" where the real gate (`harness.run_step`) would
+        # have read `indecisive`.
+        jcov = harness.joint_coverage(seed, best, planned)
+        row["n_dropped_pairs"] = harness.n_dropped_pairs(seed, best, planned)
         d = decide(seed.reward, best.reward, split="val", mode=mode, k_se=k_se,
                    candidate_stderr=best.stderr, current_stderr=seed.stderr,
-                   paired_deltas=deltas, coverage=best.coverage)
+                   paired_deltas=deltas, coverage=jcov)
         row["gate"] = d.to_dict()
     else:
         row["gate"] = {"note": f"no gate on {split}: acceptance is val-only "
@@ -264,7 +270,7 @@ def main(argv=None) -> int:
     else:
         seed_val = harness.split_result_from_rollouts(run_dir, "seed", "val")
         best_val = harness.split_result_from_rollouts(run_dir, best_id, "val")
-        rows.append(_compare(seed_val, best_val, split="val", k_se=k_se, mode=mode))
+        rows.append(_compare(seed_val, best_val, split="val", k_se=k_se, mode=mode, planned=va))
 
     # ---- train: only when it adds information -------------------------------
     do_train = args.train == "on" or (args.train == "auto" and tr and tr != va)
