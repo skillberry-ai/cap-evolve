@@ -405,6 +405,81 @@ def _val_of(cid: str, candidates: list[dict], lineage: dict[str, str | None]) ->
     return None
 
 
+# ---- system-aware merge ELIGIBILITY, as a reusable rule (#638) ------------
+#
+# The single formalization of GEPA's (arXiv:2507.19457) merge-disjointness criterion:
+# two candidates are merge-eligible at a common ancestor iff EACH improved a non-empty,
+# DISJOINT set of val tasks relative to it. agent-optimize (round.py's ``mergeable_pairs``,
+# merge.py) shares this instead of keeping its own notion of "disjoint" -- see each
+# caller's wiring for why a module-level (file/function) fallback still applies when no
+# per-task evidence exists for one side.
+
+def ancestors_dag(cid: str, parents_of: dict[str, list[str] | None]) -> list[str]:
+    """Nearest-first BFS ancestor ids of ``cid`` over a DAG where a node may have 2+ parents
+    (a merge node) -- the multi-parent generalization of ``_ancestors`` above (which assumes
+    one parent per id) for callers whose candidate graph allows merges, e.g. agent-optimize's
+    ``graph.jsonl`` (``cap_evolve.graph.build_dag``)."""
+    out, seen, frontier = [], set(), [cid]
+    while frontier:
+        nxt = []
+        for cur in frontier:
+            if cur in seen or cur is None:
+                continue
+            seen.add(cur)
+            out.append(cur)
+            nxt.extend(p for p in (parents_of.get(cur) or []) if p not in seen)
+        frontier = nxt
+    return out
+
+
+def common_ancestor_dag(a: str, b: str, parents_of: dict[str, list[str] | None]) -> str | None:
+    """Nearest common ancestor of ``a``/``b`` in a (possibly multi-parent) candidate DAG: the
+    first id in ``a``'s BFS ancestor order that is also an ancestor of ``b``. Mirrors
+    ``_find_merge_pair``'s single-parent lineage walk above, generalized to DAG nodes with
+    2+ parents (merges of merges). ``None`` when the two share no recorded ancestor."""
+    anc_b = set(ancestors_dag(b, parents_of))
+    for anc in ancestors_dag(a, parents_of):
+        if anc in anc_b and anc not in (a, b):
+            return anc
+    return None
+
+
+def task_disjoint_merge_check(run_dir, a: str, b: str, ancestor: str, split: str = "val") -> dict:
+    """GEPA's System-aware Merge eligibility (arXiv:2507.19457): ``a``/``b`` are merge-eligible
+    at ``ancestor`` iff EACH improved a non-empty, DISJOINT set of val tasks relative to it --
+    stricter than "touched different files/functions" (module-level), which is this project's
+    pre-existing fallback for when no per-task evidence exists (see each caller's module-check
+    fallback, e.g. ``merge_search.is_mergeable``).
+
+    "Improved" is ``harness.movement``'s ``fixed`` union ``improved`` for ``a``/``b`` vs
+    ``ancestor`` -- built from each side's ALREADY-RECORDED val rollouts (``screen.py``'s
+    subset evaluations count: they are real val rollouts, just not the full split), so this
+    costs no new evaluation.
+
+    Returns ``{"eligible": bool, "rule": "task_disjoint", "ancestor": ..., "improved_a": [...],
+    "improved_b": [...], "overlap": [...], "reason": ...}``. When either side shares NO
+    validly-measured task with ``ancestor`` there is nothing to classify from, and the caller
+    MUST fall back to the module-level check rather than treat this as "nothing in common ->
+    allow": returns ``{"eligible": None, "rule": "no_task_data", "ancestor": ancestor}``.
+    """
+    anc_val = split_result_from_rollouts(run_dir, ancestor, split)
+    a_val = split_result_from_rollouts(run_dir, a, split)
+    b_val = split_result_from_rollouts(run_dir, b, split)
+    mv_a = movement(anc_val.per_task, a_val.per_task)
+    mv_b = movement(anc_val.per_task, b_val.per_task)
+    if mv_a["n_shared"] == 0 or mv_b["n_shared"] == 0:
+        return {"eligible": None, "rule": "no_task_data", "ancestor": ancestor}
+    imp_a = sorted(set(mv_a["fixed"]) | set(mv_a["improved"]))
+    imp_b = sorted(set(mv_b["fixed"]) | set(mv_b["improved"]))
+    overlap = sorted(set(imp_a) & set(imp_b))
+    eligible = bool(imp_a) and bool(imp_b) and not overlap
+    reason = ("each lineage improved a disjoint, non-empty set of val tasks" if eligible
+             else f"improved task sets overlap on {overlap}" if overlap
+             else "one or both lineages improved no val task relative to the ancestor")
+    return {"eligible": eligible, "rule": "task_disjoint", "ancestor": ancestor,
+            "improved_a": imp_a, "improved_b": imp_b, "overlap": overlap, "reason": reason}
+
+
 def _build_merge(ancestor_dir: Path, a_dir: Path, b_dir: Path, dst: Path) -> dict:
     """Component-wise merge: start from the ancestor, then for each component take
     whichever descendant CHANGED it relative to the ancestor.

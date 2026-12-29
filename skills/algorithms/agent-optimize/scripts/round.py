@@ -689,38 +689,66 @@ def dominated_siblings(base_dir: Path, work: Path, tags: list[str]) -> dict[str,
             } if len(tags) >= 2 else {}
 
 
+def _parents_of_for_round(run_dir, survivors: list[str], best: str) -> dict[str, list[str]]:
+    """``{id: [parent_ids]}`` over the WHOLE known graph, survivors' freshest record (in-memory
+    ``_recorded_parents``, which may not be in ``graph.jsonl`` yet at the point #630's budget
+    check calls this, before this round's own nodes are appended) laid over the persisted DAG.
+    """
+    from cap_evolve import graph as graph_mod
+
+    parents_of = {nid: (n.get("parents") or []) for nid, n in graph_mod.build_dag(run_dir).items()}
+    for t in survivors:
+        parents_of[t] = _recorded_parents(run_dir, t, best) or [best]
+    return parents_of
+
+
 def mergeable_pairs(run_dir, plan: dict, survivors: list[str], best: str,
                     md_blocks: bool | None = None) -> tuple[list, list]:
-    """(pairs merge_stage tries to build, pairs it skips as structurally conflicting).
+    """(pairs merge_stage tries to build, pairs it skips as not merge-eligible).
 
     The ONE definition of "a merge applied this round", shared by merge_stage and #630's
     --no-merge budget, so the budget can never count a pair the merge stage would not try.
 
-    Disjointness is GEPA's Appendix D mergeable-ness check (``merge_search.is_mergeable``):
-    two siblings are attempted iff, for every module (file / per-function block — see that
-    function), at most one of them diverged from the round's parent ``best`` (their common
-    ancestor). This replaced an earlier same-diagnose-cluster heuristic that skipped siblings
-    sharing a cluster WITHOUT ever looking at their files — the common real case (two children
-    of one parent fixing the same cluster via different, disjoint files/components) was never
-    even attempted under that heuristic (#684 item 4's confirmed gap).
+    Eligibility is GEPA's (arXiv:2507.19457) System-aware Merge rule, formalized once in
+    ``cap_evolve.gepa.task_disjoint_merge_check`` (#638) and shared rather than reimplemented
+    here: two siblings are eligible iff they share a common ancestor in the candidate DAG
+    (``cap_evolve.gepa.common_ancestor_dag`` over ``graph.jsonl`` — usually the round's parent
+    ``best``, but NOT always: ``--dag-parallel`` lets two siblings record different parents) AND
+    each improved a non-empty, DISJOINT set of val tasks relative to it (already-recorded
+    rollouts, screen subsets included — no new eval cost). When neither side has per-task
+    evidence against the ancestor (``rule: "no_task_data"``), this falls back to the project's
+    pre-existing module-level check (``merge_search.is_mergeable``, GEPA's Appendix D structural
+    check: at most one side diverged from the ancestor per file/function block) — never silently
+    "allow": the rule actually used is recorded on every pair, eligible or not (#684 item 4's
+    gap this module-fallback already closed: an earlier same-diagnose-cluster heuristic skipped
+    siblings sharing a cluster WITHOUT ever looking at their files or tasks).
     """
     import itertools
 
     import merge_search
+    from cap_evolve import gepa
 
-    base_dir = run_dir.candidate_dir(best)
     work = run_dir.root / "work"
+    parents_of = _parents_of_for_round(run_dir, survivors, best)
     pairs, skipped = [], []
     for a, b in itertools.combinations(sorted(survivors), 2):
         ca, cb = set(cluster_ids_for(run_dir, plan, a)), set(cluster_ids_for(run_dir, plan, b))
-        check = merge_search.is_mergeable(work / a, work / b, base_dir, md_blocks=md_blocks)
-        if not check["mergeable"]:
-            skipped.append({"pair": [a, b], "reason": "both independently diverged from the "
-                            f"round parent {best!r} on the same module(s) — a real edit "
-                            "collision, not a complementary pair",
-                            "conflicts": check["conflicts"]})
+        ancestor = gepa.common_ancestor_dag(a, b, parents_of) or best
+        verdict = gepa.task_disjoint_merge_check(run_dir, a, b, ancestor)
+        if verdict["eligible"] is None:  # no per-task evidence on one/both sides -> module fallback
+            check = merge_search.is_mergeable(work / a, work / b, run_dir.candidate_dir(ancestor),
+                                              md_blocks=md_blocks)
+            verdict = {"eligible": check["mergeable"], "rule": "module_fallback",
+                      "ancestor": ancestor, "conflicts": check["conflicts"]}
+        if not verdict["eligible"]:
+            skipped.append({"pair": [a, b], "rule": verdict["rule"], "ancestor": verdict["ancestor"],
+                            "reason": verdict.get("reason") or
+                            (f"both independently diverged from common ancestor {ancestor!r} on "
+                             "the same module(s) — a real edit collision, not a complementary pair"),
+                            **({"conflicts": verdict["conflicts"]} if "conflicts" in verdict else {}),
+                            **({"overlap": verdict["overlap"]} if "overlap" in verdict else {})})
         else:
-            pairs.append((a, b, ca, cb))
+            pairs.append((a, b, ca, cb, verdict))
     return pairs, skipped
 
 
@@ -738,7 +766,7 @@ def merge_stage(run_dir, project: Path, best: str, survivors: list[str], plan: d
     screens = {t: latest_screen(run_dir, t) for t in survivors}
     merges = []
     pairs, skipped = mergeable_pairs(run_dir, plan, survivors, best, md_blocks)
-    for a, b, ca, cb in pairs:
+    for a, b, ca, cb, verdict in pairs:
         tag = f"merge_{a}_{b}"
         built = merge_mod.build_merge_dir(base_dir, work / a, work / b, work / tag,
                                           md_blocks=md_blocks)
@@ -762,11 +790,16 @@ def merge_stage(run_dir, project: Path, best: str, survivors: list[str], plan: d
         rationale = (f"pairwise merge of screen survivors {a} + {b}: union of both parents' "
                      f"screened tasks {union} + {len(canary)} fresh whole-suite regression "
                      f"canaries {canary} the parent passes")
+        # #638: the eligibility rule actually used (task_disjoint vs module_fallback), its
+        # common ancestor, and — for task_disjoint — each side's improved-task evidence, so a
+        # reader can audit WHY this pair was offered without re-deriving it from rollouts.
         graph.append_node(run_dir, node_id=tag, parents=[a, b], status="proposed",
                           edit_kind="merge", cluster_ids=sorted(ca | cb), gate={},
-                          note=rationale, merged_files=built["three_way_merged"])
+                          note=rationale, merged_files=built["three_way_merged"],
+                          merge_eligibility=verdict)
         merges.append({"tag": tag, "parents": [a, b], "ids": sorted(set(union) | set(canary)),
-                       "rationale": rationale, "cluster_ids": sorted(ca | cb)})
+                       "rationale": rationale, "cluster_ids": sorted(ca | cb),
+                       "merge_eligibility": verdict})
 
     with ThreadPoolExecutor(max_workers=max(1, max_parallel)) as pool:
         results = list(pool.map(
@@ -1387,7 +1420,7 @@ def _main(argv=None) -> int:
     # so the screen budget above and this one never charge the same round twice.)
     merge_applies = len(survivors) >= 2 and all(screened_by_tag[t] for t in survivors)
     MD_BLOCKS = mdblocks.enabled(spec)  # #709 ablation: merge.md_blocks / CAPEVOLVE_MD_BLOCKS
-    eligible_pairs = ([[a, b] for a, b, _, _ in mergeable_pairs(run_dir, plan, survivors, best, MD_BLOCKS)[0]]
+    eligible_pairs = ([[a, b] for a, b, _, _, _ in mergeable_pairs(run_dir, plan, survivors, best, MD_BLOCKS)[0]]
                       if merge_applies else [])
     MERGE_SKIP = None
     if args.no_merge and eligible_pairs:
