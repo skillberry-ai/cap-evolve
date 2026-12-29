@@ -182,6 +182,10 @@ mkdir -p "$OUT/optimized"
 # spreadsheetbench's gold_separate_from_agent_mount is: record.py folds it into the
 # published record so a result can be attributed to a benchmark version.
 if [ -n "${BENCH_SOURCE_SHA:-}" ]; then printf '%s' "$BENCH_SOURCE_SHA" > "$OUT/bench_source_sha"; fi
+# Whether BENCH_SOURCE_SHA was actually checked against the pinned commit/hash, or a *_REF
+# override made that check meaningless (a deliberately-tested newer ref) — without this, an
+# overridden run's record would look exactly like a verified-pinned one.
+if [ -n "${BENCH_SOURCE_VERIFIED:-}" ]; then printf '%s' "$BENCH_SOURCE_VERIFIED" > "$OUT/bench_source_verified"; fi
 
 [ -f "$BASE/tasks.json" ] || { echo "::warning::no tasks.json for $BENCH/$TIER — nothing to run"; echo "## ${TIER^} suite — $BENCH" > "$OUT/report.md"; echo "(no tasks defined for this tier)" >> "$OUT/report.md"; exit 0; }
 

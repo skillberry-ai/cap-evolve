@@ -137,6 +137,13 @@ def main(argv: list[str]) -> int:
         source_sha = Path(ns.runmeta).parent / "bench_source_sha"
         if "bench_source_sha" not in runmeta and source_sha.is_file():
             runmeta["bench_source_sha"] = source_sha.read_text(encoding="utf-8").strip()
+        # Whether bench_source_sha was actually checked against the pin, or a *_REF override
+        # made that check meaningless (review of #513: without this an overridden run's record
+        # is indistinguishable from a verified-pinned one). Absent for a leg with no source
+        # (bench_source_sha absent too), present (true/false) for every pinned leg.
+        source_verified = Path(ns.runmeta).parent / "bench_source_verified"
+        if "bench_source_verified" not in runmeta and source_verified.is_file():
+            runmeta["bench_source_verified"] = source_verified.read_text(encoding="utf-8").strip() == "true"
         steps_path = Path(ns.steps) if ns.steps else None
         rec = build_record(Path(ns.metrics), runmeta, steps_path, has_ui=ns.has_ui)
         if ns.report_url:

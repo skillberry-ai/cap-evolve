@@ -201,7 +201,8 @@ case "$BENCH" in
     pin_checkout "$CACHE/tau2-bench" https://github.com/sierra-research/tau2-bench "$TAU2_BENCH_REF" tau2-bench \
       || { echo "::error:: tau2-bench checkout failed"; exit 1; }
     uv pip install -p "$CAPEVOLVE_PY" -q $IDX -e "$CACHE/tau2-bench"
-    BENCH_SOURCE_SHA="$(git -C "$CACHE/tau2-bench" rev-parse HEAD)" ;;
+    BENCH_SOURCE_SHA="$(git -C "$CACHE/tau2-bench" rev-parse HEAD)"
+    [ "$TAU2_BENCH_REF" = "$TAU2_BENCH_REF_DEFAULT" ] && BENCH_SOURCE_VERIFIED=true || BENCH_SOURCE_VERIFIED=false ;;
   tau2_sierra|tau2_sierra_blackbox)
     # The two DELIVERY ARMS (direct / blackbox) of benchmarks/tau2/examples/sierra_airline, on vanilla
     # sierra-research tau2 — a DIFFERENT checkout from the `tau2` leg above (that leg pins its own,
@@ -241,6 +242,9 @@ case "$BENCH" in
     "$CAPEVOLVE_PY" -c "import tau2; print('tau2 (sierra) OK')"
     echo "tau2-bench @ $TAU2_REF (= TAU2_REFERENCE_SHA)"
     BENCH_SOURCE_SHA="$TAU2_REF"
+    # No override env var exists for this pin (TAU2_REFERENCE_SHA is read from the committed
+    # example setup.sh files above, not from the environment), so it is always verified.
+    BENCH_SOURCE_VERIFIED=true
     if [ "$BENCH" = "tau2_sierra_blackbox" ]; then
       # Put the stack's clones in the CACHE, not the checkout. blackbox_env defaults its vendor dir
       # to <repo>/vendor, and actions/checkout wipes untracked files in the workspace — so the
@@ -280,7 +284,8 @@ PYEOF
     export GIT_LFS_SKIP_SMUDGE=1
     pin_checkout "$CACHE/skillsbench-src" https://github.com/benchflow-ai/skillsbench "$SKILLSBENCH_REF" skillsbench \
       || { echo "::error:: skillsbench checkout failed"; exit 1; }
-    BENCH_SOURCE_SHA="$(git -C "$CACHE/skillsbench-src" rev-parse HEAD)" ;;
+    BENCH_SOURCE_SHA="$(git -C "$CACHE/skillsbench-src" rev-parse HEAD)"
+    [ "$SKILLSBENCH_REF" = "$SKILLSBENCH_REF_DEFAULT" ] && BENCH_SOURCE_VERIFIED=true || BENCH_SOURCE_VERIFIED=false ;;
   spreadsheetbench)
     uv pip install -p "$CAPEVOLVE_PY" -q $IDX pandas openpyxl docker tornado requests
     command -v docker >/dev/null && docker info >/dev/null 2>&1 || {
@@ -298,7 +303,8 @@ PYEOF
       full_verified) SB_VARIANT="verified_400" ;;
     esac
     SPREADSHEETBENCH_DATA_DIR="$(SPREADSHEETBENCH_VARIANT="$SB_VARIANT" "$REPO/ci/benchmarks/spreadsheetbench/fetch_data.sh" "$CACHE/spreadsheetbench-data")"
-    BENCH_SOURCE_SHA="$(cat "$SPREADSHEETBENCH_DATA_DIR.sha256" 2>/dev/null || echo unknown)" ;;
+    BENCH_SOURCE_SHA="$(cat "$SPREADSHEETBENCH_DATA_DIR.sha256" 2>/dev/null || echo unknown)"
+    BENCH_SOURCE_VERIFIED="$(cat "$SPREADSHEETBENCH_DATA_DIR.verified" 2>/dev/null || echo false)" ;;
   rfe-creator)
     # Clones fullsend-ai/rfe-creator + fullsend-ai/agent-eval-harness (rfe-creator is public
     # but unlicensed — see run_suite.sh's rfe-creator arm) and bootstraps rfe-creator for
@@ -309,6 +315,7 @@ PYEOF
     RFE_FETCH_OUT="$("$REPO/ci/benchmarks/rfe-creator/utils/fetch_data.sh" "$CACHE/rfe-creator-src")"
     echo "$RFE_FETCH_OUT" >&2
     BENCH_SOURCE_SHA="$(sed -n 's/^BENCH_SOURCE_SHA=//p' <<<"$RFE_FETCH_OUT")"
+    BENCH_SOURCE_VERIFIED="$(sed -n 's/^BENCH_SOURCE_VERIFIED=//p' <<<"$RFE_FETCH_OUT")"
     uv pip install -p "$CAPEVOLVE_PY" -q $IDX -e "$CACHE/rfe-creator-src/agent-eval-harness"
     export RFE_CREATOR_SRC="$CACHE/rfe-creator-src" ;;
 esac
@@ -662,7 +669,11 @@ if [ -n "${GITHUB_ENV:-}" ]; then
     if [ -n "${AW_EVAL:-}" ]; then echo "AW_EVAL=$AW_EVAL"; fi
     # The pinned external benchmark source's resolved SHA (bench_pins.sh, #513), for
     # run_suite.sh to drop next to runmeta.json so a published result can be attributed to it.
+    # BENCH_SOURCE_VERIFIED is false whenever a *_REF override made the check against the
+    # pinned hash/commit meaningless (a deliberately-tested newer ref), so a published record
+    # cannot look identically "pinned" whether or not it actually was.
     if [ -n "${BENCH_SOURCE_SHA:-}" ]; then echo "BENCH_SOURCE_SHA=$BENCH_SOURCE_SHA"; fi
+    if [ -n "${BENCH_SOURCE_VERIFIED:-}" ]; then echo "BENCH_SOURCE_VERIFIED=$BENCH_SOURCE_VERIFIED"; fi
     # The provider the preflight chose. run_suite.sh and the runmeta step prefer these over the
     # dispatch's own AGENT_MODEL/OPTIMIZER_MODEL, which may be a plain catalog name.
     if [ -n "${AGENT_MODEL_RESOLVED:-}" ]; then

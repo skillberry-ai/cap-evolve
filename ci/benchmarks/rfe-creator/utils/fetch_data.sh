@@ -71,3 +71,11 @@ echo "RFE_CREATOR_DIR=$RFE_CREATOR_DIR"
 echo "AGENT_EVAL_HARNESS_DIR=$AGENT_EVAL_HARNESS_DIR"
 echo "RFE_EVAL_OVERLAY=$OVERLAY"
 echo "BENCH_SOURCE_SHA=rfe-creator@$(git -C "$RFE_CREATOR_DIR" rev-parse HEAD)+agent-eval-harness@$(git -C "$AGENT_EVAL_HARNESS_DIR" rev-parse HEAD)"
+# "verified" only when NEITHER ref was overridden from bench_pins.sh's shipped pin — pin_checkout
+# always lands on the given ref exactly, overridden or not, so the ref match against the
+# default (not the checkout) is what distinguishes a pinned run from a deliberately-tested one.
+if [ "$RFE_CREATOR_REF" = "$RFE_CREATOR_REF_DEFAULT" ] && [ "$AGENT_EVAL_HARNESS_REF" = "$AGENT_EVAL_HARNESS_REF_DEFAULT" ]; then
+  echo "BENCH_SOURCE_VERIFIED=true"
+else
+  echo "BENCH_SOURCE_VERIFIED=false"
+fi

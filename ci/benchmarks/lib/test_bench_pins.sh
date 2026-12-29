@@ -97,4 +97,53 @@ else
 fi
 rm -f /tmp/bp_err.$$
 
+# ---- a ref crafted as a git-fetch option must not run arbitrary commands ------------------
+# `git fetch origin <ref>` treats a <ref> starting with "-" as an option of its own:
+# --upload-pack=<cmd> makes git exec <cmd> as the remote helper. A *_REF override is
+# attacker-reachable (e.g. a PR setting repo/workflow env), so pin_checkout must refuse this
+# outright, not rely on "--" alone (which --upload-pack, parsed by `git fetch` itself before
+# the refspec/`--`, is not protected against).
+PWNFILE="$WORK/pwned"
+rm -f "$PWNFILE"
+DIR6="$WORK/injection"
+if pin_checkout "$DIR6" "$UPSTREAM" "--upload-pack=touch $PWNFILE" testbench >/tmp/bp_err.$$ 2>&1; then
+  echo "FAIL: pin_checkout accepted an --upload-pack= ref instead of refusing it"
+  fail=1
+else
+  echo "ok: an --upload-pack= ref is refused"
+fi
+if [ -e "$PWNFILE" ]; then
+  echo "FAIL: --upload-pack= ref executed its command — $PWNFILE was created"
+  fail=1
+else
+  echo "ok: --upload-pack= ref's command did NOT run (no $PWNFILE)"
+fi
+grep -q "::error::" /tmp/bp_err.$$ && echo "ok: the --upload-pack= refusal is an ::error::" \
+  || { echo "FAIL: no ::error:: on the --upload-pack= ref"; fail=1; }
+rm -f /tmp/bp_err.$$
+
+# ---- any ref starting with "-" is refused, not just --upload-pack= specifically -----------
+DIR7="$WORK/dashref"
+if pin_checkout "$DIR7" "$UPSTREAM" "--depth=1" testbench >/tmp/bp_err.$$ 2>&1; then
+  echo "FAIL: pin_checkout accepted a ref starting with '-'"
+  fail=1
+else
+  grep -q "::error::" /tmp/bp_err.$$ && echo "ok: a ref starting with '-' is refused with an ::error::" \
+    || { echo "FAIL: no ::error:: on a ref starting with '-'"; fail=1; }
+fi
+rm -f /tmp/bp_err.$$
+
+# ---- a url starting with "-" is refused too ------------------------------------------------
+DIR8="$WORK/dashurl"
+if pin_checkout "$DIR8" "--upload-pack=touch $PWNFILE" "$OLD_SHA" testbench >/tmp/bp_err.$$ 2>&1; then
+  echo "FAIL: pin_checkout accepted a url starting with '-'"
+  fail=1
+else
+  grep -q "::error::" /tmp/bp_err.$$ && echo "ok: a url starting with '-' is refused with an ::error::" \
+    || { echo "FAIL: no ::error:: on a url starting with '-'"; fail=1; }
+fi
+[ -e "$PWNFILE" ] && { echo "FAIL: the malicious url's command ran — $PWNFILE was created"; fail=1; } \
+  || echo "ok: the malicious url's command did NOT run"
+rm -f /tmp/bp_err.$$
+
 exit $fail
