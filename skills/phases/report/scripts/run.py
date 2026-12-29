@@ -254,8 +254,10 @@ def main(argv=None) -> int:
 
         def _pct(rate: dict) -> str:
             r = rate.get("rate")
+            # A null rate (denominator 0) has no fraction to show — "null (0/0)" reads as a
+            # measured zero, which this is not. The JSON summary keeps the null untouched.
             return (f"{r * 100:.0f}% ({rate.get('numerator')}/{rate.get('denominator')})"
-                    if r is not None else f"null (0/{rate.get('denominator')})")
+                    if r is not None else "not recorded")
 
         md += [
             "",

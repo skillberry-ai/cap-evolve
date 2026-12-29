@@ -154,6 +154,24 @@ def test_report_md_shows_optimizer_compliance_section_for_agent_optimize():
     assert "Ranked issue list filled: 60% (3/5)" in md, md
 
 
+def test_report_md_renders_null_rate_as_not_recorded_not_zero():
+    # No agent_optimize_round_batch / step events behind the one compliance marker event:
+    # every rate's denominator is 0, so report.md must say "not recorded" rather than a
+    # fraction like "null (0/0)", which would read as a measured zero.
+    rd, _dashboard = _make_run([
+        {"t": 1.0, "kind": "splits", "train": 1, "val": 1, "test": 1, "seed": 0},
+        {"t": 2.0, "kind": "agent_optimize_compliance", "tag": "cand_1", "iteration": 1,
+         "screened_before_fullval": True},
+    ])
+    md = _run_report(rd.root)
+    assert "## Optimizer compliance" in md, md
+    assert "Screening used: not recorded" in md, md
+    assert "Merge attempted when eligible: not recorded" in md, md
+    assert "Ranked issue list filled: not recorded" in md, md
+    assert "null" not in md, md
+    assert "0/0" not in md, md
+
+
 def test_report_md_omits_optimizer_compliance_section_for_hill_climb():
     rd, _dashboard = _make_run([
         {"t": 1.0, "kind": "splits", "train": 1, "val": 1, "test": 1, "seed": 0},
