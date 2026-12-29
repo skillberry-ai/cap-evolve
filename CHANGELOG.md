@@ -8,6 +8,28 @@ All notable changes to cap-evolve are documented here. The format follows
 [0.1.0]: https://github.com/skillberry-ai/cap-evolve/releases/tag/v0.1.0
 
 ## [Unreleased]
+### Fixed
+- `SB_REUSE_LATEST_BASELINE=1` no longer leaves a prior run's per-task sealed-test detail readable
+  anywhere under the CI job's `$WORK` (#784). `rescore_run.py` needs the per-task test rollouts on
+  disk to rebuild `final.json`'s test score, and `harness.reuse_baseline` needs that same detail
+  (task id, feedback text, raw, metrics) to keep a later chained reuse re-scorable and this run's
+  own seed-vs-best test comparison paired — so the reuse copy (`$WORK/reused_seed_run/run_suite`)
+  keeps it rather than stripping it. Instead, `baseline`'s new `--reuse-baseline-cleanup` flag
+  (spec key `reuse_baseline_cleanup`, set by `run_suite.sh`) deletes that copy once
+  `harness.reuse_baseline` has read it — inside baseline's own step, before the optimizer's first
+  iteration starts.
+
+  The seed's carried-over test record (`reused_seed_test.json`) moves outside the run tree too,
+  since `run_suite.sh`'s `gate_mode: paired` never seals a run on its own, which would otherwise
+  leave it under `private_dir`, still inside the tree an optimizer with filesystem access to
+  `$WORK` can read. Rather than sealing the whole run to move it — which also moves the
+  eval-surface manifest and TAMPERED marker, breaking a later chained reuse's on-time seal carry
+  (#762) — `reuse_baseline` computes only this one record's path at the location a `seal()` would
+  default to (a sibling of the project) without calling `seal()`, and trusts a record found there
+  only when this run's own events say it actually reused a baseline — since that path is shared by
+  every run of the same name and isn't wiped by `rm -rf "$WORK"` alone (`run_suite.sh` now also
+  removes `$WORK.sealed`).
+
 ### Added
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told

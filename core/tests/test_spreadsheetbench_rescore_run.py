@@ -95,7 +95,10 @@ def test_run_suite_reuses_a_rescored_copy_never_the_kept_slot():
     sh = (REPO / "ci" / "benchmarks" / "lib" / "run_suite.sh").read_text(encoding="utf-8")
     block = sh.split("# REUSE THE LATEST RUN'S SEED", 1)[1].split('cat > "$PROJ/capevolve.yaml"', 1)[0]
     assert "rescore_run.py" in block and '--metric "$SB_REWARD_METRIC"' in block
-    assert 'REUSE_YAML="reuse_baseline:     \\"$RESCORED/run_suite\\""' in block
+    assert 'reuse_baseline:     \\"$RESCORED/run_suite\\"' in block
+    # The copy keeps full per-task sealed-test detail for rescore_run.py/reuse_baseline (issue
+    # #784 findings 1/2), so core must be told to delete it once baseline's own step has read it.
+    assert "reuse_baseline_cleanup: true" in block
 
 
 def _pt(tid, recalc, as_saved):

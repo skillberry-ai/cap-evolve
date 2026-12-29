@@ -1111,6 +1111,8 @@ def _cmd_run(argv):
     # baseline eval (algorithm starts at iter 1 on the reused baseline).
     if spec.get("reuse_baseline"):
         base_cmd += ["--reuse-baseline", str(spec["reuse_baseline"])]
+        if spec.get("reuse_baseline_cleanup"):
+            base_cmd += ["--reuse-baseline-cleanup"]
     # Opt-in rollout concurrency (spec ``workers``), shared by the seed baseline and the algorithm.
     workers = spec.get("workers")
     if workers is not None:

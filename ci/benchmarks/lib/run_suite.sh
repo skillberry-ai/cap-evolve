@@ -277,7 +277,12 @@ echo ">>> $BENCH/$TIER — optimizing ${#IDS[@]} tasks together (agent=$AGENT_MO
 
 # ---- scaffold ONE project over ALL tasks -----------------------------------
 WORK="$REPO/ci/benchmarks/.work/suite_${TIER}_${BENCH}_proj"
-rm -rf "$WORK"; mkdir -p "$WORK/.capevolve/project/adapters" "$WORK/.capevolve/project/inputs"
+# "$WORK.sealed" is where a reused run's carried-over seed test result lives (harness.py's
+# _reused_seed_test_path, outside $WORK so the optimizer can't read it) — a sibling of $WORK, so
+# wiping only $WORK (e.g. a local re-run without a clean checkout) would leave it behind for a
+# later run at this same fixed path to stumble onto. harness.reused_seed_test only trusts it when
+# the run that finds it reused a baseline itself, but nothing should outlive the job regardless.
+rm -rf "$WORK" "$WORK.sealed"; mkdir -p "$WORK/.capevolve/project/adapters" "$WORK/.capevolve/project/inputs"
 PROJ="$WORK/.capevolve/project"
 TPL="$REPO/benchmarks"
 cp "$TPL/_shared/model_config.py" "$PROJ/adapters/" 2>/dev/null || true
@@ -1155,7 +1160,18 @@ PY
   rm -rf "$RESCORED" && mkdir -p "$RESCORED" && cp -a "$PRIOR" "$RESCORED/run_suite" || exit 1
   "$PY" "$REPO/ci/benchmarks/spreadsheetbench/utils/rescore_run.py" "$RESCORED/run_suite" \
         --metric "$SB_REWARD_METRIC" >&2 || { echo "::error:: could not re-score the kept run" >&2; exit 1; }
-  REUSE_YAML="reuse_baseline:     \"$RESCORED/run_suite\""
+  # rescore_run.py needs the per-task test rollouts on disk to rebuild final.json's aggregated
+  # test score, and the stored per_task it bakes into final.json (test/test_baseline/seed.test/
+  # best.test) is what a later CHAINED reuse re-scores from once there are no rollouts to fall
+  # back on (rescore_run.py's _split), and what this run's own finalize/metrics need for an
+  # honest seed-vs-best test comparison (issue #784's follow-up: stripping it here broke both).
+  # So this copy keeps full per-task sealed-test detail — readable by the optimizer were it left
+  # on disk (issue #784) — until harness.reuse_baseline (below) has read what it needs from it.
+  # reuse_baseline_cleanup makes that read-then-delete happen inside baseline's own step, which
+  # always finishes before the optimizer's first iteration starts, so the copy never survives
+  # into the part of the run an optimizer can actually see.
+  REUSE_YAML="reuse_baseline:     \"$RESCORED/run_suite\"
+reuse_baseline_cleanup: true"
 fi
 
 cat > "$PROJ/capevolve.yaml" <<YAML
@@ -1213,6 +1229,11 @@ cd "$WORK"
       --project .capevolve/project --run-ts suite --max-iterations "$ITER" </dev/null || \
   echo "::error::suite run exited non-zero for $BENCH — see the algorithm step's returncode/stderr above"
 RUN_DIR="$WORK/.capevolve/run_suite"
+# Safety net: reuse_baseline_cleanup deletes $RESCORED inside baseline's own step on success, but
+# a refused reuse (mismatched split/trials/seed) returns before ever reading it. Either way it has
+# no further use once `cap-evolve run` above has returned, so nothing past this line — including
+# an agent-mode optimizer loop — should ever find it on disk.
+[ -n "${RESCORED:-}" ] && rm -rf "$RESCORED"
 
 # ---- agent mode: drive the handed-off loop ----------------------------------
 # In agent mode `cap-evolve run` does check + baseline, prints a handoff and RETURNS — no
