@@ -1134,8 +1134,12 @@ def _prior_seed_test(prior: Path) -> dict | None:
 
 
 def reused_seed_test(run_dir: RunDir) -> dict | None:
-    """The seed's test result carried over by ``reuse_baseline``, if the seed is still those bytes."""
-    p = run_dir.root / "reused_seed_test.json"
+    """The seed's test result carried over by ``reuse_baseline``, if the seed is still those bytes.
+
+    Lives under ``private_dir``, not the run root: it carries the seed's full per-task test detail
+    (needed by ``finalize``'s bookend and by a later chained reuse), which must not sit in a plain
+    run-root file an optimizer with filesystem access to the run tree could read mid-run."""
+    p = run_dir.private_dir / "reused_seed_test.json"
     if not p.exists():
         return None
     rec = json.loads(p.read_text(encoding="utf-8"))
@@ -1272,7 +1276,7 @@ def reuse_baseline_mismatches(prior_run_dir: Path, capability_dir: Path, *, n_tr
     return out
 
 
-def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir) -> SplitResult:
+def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir, cleanup: bool = False) -> SplitResult:
     """Reuse a PRIOR run's baseline instead of recomputing it.
 
     Copies the prior run's frozen ``splits.json``, ``baseline.json``, the seed
@@ -1282,6 +1286,13 @@ def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir) -> SplitResult:
     (expensive) baseline eval. The test seal stays intact: only ``splits.json`` is
     copied, and its ``test_used`` flag is forced unused so this run can still score
     test exactly once at finalize.
+
+    ``cleanup=True`` deletes ``prior_run_dir`` once everything needed from it has
+    been read — for a caller (e.g. ``ci/benchmarks/lib/run_suite.sh``'s
+    SB_REUSE_LATEST_BASELINE) that built it as a disposable, re-scored COPY of a
+    kept run rather than a run a human still wants on disk. This always runs inside
+    baseline's own step, before any optimizer iteration starts, so the copy — full
+    per-task sealed-test detail included — never sits on disk for an optimizer to read.
 
     Used by ``baseline``'s ``--reuse-baseline`` flag. Backward compatible: when not
     invoked, baseline behaves exactly as before.
@@ -1336,7 +1347,9 @@ def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir) -> SplitResult:
     # still match (reused_seed_test).
     seed_test = _prior_seed_test(prior)
     if seed_test is not None:
-        _atomic_write(run_dir.root / "reused_seed_test.json", json.dumps({
+        private = Path(run_dir.private_dir)
+        private.mkdir(parents=True, exist_ok=True)
+        _atomic_write(private / "reused_seed_test.json", json.dumps({
             "prior_run_dir": str(prior),
             "seed_hash": hash_candidate_dir(run_dir.candidate_dir("seed")),
             "test": seed_test,
@@ -1348,6 +1361,8 @@ def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir) -> SplitResult:
     run_dir.log_event("baseline_reused", prior_run_dir=str(prior),
                       val=result.reward, stderr=result.stderr)
     run_dir.update_spent(best_val=result.reward)
+    if cleanup:
+        shutil.rmtree(prior, ignore_errors=True)
     return result
 
 

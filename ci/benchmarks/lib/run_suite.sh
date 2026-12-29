@@ -1155,31 +1155,18 @@ PY
   rm -rf "$RESCORED" && mkdir -p "$RESCORED" && cp -a "$PRIOR" "$RESCORED/run_suite" || exit 1
   "$PY" "$REPO/ci/benchmarks/spreadsheetbench/utils/rescore_run.py" "$RESCORED/run_suite" \
         --metric "$SB_REWARD_METRIC" >&2 || { echo "::error:: could not re-score the kept run" >&2; exit 1; }
-  # rescore_run.py needed the per-task test rollouts on disk to rebuild final.json's aggregated
-  # test score, but harness.reuse_baseline (below) reads that score from final.json only and
-  # never copies test rollouts itself (see test_reuse_baseline_carries_seed_train_and_test.py).
-  # Leaving them in this copy would hand the optimizer, which can read anywhere under $WORK, a
-  # prior run's full per-task sealed-test evaluation (issue #784).
-  rm -rf "$RESCORED/run_suite/rollouts/test"
-  # rescore_run.py also rebuilt final.json's test/test_baseline/seed.test/best.test with a full
-  # per_task array (task_id, feedback text, raw, metrics) — the same sealed detail, just moved
-  # from the rollout files into final.json. harness.reuse_baseline/_prior_seed_test only ever
-  # read the AGGREGATE fields of a test SplitResult (reward, stderr, n_tasks, ...), so strip
-  # per_task off every nested test result here too, and keep the rest.
-  "$PY" - "$RESCORED/run_suite/final.json" <<'PY' || exit 1
-import json, sys
-p = sys.argv[1]
-final = json.load(open(p))
-def strip_test_per_task(d):
-    if isinstance(d, dict):
-        if d.get("split") == "test":
-            d["per_task"] = []
-        for v in d.values():
-            strip_test_per_task(v)
-strip_test_per_task(final)
-json.dump(final, open(p, "w"), indent=2)
-PY
-  REUSE_YAML="reuse_baseline:     \"$RESCORED/run_suite\""
+  # rescore_run.py needs the per-task test rollouts on disk to rebuild final.json's aggregated
+  # test score, and the stored per_task it bakes into final.json (test/test_baseline/seed.test/
+  # best.test) is what a later CHAINED reuse re-scores from once there are no rollouts to fall
+  # back on (rescore_run.py's _split), and what this run's own finalize/metrics need for an
+  # honest seed-vs-best test comparison (issue #784's follow-up: stripping it here broke both).
+  # So this copy keeps full per-task sealed-test detail — readable by the optimizer were it left
+  # on disk (issue #784) — until harness.reuse_baseline (below) has read what it needs from it.
+  # reuse_baseline_cleanup makes that read-then-delete happen inside baseline's own step, which
+  # always finishes before the optimizer's first iteration starts, so the copy never survives
+  # into the part of the run an optimizer can actually see.
+  REUSE_YAML="reuse_baseline:     \"$RESCORED/run_suite\"
+reuse_baseline_cleanup: true"
 fi
 
 cat > "$PROJ/capevolve.yaml" <<YAML
@@ -1237,6 +1224,11 @@ cd "$WORK"
       --project .capevolve/project --run-ts suite --max-iterations "$ITER" </dev/null || \
   echo "::error::suite run exited non-zero for $BENCH — see the algorithm step's returncode/stderr above"
 RUN_DIR="$WORK/.capevolve/run_suite"
+# Safety net: reuse_baseline_cleanup deletes $RESCORED inside baseline's own step on success, but
+# a refused reuse (mismatched split/trials/seed) returns before ever reading it. Either way it has
+# no further use once `cap-evolve run` above has returned, so nothing past this line — including
+# an agent-mode optimizer loop — should ever find it on disk.
+[ -n "${RESCORED:-}" ] && rm -rf "$RESCORED"
 
 # ---- agent mode: drive the handed-off loop ----------------------------------
 # In agent mode `cap-evolve run` does check + baseline, prints a handoff and RETURNS — no

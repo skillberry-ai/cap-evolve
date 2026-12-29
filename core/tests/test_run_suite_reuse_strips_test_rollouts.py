@@ -1,23 +1,27 @@
-"""SB_REUSE_LATEST_BASELINE must not leave a readable copy of sealed per-task test detail on disk.
+"""SB_REUSE_LATEST_BASELINE must not leave a readable copy of sealed per-task test detail on disk
+where the optimizer could read it — but must also not THROW AWAY that per-task detail, since a
+later chained reuse (``rescore_run.py`` re-scoring a kept run that itself reused its seed) and this
+run's own finalize/metrics need it for an honest, paired seed-vs-best test comparison.
 
-Issue #784, finding 3: the optimizer (running with filesystem access to the whole CI work dir,
-not just its project dir) opened ``reused_seed_run/run_suite/`` — a prior run's full per-task test
+Issue #784, finding 3: the optimizer (running with filesystem access to the whole CI work dir, not
+just its project dir) opened ``reused_seed_run/run_suite/`` — a prior run's full per-task test
 evaluation — because `run_suite.sh` builds that reuse copy with a plain `cp -a` of the ENTIRE kept
-run dir, test rollouts included, before pointing `reuse_baseline:` at it. `harness.reuse_baseline`
-itself never copies test rollouts into the new run (see
-test_reuse_baseline_carries_seed_train_and_test.py) — it only reads the already-aggregated test
-score out of `final.json` — so the per-task test rollout files in the reuse copy serve no purpose
-and must not be left around for the optimizer to read.
+run dir, test rollouts included, before pointing `reuse_baseline:` at it.
 
-A first fix deleted ``rollouts/test`` but missed that `rescore_run.py` also rebuilds
-``final.json``'s ``test``/``test_baseline``/``seed.test`` with the SAME per-task detail (task id,
-feedback text, raw, metrics) baked into a ``per_task`` array — so the sealed detail was still
-sitting in the copy, just in a different file. The test below checks the whole copy tree, not just
-the rollouts directory: it reads each TEST task's exact feedback string straight out of the prior
-run's test rollouts (each one is unique, since it embeds that task's own arithmetic) and asserts
-none of those strings appears anywhere in the reuse copy. Val/train rollouts and baseline.json
-legitimately keep per-task feedback for THEIR OWN (non-sealed) tasks, so this checks the TEST
-tasks' feedback specifically rather than banning the shared wording outright.
+A first fix deleted ``rollouts/test`` and emptied ``per_task`` out of the copy's ``final.json``
+before `harness.reuse_baseline` ever read it. That closed the leak but threw the data away for
+good: a later chained reuse of the run built on this one could no longer be re-scored (no
+rollouts and no stored ``per_task`` to fall back on), and this run's own ``test_baseline`` lost its
+per-task pairing (every ``reward_opt`` in metrics.jsonl becomes ``None``).
+
+The fix now is about WHEN the copy is readable, not about erasing its content: the copy keeps its
+full per-task test detail (needed by `rescore_run.py` and by `harness.reuse_baseline`), and
+`harness.reuse_baseline(..., cleanup=True)` — wired up here as `reuse_baseline_cleanup: true` —
+deletes the whole copy once it has read what it needs, INSIDE baseline's own step, which always
+finishes before the optimizer's first iteration starts. So the copy never survives into the part
+of the run the optimizer can actually reach, and the seed's full per-task test result lives on,
+privately, as `reused_seed_test.json` under the new run's `private_dir` (not its root) for
+finalize to use later.
 
 Exercises the real bash block (extracted verbatim from run_suite.sh) and the real
 rescore_run.py against a real toy_calc run, rather than re-describing the logic.
@@ -107,35 +111,71 @@ def _run_reuse_copy(tmp_path) -> tuple[Path, Path]:
     return prior, work / "reused_seed_run" / "run_suite"
 
 
-def test_the_reuse_copy_keeps_no_per_task_test_rollouts(tmp_path):
+def test_the_reuse_copy_still_has_full_per_task_test_detail_before_baseline_reads_it(tmp_path):
+    """The shell block alone no longer strips anything — that would throw the data away before
+    `harness.reuse_baseline` (which runs afterward, in baseline's own step) can read it."""
     prior, rescored = _run_reuse_copy(tmp_path)
-    assert sorted((prior.rollouts / "test").glob("*.json")), \
-        "fixture is broken: the prior run has no test rollouts to leak"
-
-    rescored_test = rescored / "rollouts" / "test"
-    leaked = sorted(rescored_test.glob("*.json")) if rescored_test.is_dir() else []
-    assert not leaked, f"per-task test rollouts are still readable in the reuse copy: {leaked}"
+    assert sorted((rescored / "rollouts" / "test").glob("*.json")), \
+        "the reuse copy should still have its test rollouts at this point"
+    final = json.loads((rescored / "final.json").read_text(encoding="utf-8"))
+    assert final.get("test", {}).get("per_task"), "the reuse copy should still have per_task"
 
 
-def test_no_per_task_test_detail_survives_anywhere_in_the_reuse_copy(tmp_path):
+def _reuse_baseline_cleanup_in_yaml(tmp_path) -> bool:
     prior, rescored = _run_reuse_copy(tmp_path)
+    script = textwrap.dedent(f"""
+        set -euo pipefail
+        PY={sys.executable}
+        REPO={REPO}
+        BENCH=spreadsheetbench
+        SB_REUSE_LATEST_BASELINE=1
+        SB_LATEST_DIR={tmp_path / "latest_slot"}
+        SB_EMPTY_SEED=0
+        SB_REWARD_METRIC=hard_no_recalc
+        TIER=smoke
+        WORK={tmp_path / "work2"}
+        PROJ={tmp_path / "work2" / ".capevolve" / "project"}
+    """) + _reuse_block() + '\necho "REUSE_YAML=[$REUSE_YAML]"\n'
+    (tmp_path / "work2" / ".capevolve" / "project" / "inputs").mkdir(parents=True)
+    splits = prior.read_splits()
+    (tmp_path / "work2" / ".capevolve" / "project" / "inputs" / "split_ids.json").write_text(
+        json.dumps({"train": list(splits.train), "val": list(splits.val), "test": list(splits.test)}),
+        encoding="utf-8")
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env={**os.environ})
+    assert proc.returncode == 0, proc.stderr
+    return "reuse_baseline_cleanup: true" in proc.stdout
 
-    # Each test task's exact, distinctive feedback string, read before the reuse block ran — the
-    # arithmetic embedded in it never matches a val/train task's wording, so this is specific to
-    # the sealed split (not the shared "agent produced ..." template those also use).
+
+def test_run_suite_asks_core_to_clean_up_the_reuse_copy(tmp_path):
+    assert _reuse_baseline_cleanup_in_yaml(tmp_path), \
+        "run_suite.sh must set reuse_baseline_cleanup: true so baseline deletes the reuse copy"
+
+
+def test_baseline_cleanup_deletes_the_copy_and_leaves_no_optimizer_visible_per_task_leak(tmp_path):
+    """The end-to-end guarantee: once `harness.reuse_baseline(..., cleanup=True)` — what
+    `reuse_baseline_cleanup: true` wires up — has run, (1) the disposable copy is gone, (2) nothing
+    under the new run's root (the part an optimizer with filesystem access to the run tree can
+    read) has the sealed test tasks' feedback, and (3) the full per-task pairing still exists,
+    privately, for finalize to use (fixing issue #784 findings 1 and 2)."""
+    from cap_evolve import Budget, RunDir, harness
+
+    prior, rescored = _run_reuse_copy(tmp_path)
     test_feedback = [json.loads(p.read_text(encoding="utf-8"))["score"]["feedback"]
                      for p in (prior.rollouts / "test").glob("*.json")]
     assert test_feedback and all(test_feedback), "fixture is broken: no per-task test feedback to leak"
 
-    copy_text = "\n".join(p.read_text(encoding="utf-8", errors="ignore")
-                          for p in rescored.rglob("*") if p.is_file())
-    leaked_feedback = [fb for fb in test_feedback if fb in copy_text]
-    assert not leaked_feedback, (
-        f"per-task test feedback is still readable in the reuse copy: {leaked_feedback}")
+    new_run = RunDir.create(tmp_path / "new" / ".capevolve", ts="next", budget=Budget(max_iterations=0))
+    harness.reuse_baseline(rescored, run_dir=new_run, cleanup=True)
 
-    final = json.loads((rescored / "final.json").read_text(encoding="utf-8"))
-    for key in ("test", "test_baseline"):
-        assert final.get(key, {}).get("per_task") == [], f"final.json {key!r} still has per_task"
-    for parent in ("seed", "best"):
-        assert final.get(parent, {}).get("test", {}).get("per_task") == [], \
-            f"final.json {parent}.test still has per_task"
+    assert not rescored.exists(), "the disposable reuse copy must not survive baseline"
+
+    private = new_run.private_dir.resolve()
+    optimizer_visible = [p for p in new_run.root.rglob("*")
+                         if p.is_file() and private not in p.resolve().parents]
+    visible_text = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in optimizer_visible)
+    leaked = [fb for fb in test_feedback if fb in visible_text]
+    assert not leaked, f"per-task test feedback is readable outside private_dir: {leaked}"
+
+    reused = harness.reused_seed_test(new_run)
+    assert reused and reused["test"]["per_task"], \
+        "the seed's per-task test detail must still be available (privately) for finalize"

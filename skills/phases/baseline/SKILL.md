@@ -49,8 +49,12 @@ Re-scoring the seed is wasteful when the split + seed are unchanged.
 `splits.json`, `baseline.json`, seed snapshot and seed val and train rollouts into the
 fresh run dir and skips the baseline eval; the copied `test_used` flag is reset so this
 run can still finalize on test exactly once. The prior run's sealed seed **test** score
-is carried over as a result (`reused_seed_test.json`, never as test rollouts), and
-finalize uses it instead of re-scoring the seed while the seed bytes are unchanged.
+is carried over as a result (`reused_seed_test.json` under `private_dir`, never as test
+rollouts), and finalize uses it instead of re-scoring the seed while the seed bytes are
+unchanged. `--reuse-baseline-cleanup` (spec key `reuse_baseline_cleanup`) additionally
+deletes `PRIOR_RUN_DIR` once this step has read it — for a caller that built it as a
+disposable copy (e.g. `ci/benchmarks/lib/run_suite.sh`'s `SB_REUSE_LATEST_BASELINE`),
+never for a run dir a human still wants on disk.
 The reuse is checked first: if the seed folder, `num_trials`, the split seed or `split_mode` differs from the
 prior run's, or the prior folder is missing, or the prior run is pooled (`split_mode: pooled` reuse is not supported yet), baseline exits 2 with a one-line message, logs
 `baseline_reuse_refused` and writes no `baseline.json` (drop `--reuse-baseline` to re-score the seed). `--resume` is the same-run variant:

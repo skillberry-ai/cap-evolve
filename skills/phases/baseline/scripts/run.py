@@ -60,6 +60,9 @@ def main(argv=None) -> int:
     p.add_argument("--reuse-baseline", default=None,
                    help="prior run dir: reuse its splits/baseline/seed/val-rollouts and "
                         "SKIP the baseline eval (algorithm starts at iter 1 on it)")
+    p.add_argument("--reuse-baseline-cleanup", action="store_true", default=False,
+                   help="delete --reuse-baseline's dir once this step has read it (for a "
+                        "caller-built disposable copy, not a run dir a human still wants)")
     p.add_argument("--n-trials", type=int, default=1)
     p.add_argument("--workers", type=int, default=None,
                    help="concurrent rollouts for the seed evaluation (unset = CAPEVOLVE_WORKERS or serial)")
@@ -240,7 +243,8 @@ def main(argv=None) -> int:
                       + ". Drop --reuse-baseline to re-score the seed.", file=sys.stderr)
                 discard_run_dir = not args.resume  # leave no half-made run dir for using-cap-evolve
                 return 2
-            result = harness.reuse_baseline(Path(args.reuse_baseline), run_dir=run_dir)
+            result = harness.reuse_baseline(Path(args.reuse_baseline), run_dir=run_dir,
+                                           cleanup=args.reuse_baseline_cleanup)
             splits = run_dir.read_splits()
             print(json.dumps({
                 "run_dir": str(run_dir.root),
