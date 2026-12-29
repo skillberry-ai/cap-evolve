@@ -20,8 +20,15 @@ full per-task test detail (needed by `rescore_run.py` and by `harness.reuse_base
 deletes the whole copy once it has read what it needs, INSIDE baseline's own step, which always
 finishes before the optimizer's first iteration starts. So the copy never survives into the part
 of the run the optimizer can actually reach, and the seed's full per-task test result lives on,
-privately, as `reused_seed_test.json` under the new run's `private_dir` (not its root) for
-finalize to use later.
+privately, as `reused_seed_test.json` under the new run's `private_dir`.
+
+Round 2 (reviewer finding 1 on PR #1128): moving the record off the run root to `private_dir`
+was not enough, because `run_suite.sh` sets `gate_mode: paired`, and a paired run never calls
+`RunDir.seal()` — so `private_dir` is `<run>/private`, still inside the run tree an optimizer
+with filesystem access to the whole CI work dir ($WORK) can read. `reuse_baseline` now calls
+`run_dir.seal()` itself, before anything is written to `private_dir`, so the record (and the
+eval-surface manifest `_carry_eval_surface` writes) land in the sealed dir — a sibling of $WORK,
+outside the tree — from the start, rather than at the old in-tree location.
 
 Exercises the real bash block (extracted verbatim from run_suite.sh) and the real
 rescore_run.py against a real toy_calc run, rather than re-describing the logic.
@@ -151,30 +158,43 @@ def test_run_suite_asks_core_to_clean_up_the_reuse_copy(tmp_path):
         "run_suite.sh must set reuse_baseline_cleanup: true so baseline deletes the reuse copy"
 
 
-def test_baseline_cleanup_deletes_the_copy_and_leaves_no_optimizer_visible_per_task_leak(tmp_path):
-    """The end-to-end guarantee: once `harness.reuse_baseline(..., cleanup=True)` — what
-    `reuse_baseline_cleanup: true` wires up — has run, (1) the disposable copy is gone, (2) nothing
-    under the new run's root (the part an optimizer with filesystem access to the run tree can
-    read) has the sealed test tasks' feedback, and (3) the full per-task pairing still exists,
-    privately, for finalize to use (fixing issue #784 findings 1 and 2)."""
+def test_baseline_cleanup_deletes_the_copy_and_leaves_no_per_task_leak_anywhere_under_work(tmp_path):
+    """The end-to-end guarantee, round 2 (reviewer finding 1 on PR #1128): `private_dir` is NOT a
+    safe exemption on its own. `run_suite.sh` sets ``gate_mode: paired``, and a paired run never
+    calls ``RunDir.seal()`` — so ``private_dir`` is ``<run>/private``, still inside the run tree an
+    optimizer with filesystem access to the whole CI work dir ($WORK) can read (issue #784). A test
+    that only checks "not under private_dir" cannot see that.
+
+    This scans ALL of $WORK — not "run root minus private_dir" — exactly the way `run_suite.sh`
+    lays things out: the new run is created at ``$WORK/.capevolve/run_suite``, right where
+    `cap-evolve run` would put it, sibling to the (deleted) reuse copy. Once
+    `harness.reuse_baseline(..., cleanup=True)` has run, (1) the disposable copy is gone, (2)
+    nothing anywhere under $WORK has the sealed test tasks' feedback — ``reuse_baseline`` must now
+    seal the run so the seed's full per-task test record lands outside $WORK entirely, not merely
+    outside the run root — and (3) the full per-task pairing still exists for finalize to use
+    (fixing issue #784 findings 1 and 2)."""
     from cap_evolve import Budget, RunDir, harness
 
     prior, rescored = _run_reuse_copy(tmp_path)
+    work = rescored.parent.parent  # .../work ; rescored = work/reused_seed_run/run_suite
     test_feedback = [json.loads(p.read_text(encoding="utf-8"))["score"]["feedback"]
                      for p in (prior.rollouts / "test").glob("*.json")]
     assert test_feedback and all(test_feedback), "fixture is broken: no per-task test feedback to leak"
 
-    new_run = RunDir.create(tmp_path / "new" / ".capevolve", ts="next", budget=Budget(max_iterations=0))
+    # Exactly run_suite.sh's layout: the new run lives at $WORK/.capevolve/run_suite.
+    new_run = RunDir.create(work / ".capevolve", ts="suite", budget=Budget(max_iterations=0))
     harness.reuse_baseline(rescored, run_dir=new_run, cleanup=True)
 
     assert not rescored.exists(), "the disposable reuse copy must not survive baseline"
 
-    private = new_run.private_dir.resolve()
-    optimizer_visible = [p for p in new_run.root.rglob("*")
-                         if p.is_file() and private not in p.resolve().parents]
-    visible_text = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in optimizer_visible)
-    leaked = [fb for fb in test_feedback if fb in visible_text]
-    assert not leaked, f"per-task test feedback is readable outside private_dir: {leaked}"
+    hits = {}
+    for f in work.rglob("*"):   # everything an optimizer with filesystem access to $WORK can read
+        if f.is_file():
+            text = f.read_text(encoding="utf-8", errors="ignore")
+            n = sum(fb in text for fb in test_feedback)
+            if n:
+                hits[str(f.relative_to(work))] = n
+    assert not hits, f"per-task test feedback is readable under $WORK: {hits}"
 
     reused = harness.reused_seed_test(new_run)
     assert reused and reused["test"]["per_task"], \

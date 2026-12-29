@@ -1326,6 +1326,13 @@ def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir, cleanup: bool = Fals
     if prior_seed.is_dir():
         # The baseline score is the earlier run's, so today's files must not be sealed as "on time".
         run_dir.snapshot("seed", prior_seed, seal_eval_surface=False)
+
+    # Seal BEFORE anything below writes to private_dir: a paired/unsealed run's private_dir is
+    # <run>/private, inside the run tree an optimizer can read all of (issue #784). Sealing first
+    # means _carry_eval_surface's manifest and the seed test record below land straight in the
+    # sealed dir (a sibling of the project, outside the tree) instead of being written to the old
+    # location and left there — calling seal() AFTER those writes does not move them.
+    run_dir.seal()
     _carry_eval_surface(prior, run_dir)
 
     # The seed's val and train rollouts only: finalize's bookend and diagnose read them by tag, so

@@ -10,11 +10,19 @@ All notable changes to cap-evolve are documented here. The format follows
 ## [Unreleased]
 ### Fixed
 - `SB_REUSE_LATEST_BASELINE=1` no longer leaves a prior run's per-task sealed-test detail readable
-  in the reuse copy (`$WORK/reused_seed_run/run_suite`): `rescore_run.py` needs the per-task test
-  rollouts on disk to rebuild `final.json`'s test score, and bakes that same per-task detail
-  (task id, feedback text, raw, metrics) into `final.json` itself — both are now stripped once the
-  rescore is done, since `harness.reuse_baseline`/`_prior_seed_test` only ever read the aggregate
-  fields of that result (#784).
+  anywhere under the CI job's `$WORK` (#784). `rescore_run.py` needs the per-task test rollouts on
+  disk to rebuild `final.json`'s test score, and `harness.reuse_baseline` needs that same detail
+  (task id, feedback text, raw, metrics) to keep a later chained reuse re-scorable and this run's
+  own seed-vs-best test comparison paired — so the reuse copy (`$WORK/reused_seed_run/run_suite`)
+  keeps it rather than stripping it. Instead, `baseline`'s new `--reuse-baseline-cleanup` flag
+  (spec key `reuse_baseline_cleanup`, set by `run_suite.sh`) deletes that copy once
+  `harness.reuse_baseline` has read it — inside baseline's own step, before the optimizer's first
+  iteration starts — and `reuse_baseline` now seals the run (`RunDir.seal()`) before writing the
+  seed's carried-over test result, so that record (`reused_seed_test.json`) lands in the sealed
+  dir (a sibling of the project, outside `$WORK`) instead of a plain file inside the run tree —
+  needed because `run_suite.sh`'s `gate_mode: paired` never seals a run on its own, which would
+  otherwise leave `private_dir` inside the tree an optimizer with filesystem access to `$WORK` can
+  read.
 
 ### Added
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
