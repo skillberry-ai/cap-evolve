@@ -50,10 +50,6 @@ def test_load_policy_reads_the_capability_dir_not_inputs(tmp_path):
     (tmp_path / "policy.json").write_text(json.dumps({"allow": ["schema"]}))
     assert tool_surface.load_policy(tmp_path, default)["allow"] == ["schema"]
 
-    # the real path takes effect and no longer raises, even with the stray file present
-    (tmp_path / "policy.json").write_text(json.dumps({"allow": ["schema"]}))
-    assert tool_surface.load_policy(tmp_path, default)["allow"] == ["schema"]
-
 
 def test_load_policy_default_when_genuinely_absent(tmp_path):
     """No policy.json anywhere (not even at the stray inputs/ path) -> the default, no error."""
