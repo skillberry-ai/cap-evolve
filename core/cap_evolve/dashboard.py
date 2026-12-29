@@ -679,11 +679,18 @@ def _budget_exhausted(budget, spent) -> str | None:
 
 
 def _budget_exhausted_kind(budget, spent) -> str:
-    """``"plan"``/``"cap"`` for ``_budget_exhausted``'s condition, ``""`` if none (#413)."""
+    """``"cap"``/``"plan"`` for ``_budget_exhausted``'s condition, ``""`` if none (#413).
+
+    Cap-wins (see ``rundir.stop_condition_kind``): a money/metric-call ceiling hit
+    alongside a plan condition (``max_iterations``/``stall``/``stop_at_reward``) is
+    always reported as ``"cap"``, regardless of which one ``_budget_exhausted``'s
+    reason string names first.
+    """
     if budget is None or spent is None:
         return ""
-    cond = stop_condition(budget, spent)
-    return stop_condition_kind(cond[0]) if cond else ""
+    if stop_condition(budget, spent) is None:
+        return ""
+    return stop_condition_kind(budget, spent)
 
 
 #: Mirrors ``gate.py``'s own ``_DEFAULT_PARETO_OBJECTIVES`` — used only as a fallback label

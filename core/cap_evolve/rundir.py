@@ -216,12 +216,6 @@ class Spent:
                    float(d.get("usersim_usd") or 0.0))
 
 
-#: Condition names whose reason means "the run finished or stopped early as configured" —
-#: neutral, not a money/call ceiling. Every other name ``stop_condition`` can return
-#: (``max_usd``, ``max_optimizer_usd``, ``max_metric_calls``, ``budget_reserved``) is one.
-PLAN_STOP_NAMES = frozenset({"max_iterations", "stall", "stop_at_reward"})
-
-
 def stop_condition(b: "Budget", s: "Spent") -> tuple[str, str] | None:
     """(condition name, reason) for the first budget limit ``b``/``s`` hit, or None.
 
@@ -244,9 +238,26 @@ def stop_condition(b: "Budget", s: "Spent") -> tuple[str, str] | None:
     return None
 
 
-def stop_condition_kind(name: str) -> str:
-    """``"plan"`` or ``"cap"`` classification for a ``stop_condition``/``budget_reserved`` name."""
-    return "plan" if name in PLAN_STOP_NAMES else "cap"
+def stop_condition_kind(b: "Budget", s: "Spent", unfunded: str | None = None) -> str:
+    """``"cap"`` if ANY money/metric-call ceiling (``max_metric_calls``, ``max_usd``,
+    ``max_optimizer_usd``, or an unfunded reservation) is satisfied, else ``"plan"``.
+
+    Cap-wins, independent of which condition ``stop_condition`` reports first: a plan
+    condition (``max_iterations``/``stall``/``stop_at_reward``) hit in the SAME tick as a
+    real ceiling is a ceiling, not "plan completed" — a run must never be badged as having
+    finished on schedule when it was actually out of money (#413 follow-up). Callers that
+    already know nothing is exhausted (``stop_condition`` returned ``None`` and there is no
+    ``unfunded``) should not call this — there is no condition to classify.
+    """
+    if unfunded:
+        return "cap"
+    if b.max_metric_calls and s.metric_calls >= b.max_metric_calls:
+        return "cap"
+    if b.max_usd and s.total_usd >= b.max_usd:
+        return "cap"
+    if b.max_optimizer_usd and s.optimizer_usd >= b.max_optimizer_usd:
+        return "cap"
+    return "plan"
 
 
 def _effective_spent_and_unfunded(run_dir) -> tuple["Spent", str | None]:
@@ -646,17 +657,18 @@ class RunDir:
         return (True, cond[1]) if cond else (False, "")
 
     def budget_exhausted_kind(self) -> str:
-        """``"plan"`` (``max_iterations``/``stall``/``stop_at_reward`` — the run finished or
-        early-stopped as configured) or ``"cap"`` (a money/metric-call ceiling, including an
-        unfunded reservation) for whatever ``budget_exhausted()`` just reported. ``""`` when
-        nothing is exhausted. Dashboard status/badges use this to stop painting "finished the
-        plan" amber, the same colour as "ran out of money" (#413).
+        """``"cap"`` (a money/metric-call ceiling, including an unfunded reservation) or
+        ``"plan"`` (``max_iterations``/``stall``/``stop_at_reward`` and no ceiling is ALSO
+        hit) for whatever ``budget_exhausted()`` just reported. ``""`` when nothing is
+        exhausted. Cap-wins: a ceiling hit in the same tick as a plan condition is reported
+        as ``"cap"`` even when the plan condition is what ``budget_exhausted()``'s reason
+        string names first — a run must never be badged "finished the plan" when it was
+        also out of money (#413).
         """
         s, unfunded = _effective_spent_and_unfunded(self)
-        if unfunded:
-            return "cap"
-        cond = stop_condition(self.budget, s)
-        return stop_condition_kind(cond[0]) if cond else ""
+        if not unfunded and stop_condition(self.budget, s) is None:
+            return ""
+        return stop_condition_kind(self.budget, s, unfunded)
 
     def record_spend_warnings(self) -> list[dict]:
         """Emit a ``budget_warning`` event once per crossed soft threshold.

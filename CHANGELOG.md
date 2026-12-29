@@ -78,6 +78,10 @@ All notable changes to cap-evolve are documented here. The format follows
   it as a new `status_kind` field (alongside the unchanged `status`/`status_reason`) and the dashboard badge
   renders a neutral "plan completed" pill for `"plan"` instead of "budget exhausted" (#413). Old run dirs with
   no new state are unaffected — `status_kind` is derived at read time, nothing persisted changed shape.
+  Cap-wins: when a plan condition (`max_iterations`/`stall`/`stop_at_reward`) and a real ceiling are satisfied
+  in the same tick, `status_kind` is `"cap"` regardless of which one `budget_exhausted()`'s reason string names
+  first — that reason string, and the condition precedence it's drawn from, are both byte-identical to before,
+  since other code parses them; only the kind classification independently checks every ceiling.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters

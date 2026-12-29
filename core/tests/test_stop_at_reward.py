@@ -155,8 +155,6 @@ def test_dashboard_mirror_tolerates_missing_budget_or_spent():
     assert dashboard._budget_exhausted(Budget(stop_at_reward=1.0), None) is None
 
 
-# ---- shipped templates must not pair a ceiling with a single trial ---------
-
 # ---- #413: "plan completed/stopped early" vs "ceiling hit" classification -----
 
 def test_budget_exhausted_kind_is_plan_for_max_iterations(tmp_path):
@@ -194,6 +192,51 @@ def test_budget_exhausted_kind_empty_when_not_exhausted(tmp_path):
     rd = RunDir.create(tmp_path, ts="t", budget=Budget(max_iterations=5))
     assert rd.budget_exhausted() == (False, "")
     assert rd.budget_exhausted_kind() == ""
+
+
+# ---- #413 follow-up: cap-wins when a plan condition AND a ceiling fire together ----
+#
+# A reviewer caught that `stop_condition`'s FIRST MATCH (used for the reason string, and
+# which must stay byte-identical — other code parses it) was also being used to pick the
+# kind. That made a simultaneous plan+cap hit render as "plan completed" whenever the plan
+# condition happened to be checked first. The reason string is unchanged (still names
+# whichever condition `stop_condition` matches first); only the kind must be "cap" the
+# moment ANY ceiling is also satisfied.
+
+def test_kind_is_cap_when_max_iterations_and_max_usd_fire_together(tmp_path):
+    rd = RunDir.create(tmp_path, ts="t", budget=Budget(max_iterations=5, max_usd=10.0))
+    rd.update_spent(iterations=5, usd=15.0)
+    # the reason is unchanged: max_iterations is still checked (and so named) first.
+    exhausted, why = rd.budget_exhausted()
+    assert exhausted and "max_iterations" in why
+    assert rd.budget_exhausted_kind() == "cap"
+
+
+def test_kind_is_cap_when_stall_and_max_optimizer_usd_fire_together(tmp_path):
+    rd = RunDir.create(tmp_path, ts="t", budget=Budget(stall=2, max_optimizer_usd=1.0))
+    rd.update_spent(optimizer_usd=1.0)
+    rd.update_spent(accepted=False)
+    rd.update_spent(accepted=False)
+    exhausted, why = rd.budget_exhausted()
+    assert exhausted and "max_optimizer_usd" in why  # checked before stall — reason unchanged
+    assert rd.budget_exhausted_kind() == "cap"
+
+
+def test_kind_is_cap_when_stop_at_reward_and_max_metric_calls_fire_together(tmp_path):
+    rd = RunDir.create(
+        tmp_path, ts="t", budget=Budget(stop_at_reward=0.9, max_metric_calls=3))
+    rd.update_spent(best_val=0.95, metric_calls=3)
+    exhausted, why = rd.budget_exhausted()
+    assert exhausted and "reward ceiling" in why  # checked before max_metric_calls
+    assert rd.budget_exhausted_kind() == "cap"
+
+
+def test_dashboard_mirror_kind_is_cap_when_plan_and_cap_fire_together():
+    """Same cap-wins requirement on the dashboard's standalone mirror."""
+    from cap_evolve import dashboard
+    budget = Budget(max_iterations=5, max_usd=10.0)
+    spent = Spent(iterations=5, usd=15.0)
+    assert dashboard._budget_exhausted_kind(budget, spent) == "cap"
 
 
 def test_no_shipped_template_pairs_stop_at_reward_with_num_trials_1():

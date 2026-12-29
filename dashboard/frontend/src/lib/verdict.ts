@@ -101,7 +101,10 @@ export const BUDGET_EXHAUSTED_PLAN: Meta = {
   label: 'plan completed',
   tone: 'text-muted',
   ring: 'border-line',
-  Icon: CircleDashed,
+  // CheckCircle2 (same glyph as the `completed` status), not CircleDashed — a dashed
+  // circle reads as "pending/in progress" elsewhere in this file (`seed`, `screened`),
+  // the opposite of what this badge means.
+  Icon: CheckCircle2,
   blurb: 'The run finished its planned iterations, or stopped early as configured — not a money/metric-call ceiling.',
 }
 
