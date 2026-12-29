@@ -166,7 +166,7 @@ belongs to whatever capability edits the agent's instructions, not here.
 | Action | Changes | Why it moves the metric |
 |--------|---------|-------------------------|
 | `description` | tool-level wording incl. in-desc examples | the single biggest lever on *selection* |
-| `params` | per-parameter descriptions / defaults | drives correct *argument-filling* |
+| `params` | per-parameter descriptions (defaults need `schema`) | drives correct *argument-filling* |
 | `examples` | example call strings | shows concrete well-formed calls |
 | `schema` | the full JSON Schema (types, `required`, `enum`) | constrains/guides the model's output |
 | `code` | **the handler body of an EXISTING tool** | **the default high-leverage edit** — convert a violated prose rule into an in-body guard; expect to edit SEVERAL bodies per iteration |

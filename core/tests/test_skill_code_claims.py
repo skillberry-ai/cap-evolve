@@ -17,6 +17,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 CORE = str(Path(__file__).resolve().parents[1])
 if CORE not in sys.path:
     sys.path.insert(0, CORE)
@@ -119,6 +121,81 @@ def test_apply_refuses_a_code_key_smuggled_through_add(tmp_path):
     added = [t for t in json.loads((tmp_path / "tools.json").read_text())["tools"]
              if t["name"] == "u"][0]
     assert "code" in added
+
+
+def _one_tool(tmp_path):
+    (tmp_path / "tools.json").write_text(json.dumps({"tools": [
+        {"name": "t", "description": "d",
+         "parameters": {"type": "object", "properties": {"n": {"type": "integer"}},
+                        "required": ["n"]},
+         "examples": []}]}))
+    return {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
+
+
+def test_apply_refuses_a_params_edit_that_adds_or_mistypes_a_field(tmp_path):
+    """#372 review: a description-only `params` edit must not create a field the server does
+    not serve, and its description must be a string."""
+    seed = _one_tool(tmp_path)
+    policy = {"allow": ["description", "params", "examples", "add", "remove"]}
+    for value in ({"properties": {"new_field": {"description": "x"}}},
+                  {"properties": {"n": {"description": 0}}},
+                  {"properties": {"n": {"description": {"type": "string"}}}}):
+        report = tool_surface.apply(tmp_path, policy, [{"tool": "t", "kind": "params", "value": value}])
+        assert report["refused"], value
+        assert json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"] == seed
+
+
+def test_apply_refuses_remove_then_add_that_rewrites_a_schema(tmp_path):
+    """#372: `remove` + `add` in one batch must not replace an existing tool's schema."""
+    seed = _one_tool(tmp_path)
+    policy = {"allow": ["description", "params", "examples", "add", "remove"]}
+    report = tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "description": "d2",
+                                  "parameters": {"type": "array", "required": ["x"]}}}])
+    assert report["refused"], "re-adding t with new parameters must be refused"
+    # same parameters (a re-describe) still goes through
+    report = tool_surface.apply(tmp_path, policy, [
+        {"kind": "add", "value": {"name": "t", "description": "d3", "parameters": seed}}])
+    assert report["refused"] == []
+    # a policy that allows schema keeps the old behaviour
+    report = tool_surface.apply(tmp_path, {"allow": ["add", "remove", "schema"]}, [
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "parameters": {"type": "array"}}}])
+    assert report["refused"] == []
+
+
+def test_accepted_params_edit_never_changes_the_schema_property(tmp_path_factory):
+    """Property (#372 review): under a policy without `schema`, any `params` edit that is accepted
+    leaves `parameters` equal to the seed once descriptions are stripped, with str descriptions."""
+    hypothesis = pytest.importorskip("hypothesis")
+    st = hypothesis.strategies
+    leaf = st.one_of(st.text(max_size=3), st.integers(), st.none())
+    spec = st.dictionaries(st.sampled_from(["description", "type", "default", "enum"]), leaf, max_size=3)
+    value = st.one_of(
+        st.dictionaries(st.sampled_from(["properties", "type", "required"]),
+                        st.dictionaries(st.sampled_from(["n", "m", "z"]), spec, max_size=3), max_size=2),
+        leaf)
+
+    def strip(params):
+        out = json.loads(json.dumps(params))
+        for f in out.get("properties", {}).values():
+            f.pop("description", None)
+        return out
+
+    @hypothesis.settings(max_examples=300, deadline=None)
+    @hypothesis.given(value)
+    def check(v):
+        d = tmp_path_factory.mktemp("p")
+        seed = _one_tool(d)
+        report = tool_surface.apply(d, {"allow": ["params"]}, [{"tool": "t", "kind": "params", "value": v}])
+        after = json.loads((d / "tools.json").read_text())["tools"][0]["parameters"]
+        if not report["refused"]:
+            assert strip(after) == seed
+            assert all(isinstance(f.get("description", ""), str) for f in after["properties"].values())
+        else:
+            assert after == seed
+    check()
 
 
 def test_validate_does_not_consult_the_policy():

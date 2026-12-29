@@ -51,8 +51,10 @@ change through, when `schema`/`code` are not in the policy (#372):
   *expose a tool the server already serves*; never invent one.
 
 `validate()` still does not know about the policy — it checks well-formedness
-only (see "Artifact + handlers") — but the boundary above is now enforced in
-`apply()` itself, not left to discipline.
+only (see "Artifact + handlers"). The refusals above run only when edits go
+through `apply()`. The loop does not call `apply()`, so an optimizer that writes
+`tools.json` directly is not re-checked. Keeping to the boundary is still your
+job (#372).
 
 The effective policy is `policy.json` **in the capability dir** (not
 `inputs/policy.json`) — that is the path `cap_evolve.tool_surface.load_policy`

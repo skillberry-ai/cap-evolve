@@ -153,9 +153,13 @@ All notable changes to cap-evolve are documented here. The format follows
   edit kinds could carry a forbidden change through unrefused (#372): a `params` value was shallow-merged into
   the wire `parameters`, so a value containing `properties`, `type`, `required`, or `enum` rewrote the schema
   without a refusal; an `add`/`compose` value was appended verbatim, so a `code` key on it landed unrefused.
-  `apply` now refuses a `params` value outside `properties.<field>.description` and an `add`/`compose` value
-  carrying `code`, in either case only when `schema`/`code` is not itself in the effective policy — so the
-  `tools` capability, whose default policy allows both, is unaffected.
+  `apply` now refuses a `params` value outside a string `properties.<field>.description` on a field the schema
+  already declares, an `add`/`compose` value carrying `code`, and a `remove` + `add` that re-adds an existing
+  tool with different `parameters`. Each refusal applies only when `schema`/`code` is not itself in the
+  effective policy, so the `tools` capability's default policy, which allows both, is unaffected. A `tools`
+  policy tightened to exclude `schema` now refuses a `params` `default`. A description-only `params` edit now
+  merges per field. Before, it replaced `properties` wholesale and erased each field's `type`. The loop still
+  calls only `validate()`, so `tools.json` edits made outside `apply()` stay unchecked (rest of #372).
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

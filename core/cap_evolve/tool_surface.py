@@ -55,16 +55,17 @@ def materialize(capability_dir: Path) -> dict:
     return parts
 
 
-def _is_safe_params_edit(val: object) -> bool:
-    """True when ``val`` only touches ``properties.<field>.description`` — the one
-    ``params`` shape that cannot rewrite the wire schema (no ``type``, ``required``,
-    ``enum``, or a bare ``properties`` replacement)."""
+def _is_safe_params_edit(val: object, existing: dict) -> bool:
+    """True when ``val`` only sets a string ``properties.<field>.description`` on fields the
+    schema already declares (``existing``) — the one ``params`` shape that cannot rewrite the
+    wire schema (no ``type``, ``required``, ``enum``, new field, or bare ``properties`` replacement)."""
     if not isinstance(val, dict) or set(val) - {"properties"}:
         return False
     props = val.get("properties", {})
     if not isinstance(props, dict):
         return False
-    return all(isinstance(spec, dict) and set(spec) <= {"description"} for spec in props.values())
+    return all(field in existing and isinstance(spec, dict) and set(spec) <= {"description"}
+               and isinstance(spec.get("description", ""), str) for field, spec in props.items())
 
 
 def apply(capability_dir: Path, default_policy: dict, edits: list[dict] | None = None) -> dict:
@@ -91,6 +92,14 @@ def apply(capability_dir: Path, default_policy: dict, edits: list[dict] | None =
                 report["refused"].append(
                     {"edit": e, "reason": "value carries a 'code' key, not allowed by policy"})
                 continue
+            orig = by_name.get(val.get("name")) if isinstance(val, dict) else None
+            if ("schema" not in policy and orig is not None
+                    and val.get("parameters", {}) != orig.get("parameters", {})):
+                # remove + add of an existing tool would otherwise replace its schema wholesale
+                report["refused"].append(
+                    {"edit": e, "reason": "re-adding an existing tool with different "
+                                          "parameters is a schema edit, not allowed by policy"})
+                continue
             data.setdefault("tools", []).append(val)
             report["changed"].append(f"{kind}:{val.get('name')}")
         elif kind == "remove":
@@ -103,14 +112,14 @@ def apply(capability_dir: Path, default_policy: dict, edits: list[dict] | None =
             elif kind == "params":
                 if "schema" in policy:
                     tool.setdefault("parameters", {}).update(val if isinstance(val, dict) else {})
-                elif _is_safe_params_edit(val):
+                elif _is_safe_params_edit(val, tool.get("parameters", {}).get("properties", {})):
                     props = tool.setdefault("parameters", {}).setdefault("properties", {})
                     for field, spec in val.get("properties", {}).items():
-                        props.setdefault(field, {})["description"] = spec.get("description", "")
+                        props[field]["description"] = spec.get("description", "")
                 else:
                     report["refused"].append(
-                        {"edit": e, "reason": "params value must be limited to "
-                                               "properties.<field>.description"})
+                        {"edit": e, "reason": "params value must be limited to a string "
+                                               "properties.<field>.description on a declared field"})
                     continue
             elif kind == "examples":
                 tool["examples"] = val
