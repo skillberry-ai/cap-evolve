@@ -376,12 +376,14 @@ def build_parser() -> argparse.ArgumentParser:
 def _nway(args, run_dir: Path, survivors: list[str]) -> int:
     import _bootstrap  # noqa: F401
     import merge_n
-    from cap_evolve import RunDir
+    from cap_evolve import RunDir, optimizer_config
     from cap_evolve.candidate_graph import CandidateGraph
     from cap_evolve.specfile import spec_for_run
 
     rd = RunDir.open(run_dir)
-    if not merge_n.enabled(spec_for_run(rd, Path(args.project))):
+    _spec = spec_for_run(rd, Path(args.project))
+    optimizer_config.record(rd, optimizer_config.resolve(_spec))  # #1042: what THIS call saw
+    if not merge_n.enabled(_spec):
         print("smart_merge is off; use the pairwise path (omit --nway)", file=sys.stderr)
         return 2
     work = run_dir / "work"

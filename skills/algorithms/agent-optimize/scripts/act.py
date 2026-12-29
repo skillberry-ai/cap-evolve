@@ -108,6 +108,7 @@ class Ctx:
         self.strict = a.strict
         self.spec = spec_for_run(self.run_dir, self.project)
         self.cfg = optimizer_config.resolve(self.spec)
+        optimizer_config.record(self.run_dir, self.cfg)  # #1042: what THIS act.py call saw
         self.warnings: list[str] = []
         # #762: the first act call (or conductor backend) of a run seals the project's eval surface
         if self.project and self.project.is_dir():
@@ -919,7 +920,11 @@ def complete_finalize(ctx, intent: dict) -> dict:
     test = harness.split_result_from_rollouts(run_dir, "FINAL", "test")
     if not test.per_task:
         raise Refused("finalize.intent exists but there are no FINAL test rollouts to complete from")
-    payload = {"test": test.to_dict(), "best_id": best, "optimizer": {"ablation": ctx.cfg}}
+    optimizer = {"ablation": ctx.cfg}
+    mixed = [v for v in optimizer_config.seen(run_dir) if v != ctx.cfg]
+    if mixed:  # #1042: another in-run step saw different CAPEVOLVE_* env than this one
+        optimizer["ablation_mixed"] = mixed
+    payload = {"test": test.to_dict(), "best_id": best, "optimizer": optimizer}
     if best != "seed":
         base = harness.split_result_from_rollouts(run_dir, "FINAL_seed", "test")
         if not base.per_task:

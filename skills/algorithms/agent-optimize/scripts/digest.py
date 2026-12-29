@@ -296,6 +296,7 @@ def config_warning(cfg: dict) -> str | None:
 def build(run_dir, project: Path | None = None, spec: dict | None = None, strict: bool = False) -> dict:
     spec = spec if spec is not None else spec_for_run(run_dir, project)
     cfg = optimizer_config.resolve(spec)
+    optimizer_config.record(run_dir, cfg)  # #1042: what THIS digest.py call saw
     meter(run_dir, strict)
     b, s = run_dir.budget, run_dir.spent
     warnings: list[str] = []

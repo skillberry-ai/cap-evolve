@@ -6675,7 +6675,11 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     records which ablation switches produced this result (#1042); resolved live, same as
     every other reader of these switches (act.py, digest.py, ...) — resolved and validated
     BEFORE ``begin_test_attempt()`` so a bad ``CAPEVOLVE_*`` value or spec key raises before
-    the seal window opens, not after test is scored and the seal can't be retried.
+    the seal window opens, not after test is scored and the seal can't be retried. If any
+    in-run step logged (``optimizer_config.record``) a different vector than this process
+    resolves, ``final.json["optimizer"]["ablation_mixed"]`` lists them — this process only
+    ever KNOWS its own env, and a step elsewhere (another CLI call, host.py's fallback
+    seal) may not share it.
 
     ``finalize`` is the ONE place ``final.json`` is written, and every path that ever
     produces a sealed run goes through it — the deterministic ``finalize`` phase, and
@@ -6699,8 +6703,15 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     else:
         result = evaluate_candidate(adapter, best_dir, run_dir=run_dir, split="test",
                                     n_trials=n_trials, ks=ks, tag="FINAL", _finalize=True)
-    payload = {"test": result.to_dict(), "best_id": run_dir.best_id,
-               "optimizer": {"ablation": ablation}}
+    optimizer = {"ablation": ablation}
+    # #1042 follow-up: a loop step (act.py, digest.py, ...) runs in its own process, and may
+    # see different CAPEVOLVE_* env than this one (host.py's fallback seal runs measure.py in
+    # the host's env; an agent's `export` does not survive to its next Bash call either). Flag
+    # it instead of silently reporting only what THIS (sealing) process saw.
+    mixed = [v for v in optimizer_config.seen(run_dir) if v != ablation]
+    if mixed:
+        optimizer["ablation_mixed"] = mixed
+    payload = {"test": result.to_dict(), "best_id": run_dir.best_id, "optimizer": optimizer}
     if reused:
         payload["seed_test_reused_from"] = reused["prior_run_dir"]
         run_dir.log_event("seed_test_reused", prior_run_dir=reused["prior_run_dir"],

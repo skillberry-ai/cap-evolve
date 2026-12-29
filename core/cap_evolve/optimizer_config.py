@@ -78,6 +78,36 @@ def resolve(spec: dict | None = None) -> dict[str, bool]:
     return out
 
 
+def record(run_dir, cfg: dict) -> None:
+    """Log the switches THIS process runs with, once per distinct vector, so ``finalize``
+    can tell when an in-run step did not see the same env it seals with (#1042): each
+    step resolves live in its own process, and nothing before this kept a record of what
+    any of them actually saw."""
+    if cfg not in seen(run_dir):
+        run_dir.log_event("ablation_seen", ablation=cfg)
+
+
+def seen(run_dir) -> list[dict]:
+    """The distinct switch vectors in-run steps logged via ``record``, oldest first."""
+    import json as _json
+    out: list[dict] = []
+    try:
+        with open(run_dir.events_path, encoding="utf-8") as f:
+            for line in f:
+                if '"ablation_seen"' not in line:
+                    continue
+                try:
+                    ev = _json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(ev, dict) and ev.get("kind") == "ablation_seen"
+                        and isinstance(ev.get("ablation"), dict) and ev["ablation"] not in out):
+                    out.append(ev["ablation"])
+    except OSError:
+        pass
+    return out
+
+
 def enabled(key: str, spec: dict | None = None) -> bool:
     if key not in DEFAULTS:
         raise ValueError(f"unknown ablation key {key!r}; valid keys: {sorted(DEFAULTS)}")
