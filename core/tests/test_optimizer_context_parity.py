@@ -11,13 +11,15 @@ context (``hill-climb``, ``gepa``, ``skillopt``), driving one real iteration of 
 the mock (zero-API) optimizer on toy_calc and checking the assembled optimizer working dir
 + rendered prompt piece by piece. Each failure names the algorithm and the missing piece.
 
-SCOPE, stated plainly because the list is enumerated and not discovered: ``ALGORITHMS``
-below is a literal, so an algorithm absent from it is NOT covered — it can still run blind
-while this file stays green. ``agent-optimize`` and ``evograph`` ship today, declare none of
-the context flags and drive their own loops; they are out of scope for issue #109. Making
-this test discover algorithms instead of enumerating them is tracked separately, and until
-that lands a new algorithm must be added to ``ALGORITHMS`` (and to
-``cli.OPTIMIZER_CONTEXT_ALGORITHMS``) by hand.
+SCOPE: ``ALGORITHMS`` below is DISCOVERED from ``skills/algorithms/*/`` — the same registry
+``cli._resolve_algorithm``/``skill_run`` resolves against — minus an explicit, reasoned
+exemption list (``EXEMPT_FROM_CONTEXT_PARITY``). ``agent-optimize`` and ``evograph`` drive
+their own loops rather than ``hill_climb_loop``/``gepa_loop``/``skillopt_loop`` and are
+exempted there, by name, with a reason each. A new algorithm directory therefore either
+threads the context (lands in ``cli.OPTIMIZER_CONTEXT_ALGORITHMS`` and passes the parity
+assertions below) or is added to the exemption list with a reason — it cannot silently run
+blind while this file stays green, because ``test_context_algorithms_match_discovery`` below
+asserts the three sets (discovered, context-threading, exempt) partition exactly.
 """
 
 import shutil
@@ -33,9 +35,44 @@ MOCK_RUN = REPO / "skills" / "optimizers" / "run-optimizer" / "scripts" / "run.p
 sys.path.insert(0, str(CORE))
 sys.path.insert(0, str(EXAMPLE))
 
-#: The algorithms that take a ``harness.OptimizerContext``. A LITERAL, so it is also the
-#: exact scope of this guard — see the module docstring.
-ALGORITHMS = ("hill-climb", "gepa", "skillopt")
+#: Every algorithm the CLI can resolve — the same registry ``cli._resolve_algorithm`` /
+#: ``skill_run`` uses. Discovered, not enumerated: adding a directory here changes what
+#: this guard checks without anyone editing this file.
+DISCOVERED_ALGORITHMS = tuple(sorted(
+    p.name for p in (REPO / "skills" / "algorithms").iterdir() if p.is_dir()))
+
+#: Algorithms exempted from the optimizer-context guarantee, each with a reason. They
+#: drive their own loop rather than ``hill_climb_loop``/``gepa_loop``/``skillopt_loop``,
+#: so ``OptimizerContext`` injection doesn't apply — this is a deliberate, visible carve-out
+#: a reviewer can challenge, not a silent skip. Anything NOT here and NOT in
+#: ``cli.OPTIMIZER_CONTEXT_ALGORITHMS`` fails ``test_context_algorithms_match_discovery``.
+EXEMPT_FROM_CONTEXT_PARITY = {
+    "agent-optimize": "drives its own agent-mode conversational loop; assembles its own "
+                       "read-context rather than going through hill_climb_loop/gepa_loop/"
+                       "skillopt_loop",
+    "evograph": "drives its own evolutionary-graph loop outside hill_climb_loop/gepa_loop/"
+                "skillopt_loop",
+}
+
+#: The algorithms that take a ``harness.OptimizerContext`` — every discovered algorithm
+#: minus the explicit exemptions above.
+ALGORITHMS = tuple(a for a in DISCOVERED_ALGORITHMS if a not in EXEMPT_FROM_CONTEXT_PARITY)
+
+
+def test_context_algorithms_match_discovery():
+    """The three-way split (threads context / exempt / neither) must be exhaustive.
+
+    ``cli.OPTIMIZER_CONTEXT_ALGORITHMS`` is the single source of truth for which
+    algorithms get the full read-context — this asserts ``ALGORITHMS`` (derived from the
+    skills/algorithms/ registry minus EXEMPT_FROM_CONTEXT_PARITY) matches it exactly, and
+    that every discovered algorithm lands in exactly one of the two buckets. A new
+    algorithm directory that is in neither bucket fails here by name.
+    """
+    from cap_evolve import cli
+
+    assert set(ALGORITHMS) == cli.OPTIMIZER_CONTEXT_ALGORITHMS, (
+        set(ALGORITHMS) ^ cli.OPTIMIZER_CONTEXT_ALGORITHMS)
+    assert set(DISCOVERED_ALGORITHMS) == set(ALGORITHMS) | set(EXEMPT_FROM_CONTEXT_PARITY)
 # A parallel-capable optimizer row: exercises the features reference, the native skills
 # dir and the {{PARALLEL_NOTE}} that skillopt used to get wrong.
 OPTIMIZER_NAME = "claude-code"

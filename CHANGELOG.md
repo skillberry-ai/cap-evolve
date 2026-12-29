@@ -9,6 +9,12 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Added
+- `core/tests/test_optimizer_context_parity.py` now discovers algorithms from
+  `skills/algorithms/*/` (the registry the CLI resolves against) instead of enumerating a
+  literal tuple, so a new algorithm either threads the optimizer read-context or fails a
+  test by name. `agent-optimize` and `evograph` are an explicit, reasoned exemption list,
+  asserted to match the discovered algorithms that aren't in
+  `cli.OPTIMIZER_CONTEXT_ALGORITHMS` (#375).
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.
