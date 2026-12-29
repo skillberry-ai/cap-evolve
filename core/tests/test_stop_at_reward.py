@@ -157,6 +157,45 @@ def test_dashboard_mirror_tolerates_missing_budget_or_spent():
 
 # ---- shipped templates must not pair a ceiling with a single trial ---------
 
+# ---- #413: "plan completed/stopped early" vs "ceiling hit" classification -----
+
+def test_budget_exhausted_kind_is_plan_for_max_iterations(tmp_path):
+    rd = RunDir.create(tmp_path, ts="t", budget=Budget(max_iterations=2))
+    rd.update_spent(iterations=2)
+    assert rd.budget_exhausted() == (True, "max_iterations reached (2/2)")
+    assert rd.budget_exhausted_kind() == "plan"
+
+
+def test_budget_exhausted_kind_is_plan_for_stall(tmp_path):
+    rd = RunDir.create(tmp_path, ts="t", budget=Budget(stall=2))
+    rd.update_spent(accepted=False)
+    rd.update_spent(accepted=False)
+    assert rd.budget_exhausted_kind() == "plan"
+
+
+def test_budget_exhausted_kind_is_plan_for_stop_at_reward(tmp_path):
+    rd = RunDir.create(tmp_path, ts="t", budget=Budget(stop_at_reward=0.9))
+    rd.update_spent(best_val=0.95)
+    assert rd.budget_exhausted_kind() == "plan"
+
+
+def test_budget_exhausted_kind_is_cap_for_money_and_call_ceilings(tmp_path):
+    for kwargs, spent_kwargs in (
+        ({"max_usd": 1.0}, {"usd": 1.0}),
+        ({"max_optimizer_usd": 1.0}, {"optimizer_usd": 1.0}),
+        ({"max_metric_calls": 1}, {"metric_calls": 1}),
+    ):
+        rd = RunDir.create(tmp_path / str(kwargs), ts="t", budget=Budget(**kwargs))
+        rd.update_spent(**spent_kwargs)
+        assert rd.budget_exhausted_kind() == "cap", kwargs
+
+
+def test_budget_exhausted_kind_empty_when_not_exhausted(tmp_path):
+    rd = RunDir.create(tmp_path, ts="t", budget=Budget(max_iterations=5))
+    assert rd.budget_exhausted() == (False, "")
+    assert rd.budget_exhausted_kind() == ""
+
+
 def test_no_shipped_template_pairs_stop_at_reward_with_num_trials_1():
     """A ceiling is only meaningful if `best_val` could have been wrong.
 

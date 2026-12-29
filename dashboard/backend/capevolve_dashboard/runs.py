@@ -58,6 +58,7 @@ def list_runs(base_dir: Path) -> list[dict]:
             # called every unfinalized run "live", including ones that died weeks ago.
             "status": s.get("status"),
             "status_reason": s.get("status_reason"),
+            "status_kind": s.get("status_kind"),
             "best_val": s.get("best_val"),
             "baseline_val": s.get("baseline_val"),
             "delta_pct": s.get("delta_pct"),

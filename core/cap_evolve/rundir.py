@@ -216,6 +216,51 @@ class Spent:
                    float(d.get("usersim_usd") or 0.0))
 
 
+#: Condition names whose reason means "the run finished or stopped early as configured" —
+#: neutral, not a money/call ceiling. Every other name ``stop_condition`` can return
+#: (``max_usd``, ``max_optimizer_usd``, ``max_metric_calls``, ``budget_reserved``) is one.
+PLAN_STOP_NAMES = frozenset({"max_iterations", "stall", "stop_at_reward"})
+
+
+def stop_condition(b: "Budget", s: "Spent") -> tuple[str, str] | None:
+    """(condition name, reason) for the first budget limit ``b``/``s`` hit, or None.
+
+    Pure function of ``Budget``/``Spent`` — the single source ``RunDir.budget_exhausted``
+    and ``dashboard._budget_exhausted`` both check, so the two can't drift apart (#413).
+    """
+    if b.stop_at_reward and s.best_val >= b.stop_at_reward - 1e-9:
+        return "stop_at_reward", f"reward ceiling reached (best val {s.best_val:.4f} >= {b.stop_at_reward:.4f})"
+    if b.max_iterations and s.iterations >= b.max_iterations:
+        return "max_iterations", f"max_iterations reached ({s.iterations}/{b.max_iterations})"
+    if b.max_metric_calls and s.metric_calls >= b.max_metric_calls:
+        return "max_metric_calls", f"max_metric_calls reached ({s.metric_calls}/{b.max_metric_calls})"
+    if b.max_usd and s.total_usd >= b.max_usd:
+        return "max_usd", (f"max_usd reached (${s.total_usd:.2f}/${b.max_usd:.2f}; "
+                            f"run ${s.usd:.2f} + opt ${s.optimizer_usd:.2f} + intake ${s.intake_usd:.2f})")
+    if b.max_optimizer_usd and s.optimizer_usd >= b.max_optimizer_usd:
+        return "max_optimizer_usd", f"max_optimizer_usd reached (${s.optimizer_usd:.2f}/${b.max_optimizer_usd:.2f})"
+    if b.stall and s.stall >= b.stall:
+        return "stall", f"stalled ({s.stall} rejects in a row >= {b.stall})"
+    return None
+
+
+def stop_condition_kind(name: str) -> str:
+    """``"plan"`` or ``"cap"`` classification for a ``stop_condition``/``budget_reserved`` name."""
+    return "plan" if name in PLAN_STOP_NAMES else "cap"
+
+
+def _effective_spent_and_unfunded(run_dir) -> tuple["Spent", str | None]:
+    """``run_dir.spent`` with any in-flight reservation folded in, and the ``unfunded``
+    refusal note if a reservation was ever refused. Duck-typed test doubles with no
+    ``_state_lock`` have no reservations, so they skip straight to the plain ``spent``.
+    """
+    s = run_dir.spent
+    if hasattr(run_dir, "_state_lock"):
+        s = Spent.from_dict({**s.to_dict(), "metric_calls": s.metric_calls + run_dir.reserved_metric_calls()})
+        return s, run_dir._read_state().get("unfunded")
+    return s, None
+
+
 def reuse_baseline_error(path: Path):
     """Why ``path`` cannot be used for --reuse-baseline, or None when it can.
 
@@ -594,26 +639,24 @@ class RunDir:
             return {k: st[k] for k in fields}, wrote
 
     def budget_exhausted(self) -> tuple[bool, str]:
-        b, s = self.budget, self.spent
-        if hasattr(self, "_state_lock"):        # (duck-typed doubles in tests have no reservations)
-            s = Spent.from_dict({**s.to_dict(), "metric_calls": s.metric_calls + self.reserved_metric_calls()})
-            unfunded = self._read_state().get("unfunded")
-            if unfunded:
-                return True, f"budget_reserved: {unfunded}"
-        if b.stop_at_reward and s.best_val >= b.stop_at_reward - 1e-9:
-            return True, f"reward ceiling reached (best val {s.best_val:.4f} >= {b.stop_at_reward:.4f})"
-        if b.max_iterations and s.iterations >= b.max_iterations:
-            return True, f"max_iterations reached ({s.iterations}/{b.max_iterations})"
-        if b.max_metric_calls and s.metric_calls >= b.max_metric_calls:
-            return True, f"max_metric_calls reached ({s.metric_calls}/{b.max_metric_calls})"
-        if b.max_usd and s.total_usd >= b.max_usd:
-            return True, (f"max_usd reached (${s.total_usd:.2f}/${b.max_usd:.2f}; "
-                          f"run ${s.usd:.2f} + opt ${s.optimizer_usd:.2f} + intake ${s.intake_usd:.2f})")
-        if b.max_optimizer_usd and s.optimizer_usd >= b.max_optimizer_usd:
-            return True, f"max_optimizer_usd reached (${s.optimizer_usd:.2f}/${b.max_optimizer_usd:.2f})"
-        if b.stall and s.stall >= b.stall:
-            return True, f"stalled ({s.stall} rejects in a row >= {b.stall})"
-        return False, ""
+        s, unfunded = _effective_spent_and_unfunded(self)
+        if unfunded:
+            return True, f"budget_reserved: {unfunded}"
+        cond = stop_condition(self.budget, s)
+        return (True, cond[1]) if cond else (False, "")
+
+    def budget_exhausted_kind(self) -> str:
+        """``"plan"`` (``max_iterations``/``stall``/``stop_at_reward`` — the run finished or
+        early-stopped as configured) or ``"cap"`` (a money/metric-call ceiling, including an
+        unfunded reservation) for whatever ``budget_exhausted()`` just reported. ``""`` when
+        nothing is exhausted. Dashboard status/badges use this to stop painting "finished the
+        plan" amber, the same colour as "ran out of money" (#413).
+        """
+        s, unfunded = _effective_spent_and_unfunded(self)
+        if unfunded:
+            return "cap"
+        cond = stop_condition(self.budget, s)
+        return stop_condition_kind(cond[0]) if cond else ""
 
     def record_spend_warnings(self) -> list[dict]:
         """Emit a ``budget_warning`` event once per crossed soft threshold.
