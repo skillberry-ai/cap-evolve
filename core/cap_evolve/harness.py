@@ -6567,6 +6567,43 @@ def _finalize_train_val(adapter, run_dir: RunDir, cid: str, tag: str, *,
     return {"train": train_out, "val": val_out}
 
 
+def _champion_selection_gap(run_dir: RunDir, payload: dict, *, champion_id: str | None = None) -> dict | None:
+    """Report-only (#757a): how far the champion's sealed test reward falls below the val
+    reward that got it picked. ``value = best_val - test``; positive means val looked
+    better than the held-out truth — the bias selection-on-val always introduces.
+
+    ``best_val`` must be THIS champion's own val, not a run-wide high-water mark: under
+    ``gate_mode: pareto`` a later, lower-val candidate can still become champion (it wins
+    on cost), and ``run_dir.spent.best_val`` only ever goes up (``update_spent``'s
+    max-update) or is left stale (``set_best`` called without ``val``) — either way it can
+    belong to an earlier, different candidate (#757a review). So ``best_val`` and its
+    ``se`` are read from the SAME place every caller already reconstructs the champion's own
+    val from disk: ``payload["best"]["val"]`` (``finalize``'s ``_finalize_train_val`` /
+    ``act.py``'s ``_bookend``, both built from ``split_result_from_rollouts(run_dir,
+    champion_id, "val")``) — one SplitResult, so reward and stderr can never mix candidates.
+
+    val and test are different task sets, so this is an unpaired difference: when per-task
+    data exists on both sides, ``se`` is the same unpaired combination gate.py already uses
+    for val-vs-test SEs (sqrt of the two squared) — no new statistics invented. Returns None
+    when there is no real test measurement (n_scored == 0), or no verified val for THIS
+    champion (e.g. ``split_mode: pooled`` skips the val bookend) — never guess.
+    """
+    test = payload.get("test") or {}
+    test_reward = test.get("reward")
+    if not test.get("n_scored") or not isinstance(test_reward, (int, float)):
+        return None
+    val = (payload.get("best") or {}).get("val") or {}
+    best_val = val.get("reward")
+    if not isinstance(best_val, (int, float)):
+        return None
+    gap = {"champion_id": champion_id if champion_id is not None else run_dir.best_id,
+          "best_val": best_val, "test": test_reward,
+          "value": round(best_val - test_reward, 6), "se": None}
+    if val.get("per_task") and test.get("per_task"):
+        gap["se"] = round(math.sqrt(val["stderr"] ** 2 + test["stderr"] ** 2), 6)
+    return gap
+
+
 def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=(1, 2),
              baseline_dir: Path | None = None) -> dict:
     """Score the best candidate on the SEALED test split exactly once — and write the
@@ -6661,6 +6698,7 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
                                           n_trials=n_trials, ks=ks)
             payload["seed"] = {**seed_tv, "test": payload["test_baseline"]}
     payload["train_equals_val"] = bool(splits.train) and set(splits.train) == set(splits.val)
+    payload["selection_gap"] = _champion_selection_gap(run_dir, payload)
 
     run_dir.write_record("final.json", payload)     # a sealed split's per-task results stay sealed
     run_dir.commit_test()  # burn the seal ONLY now that the result(s) are computed + written

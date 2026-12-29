@@ -9,6 +9,23 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Added
+- `final.json` carries `selection_gap` (#757a): `{champion_id, best_val, test, value, se}`,
+  where `value = best_val - test` for the champion (`best_val` and its `se` are read from
+  the SAME `best.val` SplitResult the rest of `final.json`'s bookend already reconstructs
+  from the champion's own rollouts — never a run-wide high-water mark, so a `gate_mode:
+  pareto` run where the champion's val is below an earlier candidate's still reports the
+  champion's own number) — how much selection-on-val made the number look better than
+  held-out data confirms. `se` (unpaired, since val and test are different task sets:
+  `sqrt(se_val**2 + se_test**2)`, the same combination `gate.py` already uses) is filled in
+  only when per-task val and test data both exist for the champion, else `null`; the whole
+  field is `null` when test was never really measured, or the champion has no verified val
+  bookend. Computed by the one shared helper (`harness._champion_selection_gap`), called
+  from both `harness.finalize` and agent-optimize's crash-recovery `act.py
+  complete_finalize`, so every algorithm and every finalize path gets it. Reporting only: no
+  behavior change to gating, selection, or the test seal. `report` prefers this field
+  outright (value and SE always belong to one champion) and shows it as one extra line on its
+  existing
+  `Val→test gap:` output and as `val_test_gap_se` in its JSON summary.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.

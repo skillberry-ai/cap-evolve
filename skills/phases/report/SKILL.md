@@ -55,7 +55,7 @@ dir — do not hand-write or paraphrase them, or two runs stop being comparable.
 - **Held-out test (optimized skills): <r> ± <se>**  (pass^1=…, pass^k=…)
 [- Held-out test (baseline `<baseline_id>` skills): <r> ± <se>]
 [- **Test improvement (optimized − baseline): <+Δ>**]
-[- Val→test gap: <+Δ> — selection optimism on val; this gap IS the overfitting]
+[- Val→test gap: <+Δ>[, SE <se> (unpaired — val and test are different tasks)] — selection optimism on val; this gap IS the overfitting]
 - Iterations: <n>
 [- Optimized for: <consuming model> (tier <t>)]
 
@@ -68,7 +68,7 @@ dir does not carry; an unfinalized run is `finalized: false` with null test numb
 `run_dir`, `best_id`, `finalized` bool, `no_holdout` bool, `baseline_val`,
 `baseline_val_stderr`, `best_val`, `test_reward`, `test_stderr`,
 `test_baseline_reward`, `test_baseline_stderr`, `test_delta`, `test_pass_k` (k→float),
-`val_test_gap`, `iterations`, `target_profile` (`{model,tier,resolution_note}`), plus
+`val_test_gap`, `val_test_gap_se`, `iterations`, `target_profile` (`{model,tier,resolution_note}`), plus
 `dashboard` / `dashboard_server` / `*_error` on the paths that produce them.
 
 ## How to run

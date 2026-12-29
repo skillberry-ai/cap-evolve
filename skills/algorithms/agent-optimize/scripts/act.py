@@ -935,6 +935,9 @@ def complete_finalize(ctx, intent: dict) -> dict:
     payload["completed_from_existing_rollouts"] = True
     sp = run_dir.read_splits()
     payload["train_equals_val"] = bool(sp.train) and set(sp.train) == set(sp.val)
+    # Same selection_gap guarantee as the finalize phase (#757a) — this crash-recovery path
+    # writes final.json directly, so it must call the one shared helper too, not skip it.
+    payload["selection_gap"] = harness._champion_selection_gap(run_dir, payload, champion_id=best)
     _atomic_write(run_dir.root / "final.json", json.dumps(payload, indent=2))
     if not run_dir.read_splits().test_used:
         run_dir.commit_test()
