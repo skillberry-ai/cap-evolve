@@ -43,6 +43,26 @@ describe('Hub', () => {
     expect(screen.getByText('+100.0%')).toBeInTheDocument() // delta
   })
 
+  it('shows benchmark and intervention chips when the run recorded them', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify([{ ...RUN, benchmark: 'tau2-bench', intervention: 'blackbox' }]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    renderHub()
+    expect(await screen.findByText('tau2-bench')).toBeInTheDocument()
+    expect(screen.getByText('blackbox')).toBeInTheDocument()
+  })
+
+  it('omits the chips for an old run that recorded neither', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify([RUN]), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    )
+    renderHub()
+    expect(await screen.findByText('run_demo')).toBeInTheDocument()
+    expect(screen.queryByText('tau2-bench')).not.toBeInTheDocument()
+    expect(screen.queryByText('blackbox')).not.toBeInTheDocument()
+  })
+
   it('shows an empty state when there are no runs', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } }),

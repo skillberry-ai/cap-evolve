@@ -3,6 +3,9 @@
 # Values reference skills from the installed library (skills/_registry/manifest.json).
 # Kept flat (no inline maps) so the zero-dependency reader can parse it.
 
+# benchmark name, for display only (the dashboard's Hub card and run header show it next to the algorithm; #410)
+benchmark: tau2-bench
+
 # --- what to optimize -------------------------------------------------------
 capabilities: [system-prompt, tools]     # optimize the airline POLICY and the TOOLS jointly
 capability_path: seed_capability         # the artifact dir (a copy is optimized)

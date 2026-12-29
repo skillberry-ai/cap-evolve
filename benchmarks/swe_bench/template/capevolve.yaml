@@ -15,6 +15,9 @@
 #   OPENAI_API_KEY=sk-…
 #   SWEBENCH_INSTANCE_IDS=psf__requests-2317
 
+# benchmark name, for display only (the dashboard's Hub card and run header show it next to the algorithm; #410)
+benchmark: swe-bench
+
 capabilities:       [system-prompt]
 capability_path:    seed_capability
 optimizer_skill:    claude-code           # or: codex | gemini-cli | opencode | mock

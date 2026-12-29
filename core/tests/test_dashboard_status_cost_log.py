@@ -371,6 +371,46 @@ def test_algorithm_is_none_rather_than_a_guess_when_there_is_no_evidence():
         assert s["algorithm_source"] is None
 
 
+# ------------------------------------------------- benchmark/intervention (#410) ----
+
+def test_benchmark_and_intervention_come_from_the_run_config_event():
+    from cap_evolve import dashboard
+    ev = _events()[:3] + [
+        {"t": NOW + 4, "kind": "run_config", "spec": "capevolve.yaml", "project": "p",
+         "algorithm": "hill-climb", "optimizer": "claude-code",
+         "orchestration_mode": "deterministic", "intervention": "blackbox",
+         "benchmark": "tau2-bench"},
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        s = dashboard.reduce_run(_mk(Path(d), events=ev, baseline=_BASELINE))["summary"]
+        assert s["benchmark"] == "tau2-bench"
+        assert s["intervention"] == "blackbox"
+
+
+def test_benchmark_and_intervention_fall_back_to_the_project_spec():
+    from cap_evolve import dashboard
+    with tempfile.TemporaryDirectory() as d:
+        rd = _mk(Path(d), events=_events()[:3], baseline=_BASELINE,
+                 spec="algorithm_skill: hill-climb\n"
+                      "benchmark: swe-bench-lite\n"
+                      "intervention: blackbox\n")
+        s = dashboard.reduce_run(rd)["summary"]
+        assert s["benchmark"] == "swe-bench-lite"
+        assert s["intervention"] == "blackbox"
+
+
+def test_benchmark_and_intervention_are_none_on_an_old_run_with_no_evidence():
+    """An old run dir predating #410 has no run_config `benchmark`/`intervention`
+    and no sibling project/ — both must come back None, not a fabricated default
+    (e.g. "direct"), so the dashboard omits the chip rather than guessing."""
+    from cap_evolve import dashboard
+    with tempfile.TemporaryDirectory() as d:
+        s = dashboard.reduce_run(_mk(Path(d), events=_events()[:3],
+                                     baseline=_BASELINE))["summary"]
+        assert s["benchmark"] is None
+        assert s["intervention"] is None
+
+
 # ------------------------------------------------------------ indecisive ----
 
 def test_indecisive_step_is_not_a_rejection_and_never_sets_the_best():

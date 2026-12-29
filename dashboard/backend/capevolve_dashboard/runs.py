@@ -53,6 +53,9 @@ def list_runs(base_dir: Path) -> list[dict]:
             "run_id": path.name,
             "path": str(path),
             "algorithm": s.get("algorithm"),
+            # #410: display-only, None when the run recorded neither (see reduce_run).
+            "benchmark": s.get("benchmark"),
+            "intervention": s.get("intervention"),
             # Status comes straight from the reducer, which derives it from the event
             # log's own evidence (finalize / budget / silence). The old local helper
             # called every unfinalized run "live", including ones that died weeks ago.

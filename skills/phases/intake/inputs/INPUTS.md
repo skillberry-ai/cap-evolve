@@ -132,6 +132,12 @@ path, how to obtain it, and the alternatives. Never invent a NEEDED input.
   leave blank and note it in `PROJECT.md`. Optionally set `target_profile_file` to a raw
   text/markdown file to override the resolved tier's built-in brief.
 
+- **benchmark** (default `""`): free-text name of the benchmark/eval being onboarded
+  (e.g. `tau2-bench`, `swe-bench-lite`, the `ci/benchmarks/<leg>` name) — display only,
+  shown on the dashboard's Hub card and run header next to the algorithm. Set it from
+  what you already know by this point (the benchmark named in the conversation, or the
+  `runner_repo_path`/CI leg you are about to set) — never a new question to the user.
+
 - **runner_repo_path** (default `""`): the benchmark/runner SOURCE (a local path or
   checkout), surfaced to the optimizer as READ-ONLY context so it can consult the
   runner's tools / scoring / task structure while proposing edits. Set it when the

@@ -1128,13 +1128,20 @@ def _cmd_run(argv):
     # Make the run self-describing: which spec/project/algorithm produced it. Without
     # this, a run started against the wrong spec leaves no artifact that says so.
     try:
+        run_config_kw = {}
+        # #410: optional `benchmark:` spec field (the dashboard's benchmark-name chip).
+        # Omitted entirely when unset, same as any other optional field — never a guess.
+        benchmark = str(spec.get("benchmark") or "").strip()
+        if benchmark:
+            run_config_kw["benchmark"] = benchmark
         _RunDir.open(workdir / run_dir).log_event(
             "run_config", spec=str(spec_path), project=str(proj_abs),
             algorithm=algorithm_name, optimizer=str(optimizer_name),
             orchestration_mode=orchestration_mode,
             # How the candidate was DELIVERED. Two runs of one capability can differ only in
             # this, so a run dir that omits it cannot say which number is which.
-            intervention=str(intervention_rec.get("intervention") or _intervention.DIRECT))
+            intervention=str(intervention_rec.get("intervention") or _intervention.DIRECT),
+            **run_config_kw)
     except Exception:  # noqa: BLE001 — provenance is best-effort, never fatal
         pass
 

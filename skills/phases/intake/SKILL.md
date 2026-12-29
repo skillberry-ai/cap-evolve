@@ -101,10 +101,11 @@ coding agent proposes edits), the algorithm (*the search loop*), dataset, splits
    c. add the benchmark-specific facts the template cannot know: where the runner
       writes traces, what the scoring source is, which data-model files the
       capability's code imports.
-5. **Set the spec keys** in `capevolve.yaml` — `runner_repo_path`,
-   `optimizer_instructions_file`, `capability_sources` (the module(s) a selected
-   capability's code imports, copied into the optimizer's `./guidance/sources/`),
-   `target_model`. `inputs/INPUTS.md` defines each one.
+5. **Set the spec keys** in `capevolve.yaml` — `benchmark` (the name you already have
+   from the conversation or from `runner_repo_path`/the CI leg — never a new question),
+   `runner_repo_path`, `optimizer_instructions_file`, `capability_sources` (the
+   module(s) a selected capability's code imports, copied into the optimizer's
+   `./guidance/sources/`), `target_model`. `inputs/INPUTS.md` defines each one.
    - **Caution (issue #252):** a *relative* `optimizer_instructions_file` resolves
      project-relative under `check` but cwd-relative under `run`, which then silently
      falls back to the generic template. Write it absolute, or verify `run` actually

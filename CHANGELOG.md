@@ -9,6 +9,11 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Added
+- Dashboard Hub card and run header show the run's benchmark name and intervention type (e.g.
+  `direct`/`blackbox`) next to the algorithm chip (#410). Both are read from the `run_config` event
+  (falling back to the project's `capevolve.yaml`); a new optional `benchmark:` spec field feeds the
+  name, `intervention:` was already recorded. A run with neither recorded omits the chips rather than
+  guessing.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.

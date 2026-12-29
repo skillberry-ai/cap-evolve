@@ -9,6 +9,9 @@
 #
 # See model_config.py for all supported providers.
 
+# benchmark name, for display only (the dashboard's Hub card and run header show it next to the algorithm; #410)
+benchmark: tau2-bench
+
 capabilities:       [system-prompt, tools]
 capability_path:    seed_capability
 optimizer_skill:    claude-code           # or: codex | gemini-cli | opencode | mock
