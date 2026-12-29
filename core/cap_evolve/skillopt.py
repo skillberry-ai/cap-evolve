@@ -227,7 +227,7 @@ _STEP_ID_RE = re.compile(r"^so_e(\d+)s(\d+)")
 _SLOW_ID_RE = re.compile(r"^so_e(\d+)_slow")
 
 
-def _resume_position(run_dir: RunDir, steps_per_epoch: int) -> tuple[int, int]:
+def _resume_position(run_dir: RunDir, steps_per_epoch: int, slow_update: bool = True) -> tuple[int, int]:
     """Where to (re)start the climb: ``(epoch, step_index)`` (1-based epoch, 0-based step).
 
     A resumed run must continue the epoch/step count from the candidates already on
@@ -254,6 +254,14 @@ def _resume_position(run_dir: RunDir, steps_per_epoch: int) -> tuple[int, int]:
     if last_epoch == 0:
         return 1, 0
     if last_step >= steps_per_epoch:
+        if slow_update and last_epoch >= 2:
+            # All of last_epoch's steps ran (and, per the check above, its slow
+            # update didn't) — e.g. the budget stopped right after the last step.
+            # Resume AT last_epoch with no steps left (last_step, not
+            # steps_per_epoch: a shrunk batch size can leave last_step higher), so
+            # the epoch-boundary slow update still fires for it instead of being
+            # skipped for good (#1086).
+            return last_epoch, last_step
         return last_epoch + 1, 0
     return last_epoch, last_step
 
@@ -339,7 +347,7 @@ def skillopt_loop(
     slow_updates: list[dict] = []
     epoch_stats: list[dict] = []
     # On resume, continue from the steps already recorded so no id is reused.
-    start_epoch, start_step = _resume_position(run_dir, steps_per_epoch)
+    start_epoch, start_step = _resume_position(run_dir, steps_per_epoch, slow_update)
     global_step = (start_epoch - 1) * steps_per_epoch + start_step
     stop_reason = None
     if start_epoch > 1 or start_step > 0:

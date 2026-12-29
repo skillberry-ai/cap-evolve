@@ -17,6 +17,11 @@ All notable changes to cap-evolve are documented here. The format follows
   `harness.json`, `memory/lessons.jsonl` and `hooks/*.py`. Memory is written by the optimizer from train/val traces
   and is read-only during scored rollouts; `validate()` fails `memory.write_during_eval: true` and lessons from the
   test split.
+### Fixed
+- skillopt resume: if the budget stopped right after an epoch's last step, before that epoch's
+  gated slow/meta update ran, resuming used to jump straight to the next epoch and skip that
+  slow update for good (#1086). `_resume_position` now resumes at the finished epoch with no
+  steps left so its pending slow update still runs.
 ### Changed
 - `INSIGHTS.md` is no longer seeded, folded or named to the optimizer (#1066): its lessons were written before the
   candidate was measured, never carried a RESULT, and repeated the journal entry. Lessons go in the `JOURNAL.md`
