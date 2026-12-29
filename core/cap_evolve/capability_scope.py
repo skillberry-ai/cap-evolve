@@ -199,6 +199,20 @@ def changed_files(parent_dir: Path, cand_dir: Path) -> dict[str, str]:
     return out
 
 
+def changed_protected(parent_dir: Path, cand_dir: Path, patterns: Sequence[str] | None) -> list[str]:
+    """Candidate-relative paths changed between ``parent_dir`` and ``cand_dir`` that hit one of
+    ``protected_paths``' ``patterns``.
+
+    The one place to check a hard lock OUTSIDE :mod:`integrity`'s content-hash seal (a single
+    Python call with no gap between the optimizer's turn and the check, so a live diff is the
+    same guarantee, with no manifest to write) — callers should use this instead of
+    reimplementing :func:`_match` against their own diff of :func:`changed_files`.
+    """
+    if not patterns:
+        return []
+    return sorted(rel for rel in changed_files(parent_dir, cand_dir) if _match(rel, patterns))
+
+
 def out_of_scope(scope: Scope, parent_dir: Path, cand_dir: Path) -> list[dict]:
     """The candidate's changes to files only an unselected capability owns."""
     if not scope.active:
@@ -261,18 +275,21 @@ def protected_brief(patterns: Sequence[str] | None, files: Sequence[str] | None 
     indecisive, not just a logged violation). ``""`` when ``patterns`` is empty/None.
 
     With ``files`` (the candidate's real paths) it names the concrete locked files when the
-    candidate actually has any, and says nothing otherwise — same convention as :func:`brief`.
-    Without ``files`` it names the raw globs.
+    candidate actually has any, ALWAYS also naming the raw globs: the seal voids a candidate for
+    adding a NEW file that matches one of them, which no current file can show. Without ``files``
+    it names the raw globs only.
     """
     if not patterns:
         return ""
+    globs = ", ".join(f"`{p}`" for p in patterns)
     if files is not None:
         hit = sorted(f for f in files if _match(f, patterns))
-        if not hit:
-            return ""
-        listing = ", ".join(f"`{f}`" for f in hit[:20]) + (f" (+{len(hit) - 20} more)" if len(hit) > 20 else "")
+        listing = (", ".join(f"`{f}`" for f in hit[:20])
+                   + (f" (+{len(hit) - 20} more)" if len(hit) > 20 else "")
+                   + ", or any new file matching ") if hit else ""
+        listing += globs
     else:
-        listing = ", ".join(f"`{p}`" for p in patterns)
+        listing = globs
     return ("## Hard-locked: do not touch these at all\n"
             f"These paths are sealed for this run: {listing}. They are content-hashed before "
             "your turn and re-verified before anything is scored — ANY change (edit, delete, "
@@ -282,28 +299,29 @@ def protected_brief(patterns: Sequence[str] | None, files: Sequence[str] | None 
 
 
 def lineage_violations(run_dir, best_id: str | None = None) -> list[dict]:
-    """Every ``capability_scope_violation`` event logged for a candidate in ``best_id``'s
-    lineage — its chain of parents back to the seed, walked over ``graph.jsonl``.
+    """``best_id``'s own out-of-scope changes against the seed — NOT a replay of every
+    ``capability_scope_violation`` event any ancestor ever logged.
 
-    The lineage is the only part of a run that actually reaches the final sealed capability:
-    an out-of-scope edit on a candidate that was later rejected (or superseded by a sibling)
-    never made it into ``best_id``'s own bytes, so it is not reported here — ``events.jsonl``
-    still has it for anyone auditing the whole run. Returns ``[]`` when there is no graph to
-    walk (``best_id`` unset, or no ``graph.jsonl``) or nothing was ever flagged.
+    An ancestor's violation can be reverted by a later child before ``best_id`` is reached: the
+    event log would still show it, falsely warning about bytes the winner no longer carries (and
+    double-counting a file two ancestors both touched). So this reads the event log only to learn
+    which capabilities were ever flagged, then diffs the winner's real bytes against the seed with
+    :func:`out_of_scope` — the same check :func:`log_violations` itself uses. Returns ``[]`` when
+    there is no best_id, nothing was ever flagged, or the winner's bytes ended up in scope.
     """
-    from .candidate_graph import CandidateGraph
     from . import eventstream
-    from . import lineage as _lineage
 
     best_id = best_id or getattr(run_dir, "best_id", None)
-    if not best_id:
+    if not best_id or best_id == "seed":
         return []
-    g = CandidateGraph.load(run_dir)
-    ids = set(_lineage.ancestors(g, best_id))
     events, _ = eventstream.read_new_events(run_dir.events_path, 0)
-    out = []
+    capabilities = None
     for ev in events:
-        if ev.get("kind") == "capability_scope_violation" and ev.get("candidate") in ids:
-            out.append({"candidate": ev.get("candidate"), "files": ev.get("files") or [],
-                        "n_files": ev.get("n_files", len(ev.get("files") or []))})
-    return out
+        if ev.get("kind") == "capability_scope_violation":
+            capabilities = ev.get("capabilities") or capabilities
+    if not capabilities:
+        return []
+    hits = out_of_scope(resolve(capabilities), run_dir.candidate_dir("seed"), run_dir.candidate_dir(best_id))
+    if not hits:
+        return []
+    return [{"candidate": best_id, "files": hits[:50], "n_files": len(hits)}]

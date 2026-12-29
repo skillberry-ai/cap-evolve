@@ -93,6 +93,57 @@ def test_out_of_scope_lists_added_modified_deleted(tmp_path):
     assert got == {"tools/a.py": "modified", "tools/new.py": "added", "tools/gone.py": "deleted"}
 
 
+# --- lineage_violations: the winner's own bytes, not a replay of the event log ------------------
+
+def _run_with_seed(tmp_path) -> "object":
+    from cap_evolve import Budget, RunDir
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="t1", budget=Budget(max_iterations=5))
+    seed = run_dir.candidate_dir("seed")
+    seed.mkdir(parents=True)
+    (seed / "prompt.txt").write_text("p")
+    return run_dir
+
+
+def test_lineage_violations_ignores_an_edit_the_winner_reverted(tmp_path):
+    """#1041 reopen r1 finding 2 / r2 finding 2: an ancestor's out-of-scope edit that a LATER
+    child reverted must not show up as a warning about the winner's (clean) bytes."""
+    from cap_evolve import graph
+
+    run_dir = _run_with_seed(tmp_path)
+    a_dir = run_dir.candidate_dir("A")
+    shutil.copytree(run_dir.candidate_dir("seed"), a_dir)
+    (a_dir / "tools").mkdir()
+    (a_dir / "tools" / "extra.py").write_text("# out of scope")
+    run_dir.log_event("capability_scope_violation", candidate="A", capabilities=["system-prompt"],
+                      files=[{"path": "tools/extra.py", "change": "added", "owners": ["tools"]}], n_files=1)
+    graph.append_node(run_dir, node_id="A", parents=["seed"], status="accepted")
+    # B (the winner) reverts A's out-of-scope edit: its bytes are byte-identical to the seed
+    b_dir = run_dir.candidate_dir("B")
+    shutil.copytree(run_dir.candidate_dir("seed"), b_dir)
+    graph.append_node(run_dir, node_id="B", parents=["A"], status="accepted")
+
+    assert cs.lineage_violations(run_dir, "B") == []
+
+
+def test_lineage_violations_does_not_double_count_a_re_proposed_tag(tmp_path):
+    """#1041 reopen r1 finding 2: two ``capability_scope_violation`` events logged for the SAME
+    out-of-scope file (e.g. agent-optimize re-proposing one tag) must not double the count."""
+    from cap_evolve import graph
+
+    run_dir = _run_with_seed(tmp_path)
+    winner_dir = run_dir.candidate_dir("W")
+    shutil.copytree(run_dir.candidate_dir("seed"), winner_dir)
+    (winner_dir / "tools").mkdir()
+    (winner_dir / "tools" / "extra.py").write_text("# out of scope")
+    for _ in range(2):  # the same tag re-proposed logs the same violation twice
+        run_dir.log_event("capability_scope_violation", candidate="W", capabilities=["system-prompt"],
+                          files=[{"path": "tools/extra.py", "change": "added", "owners": ["tools"]}], n_files=1)
+    graph.append_node(run_dir, node_id="W", parents=["seed"], status="accepted")
+
+    violations = cs.lineage_violations(run_dir, "W")
+    assert len(violations) == 1 and violations[0]["n_files"] == 1
+
+
 # --- what the optimizer is told ------------------------------------------------
 
 def test_capability_brief_names_the_read_only_files(tmp_path):
@@ -128,12 +179,36 @@ def test_capability_brief_names_protected_paths(tmp_path):
     (tmp_path / "prompt.txt").write_text("p")
     b = harness._capability_brief(["system-prompt"], root=tmp_path, protected_patterns=("reference/*",))
     assert "`reference/data_model.py`" in b and "discards your WHOLE candidate" in b
-    assert "Hard-locked" not in harness._capability_brief(["system-prompt"], root=tmp_path,
-                                                           protected_patterns=("nomatch/*",))
+    # a glob with no current match must still be named: the seal voids a candidate for ADDING a
+    # file that matches it, which no current file could ever show (#1041 r1 finding 1 / r2 finding 1)
+    b_nomatch = harness._capability_brief(["system-prompt"], root=tmp_path, protected_patterns=("nomatch/*",))
+    assert "Hard-locked" in b_nomatch and "`nomatch/*`" in b_nomatch
     # also reachable with capabilities=[] (no selected capability, but protected_paths still set)
     b = harness._capability_brief([], root=tmp_path, protected_patterns=("reference/*",))
     assert "`reference/data_model.py`" in b
     assert harness._capability_brief([], root=tmp_path) == ""
+
+
+def test_protected_brief_warns_about_a_glob_a_new_file_would_hit(tmp_path):
+    """#1041 reopen, r1 finding 1 / r2 finding 1: the brief must not go silent just because no
+    file matches a protected glob YET — the seal (integrity.verify) voids a candidate that ADDS
+    one just as surely as one that edits an existing match."""
+    from cap_evolve import harness, integrity
+
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    (seed / "prompt.txt").write_text("p")
+    patterns = integrity.DEFAULT_PATTERNS  # includes "tests/*", and seed has no tests/ dir
+
+    b = harness._capability_brief(["system-prompt"], root=seed, protected_patterns=patterns)
+    assert "Hard-locked" in b and "`tests/*`" in b
+
+    # the seal really does void a NEW matching file, proving the brief's silence (pre-fix) was a lie
+    manifest = integrity.snapshot(seed, patterns)
+    (seed / "tests").mkdir()
+    (seed / "tests" / "test_added.py").write_text("x")
+    report = integrity.verify(manifest, seed)
+    assert not report.ok and report.added == ["tests/test_added.py"]
 
 
 def _host_editable(run: Path, project: Path, caps: list[str]) -> list[str]:
