@@ -109,15 +109,15 @@ whether a score *difference* is real or an artifact of the particular test items
 
 ## Where the test-split refusal is enforced
 
-Not in prose: `scripts/run.py:25` declares `--split` with
+Not only in prose: `scripts/run.py` declares `--split` with
 `choices=["train", "val"]`, so `--split test` exits 2 with
-`invalid choice: 'test'`. Behind that, `harness.evaluate_candidate` reserves the
-seal for a test split (`harness.py:240-241`) and `splits.check_test_unused` /
-`rundir.begin_test_attempt` raise `TestSealError`. Note the argparse guard is
-`evaluate`'s only refusal — `harness.evaluate_candidate(split="test")` is reachable
-from any other caller and would write into `rollouts/test/`, which then blocks a
-*legitimate* finalize (`rundir.py:385-399`) — issue #361 tracks moving the refusal
-into core. Do not widen those choices.
+`invalid choice: 'test'`. That is this one entrypoint, not the guarantee itself —
+the guarantee is core-owned: `harness.evaluate_candidate` refuses `split="test"`
+outright (raises `TestSealError`) unless the caller is `harness.finalize`
+itself (#361). Reserving the seal
+(`splits.check_test_unused`) and the retry guard (`rundir.begin_test_attempt`)
+still apply on top of that for finalize's own path. Do not widen those choices,
+and do not add a public way to score test.
 
 ## Sources
 - τ-bench (Yao, Shinn, Razavi, Narasimhan, 2024) — pass^k reliability; the

@@ -106,7 +106,7 @@ def test_the_test_split_is_never_reserved(tmp_path):
     adapter, run_dir = make_run(tmp_path, n_train=0, n_val=5, n_test=6, max_metric_calls=1)
     run_dir.update_spent(metric_calls=1)
     harness.evaluate_candidate(adapter, run_dir.candidate_dir("seed"), run_dir=run_dir,
-                               split="test", tag="seed_test", budget_reserve=True)
+                               split="test", tag="seed_test", budget_reserve=True, _finalize=True)
     assert run_dir.spent.metric_calls == 7
 
 

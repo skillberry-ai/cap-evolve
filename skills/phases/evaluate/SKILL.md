@@ -73,9 +73,9 @@ python scripts/run.py --run-dir .capevolve/run_XXXX --project .capevolve/project
     --candidate seed --split val --n-trials 3
 ```
 - `--split` accepts only `train` or `val`, enforced by argparse choices
-  (`scripts/run.py:25`) — a `--split test` invocation exits non-zero. The
-  enforcement lives in *this CLI*, not in `harness.evaluate_candidate` (issue #361),
-  so never "helpfully" widen those choices.
+  (`scripts/run.py:25`) — a `--split test` invocation exits non-zero. Core
+  refuses it too: `harness.evaluate_candidate(split="test")` raises `TestSealError`
+  outside finalize (#361). Never "helpfully" widen those choices.
 - `--n-trials` **defaults to 1**. On a stochastic target that is the degenerate
   case below; run.py prints a warning to stderr when it happens.
 - `--ks` picks the k values for pass^k; it defaults to `1..n_trials`, so

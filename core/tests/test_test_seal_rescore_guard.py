@@ -92,6 +92,53 @@ def test_committed_seal_still_refuses(tmp_path):
         rd.reserve_test()
 
 
+def test_evaluate_candidate_test_split_refuses_outside_finalize(tmp_path):
+    """#361: ``harness.evaluate_candidate(split="test")`` must not be callable directly -- it
+    observes the held-out set without burning the seal, and the orphaned rollouts then brick a
+    legitimate finalize (``begin_test_attempt`` sees them and cannot tell them apart from a
+    finalize that died after scoring)."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from p2_fakes import make_run
+
+    from cap_evolve import harness
+
+    adapter, run_dir = make_run(tmp_path, n_train=2, n_val=2, n_test=2)
+    cand = run_dir.candidate_dir("seed")
+
+    with pytest.raises(TestSealError):
+        harness.evaluate_candidate(adapter, cand, run_dir=run_dir, split="test",
+                                   n_trials=1, base_seed=0, tag="oops")
+
+    # The refusal must happen before anything is written, and must not touch the seal.
+    assert not list((run_dir.rollouts / "test").glob("*.json"))
+    assert not run_dir.read_splits().test_used
+    run_dir.begin_test_attempt()  # a legitimate finalize is unaffected
+
+    # finalize's own path (the private flag it alone passes) must keep working.
+    result = harness.evaluate_candidate(adapter, cand, run_dir=run_dir, split="test",
+                                        n_trials=1, base_seed=0, tag="FINAL", _finalize=True)
+    assert result.reward is not None
+
+
+def test_private_evaluate_candidate_test_split_also_refuses(tmp_path):
+    """#361 review: the guard sits where the seal is reserved, so the private
+    ``_evaluate_candidate`` route cannot orphan test rollouts and brick finalize either."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent))
+    from p2_fakes import make_run
+
+    from cap_evolve import harness
+
+    adapter, run_dir = make_run(tmp_path, n_train=2, n_val=2, n_test=2)
+    cand = run_dir.candidate_dir("seed")
+    with pytest.raises(TestSealError):
+        harness._evaluate_candidate(adapter, cand, run_dir=run_dir, split="test", tag="oops")
+    assert not list((run_dir.rollouts / "test").glob("*.json"))
+    assert not run_dir.read_splits().test_used
+    run_dir.begin_test_attempt()  # a legitimate finalize is unaffected
+
+
 def test_no_skill_file_names_the_override():
     """#799: agents read everything under skills/, so the override must not be named there."""
     skills = Path(__file__).resolve().parents[2] / "skills"
@@ -103,7 +150,7 @@ def test_no_skill_file_names_the_override():
                 text = f.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
-            if "CAPEVOLVE_ALLOW_TEST_RESCORE" in text:
+            if "CAPEVOLVE_ALLOW_TEST_RESCORE" in text or "_finalize=True" in text:
                 hits.append(str(f.relative_to(skills)))
     assert hits == []
 
