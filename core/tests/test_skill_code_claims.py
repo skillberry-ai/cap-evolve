@@ -34,15 +34,29 @@ SKILLS = Path(__file__).resolve().parents[2] / "skills"
 def test_load_policy_reads_the_capability_dir_not_inputs(tmp_path):
     """`mcp-tool/SKILL.md`: "the effective policy is `policy.json` **in the
     capability dir** (not `inputs/policy.json`)". Seven doc surfaces used to claim
-    `inputs/`, so a policy written as documented was silently ignored (#352)."""
+    `inputs/`, so a policy written as documented was silently ignored (#352). It must
+    never again be silently ignored: with no real `policy.json`, a stray
+    `inputs/policy.json` now raises instead of falling back to the default."""
     (tmp_path / "inputs").mkdir()
     (tmp_path / "inputs" / "policy.json").write_text(json.dumps({"allow": ["schema"]}))
     default = {"allow": ["description"]}
-    assert tool_surface.load_policy(tmp_path, default)["allow"] == ["description"], \
-        "inputs/policy.json must NOT be read — no doc surface may promise it"
+    try:
+        tool_surface.load_policy(tmp_path, default)
+    except ValueError as e:
+        assert "inputs" in str(e) and "policy.json" in str(e)
+    else:
+        raise AssertionError("a stray inputs/policy.json with no real policy.json must raise, "
+                              "not silently fall back to the default (#352)")
 
+    # the real path takes precedence once it exists, even with the stray file present
     (tmp_path / "policy.json").write_text(json.dumps({"allow": ["schema"]}))
     assert tool_surface.load_policy(tmp_path, default)["allow"] == ["schema"]
+
+
+def test_load_policy_default_when_genuinely_absent(tmp_path):
+    """No policy.json anywhere (not even at the stray inputs/ path) -> the default, no error."""
+    default = {"allow": ["description"]}
+    assert tool_surface.load_policy(tmp_path, default) == default
 
 
 def test_load_policy_docstrings_name_the_path_it_actually_reads():

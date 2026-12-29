@@ -57,6 +57,14 @@ All notable changes to cap-evolve are documented here. The format follows
   `harness.json`, `memory/lessons.jsonl` and `hooks/*.py`. Memory is written by the optimizer from train/val traces
   and is read-only during scored rollouts; `validate()` fails `memory.write_during_eval: true` and lessons from the
   test split.
+### Fixed
+- Action policy (`policy.json`): fixed the last 4 doc/docstring mentions that still told authors to write
+  `inputs/policy.json`, a path `cap_evolve.tool_surface.load_policy` and `skill-package`'s own loader never read
+  (`skills/capabilities/tools/references/{pitfalls,examples,concepts}.md`,
+  `skills/capabilities/skill-package/scripts/abstract.py`) — 3 of the 7 doc surfaces from #352 were already fixed
+  in #373. A `policy.json` found at the stray `inputs/policy.json` location while the real one is absent now
+  raises instead of silently falling back to the (possibly permissive) default policy, so a lock an author believes
+  is in force can no longer fail open without saying so (#352).
 ### Changed
 - `INSIGHTS.md` is no longer seeded, folded or named to the optimizer (#1066): its lessons were written before the
   candidate was measured, never carried a RESULT, and repeated the journal entry. Lessons go in the `JOURNAL.md`

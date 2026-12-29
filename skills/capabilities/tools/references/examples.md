@@ -363,7 +363,7 @@ model then leaks. Fix the handler to return a clean projection.
 
 ## 6. A policy refusal (what tightening looks like)
 
-With `inputs/policy.json = {"allow": ["description","params","examples"]}`, the
+With `policy.json = {"allow": ["description","params","examples"]}`, the
 schema edit in example 2 is refused:
 
 ```json
