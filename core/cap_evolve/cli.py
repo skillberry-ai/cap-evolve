@@ -1238,11 +1238,12 @@ def _cmd_run(argv):
         return done(0)
 
     # 2) algorithm (hill-climb variants select their schedule via --focus)
+    from .gate import DEFAULT_GATE_K_SE
     alg_cmd = [py, skill_run(algorithm_name), "--run-dir", run_dir, "--project", project,
                "--optimizer", opt_cmd, "--max-iterations", str(spec.get("max_iterations", 10)),
                "--n-trials", str(spec.get("num_trials", 1)),
                "--gate-mode", str(spec.get("gate_mode", "auto")),
-               "--k-se", str(spec.get("gate_k_se", 0.2)),
+               "--k-se", str(spec.get("gate_k_se", DEFAULT_GATE_K_SE)),
                "--store", str(spec.get("store", "git"))]
     # Multi-objective (#684 item 8): hill-climb is the only non-agent-optimize algorithm
     # that reads ``objectives:`` today, forwarded ONLY when the spec declares it, so an

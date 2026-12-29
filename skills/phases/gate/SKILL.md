@@ -33,10 +33,15 @@ significant (fallback): accept ⟺ Δ = cand − curr > k · sqrt(cand_se² + cu
 The bar is `Δ > k·SE` and **not `Δ > 0`** because search is a noise amplifier:
 screen enough candidates and the best-looking one is best by *luck*, so `Δ > 0`
 banks noise as progress and the val curve climbs while nothing improved. Clearing
-`k` standard errors of the measurement's own error is what makes an accept mean
-something — turn this down and the run's numbers stop being evidence. `k=1` is
-lenient (~1σ); raise it to be stricter. It is the textual-optimization analogue of
-Koehn's bootstrap significance test for metric differences.
+`k` standard errors of the measurement's own error is a screening heuristic, not
+a chosen-alpha significance test: at the shipped default `k_se = 0.2` a no-op
+candidate clears the bar ~42% of the time per iteration, ~99.6% over 10
+accept-replaces-parent iterations, with no multiplicity correction across
+iterations (`k_se = 1.0`: ~16% per iteration, ~82% over 10 — measured in
+`core/tests/test_gate_false_accept_calibration.py`, issue #756). Turn `k_se`
+down further and the run's numbers get even less evidential; raise it to be
+stricter. It is the textual-optimization analogue of Koehn's bootstrap
+significance test for metric differences.
 
 `paired` is stronger because both sides were scored on the *same* val tasks, so
 per-task difficulty cancels and only the paired variance counts; `significant`

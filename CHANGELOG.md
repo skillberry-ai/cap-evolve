@@ -111,6 +111,14 @@ All notable changes to cap-evolve are documented here. The format follows
 - Kept from #880: the diversity gate compares ADDED lines, a P2 job gets one in-thread retry, tau2 native-sim result files are named by
   process, thread and a random suffix.
 ### Fixed
+- The paired gate's docstring (`gate.py`), `docs/HONEST_EVAL.md`, `skills/phases/gate/SKILL.md` and
+  `skills/algorithms/hill-climb/SKILL.md` described `Δ > k·SE` as "what makes an accept mean something"
+  with no number attached (#756). A no-op candidate (true val delta 0) still clears the shipped default
+  `k_se = 0.2` ~42% of the time per iteration, ~99.6% over 10 accept-replaces-parent iterations, with no
+  multiplicity correction across iterations — measured against the real `gate.decide` by the new
+  `core/tests/test_gate_false_accept_calibration.py` and compared against the analytic one-sided-test
+  rate `1 - Phi(k_se)`. The default `k_se` itself is unchanged; the docs now state the measured rate
+  instead of asserting it.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters

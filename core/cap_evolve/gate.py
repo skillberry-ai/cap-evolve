@@ -10,8 +10,16 @@ fallback for a bare caller that has no per-task data.
 The bar is ``Δ > k·SE``, not ``Δ > 0``, because search is a noise amplifier:
 screen enough candidates and the best-looking one is best by luck, so a ``Δ > 0``
 rule banks noise as progress and the val curve climbs while nothing improved.
-Requiring the gain to clear ``k`` standard errors of its own measurement error is
-what makes an accept mean something.
+Requiring the gain to clear ``k`` standard errors of its own measurement error
+makes an accept mean *less than chance*, not *nothing*: it is a one-sided test
+whose false-accept rate on a no-op candidate is ``1 - Phi(k)``. At the shipped
+default ``DEFAULT_GATE_K_SE = 0.2`` (see #914 — not this function's own
+``k_se=1.0`` keyword default, which no real run reaches) that is ``~42%`` per
+iteration and ``~99.6%``
+cumulative over 10 accept-replaces-parent iterations; at ``k_se = 1.0`` it is
+``~16%`` per iteration and ``~82%`` over 10. Measured against this function by
+``core/tests/test_gate_false_accept_calibration.py`` (issue #756); there is no
+multiplicity correction across iterations.
 
 All gates compare on VAL and never on TRAIN — ``decide`` takes an explicit
 ``split`` and refuses anything but ``val``.
@@ -23,6 +31,15 @@ import math
 from dataclasses import dataclass, field
 
 from . import selection
+
+#: The ``k_se`` every real run gets when nothing sets ``gate_k_se`` (see #914):
+#: ``cli.py``'s ``spec.get("gate_k_se", ...)`` fallback and every algorithm's own
+#: ``--k-se`` default import this; the shipped scaffold (``_scaffold/project/
+#: capevolve.yaml``) pins its own ``gate_k_se`` to the same value, checked against
+#: this constant by ``core/tests/test_gate_false_accept_calibration.py`` so the two
+#: cannot drift apart. NOT ``decide``'s own ``k_se=1.0`` keyword default below, which
+#: no real caller reaches — every real caller passes ``k_se`` explicitly from config.
+DEFAULT_GATE_K_SE = 0.2
 
 #: Default objectives for ``mode="pareto"`` when the caller/config does not supply
 #: ``objectives`` — reward is always maximized; cost is the default second objective,
