@@ -1141,7 +1141,9 @@ def reused_seed_test(run_dir: RunDir) -> dict | None:
     run-root file an optimizer with filesystem access to the run tree could read mid-run."""
     p = run_dir.private_dir / "reused_seed_test.json"
     if not p.exists():
-        return None
+        p = run_dir.root / "reused_seed_test.json"   # a run started before #784 kept it at the root
+        if not p.exists():
+            return None
     rec = json.loads(p.read_text(encoding="utf-8"))
     if rec.get("seed_hash") != hash_candidate_dir(run_dir.candidate_dir("seed")):
         run_dir.log_event("reused_seed_test_ignored", reason="seed candidate changed since reuse")

@@ -63,3 +63,17 @@ def test_reused_improved_run_keeps_test_pairing(tmp_path):
     rows = [json.loads(line) for line in jl.read_text(encoding="utf-8").splitlines()]
     assert rows and all(r["reward_opt"] is not None for r in rows), (
         f"reward_opt is null — test rows fell back to the disjoint val split: {rows}")
+
+
+def test_reused_seed_test_still_read_from_the_run_root_for_older_runs(tmp_path):
+    """A run started before #784 wrote reused_seed_test.json at the run root; finalize still uses it."""
+    import json as _json
+    from cap_evolve import Budget, RunDir, harness
+    from cap_evolve.harness import hash_candidate_dir
+    rd = RunDir.create(tmp_path / ".capevolve", ts="old", budget=Budget(max_iterations=1))
+    seed = rd.candidate_dir("seed")
+    seed.mkdir(parents=True, exist_ok=True)
+    (seed / "prompt.md").write_text("x")
+    rec = {"seed_hash": hash_candidate_dir(seed), "test": {"reward": 0.5, "per_task": []}}
+    (rd.root / "reused_seed_test.json").write_text(_json.dumps(rec))
+    assert harness.reused_seed_test(rd)["test"]["reward"] == 0.5
