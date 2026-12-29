@@ -6567,6 +6567,32 @@ def _finalize_train_val(adapter, run_dir: RunDir, cid: str, tag: str, *,
     return {"train": train_out, "val": val_out}
 
 
+def _champion_selection_gap(run_dir: RunDir, payload: dict) -> dict | None:
+    """Report-only (#757a): how far the champion's sealed test reward falls below the val
+    reward that got it picked. ``value = best_val - test``; positive means val looked
+    better than the held-out truth — the bias selection-on-val always introduces.
+
+    ``best_val`` is ``run_dir.spent.best_val``, the champion's actual val reward used for
+    selection (not re-derived), read here only after test is unsealed in ``finalize``. val
+    and test are different task sets, so this is an unpaired difference: when per-task data
+    exists on both sides, ``se`` is the same unpaired combination gate.py already uses for
+    val-vs-test SEs (sqrt of the two squared) — no new statistics invented. Returns None
+    when there is no real test measurement (n_scored == 0): never report a gap against a
+    reward of 0.0 that just means "didn't run".
+    """
+    test = payload.get("test") or {}
+    test_reward = test.get("reward")
+    if not test.get("n_scored") or not isinstance(test_reward, (int, float)):
+        return None
+    best_val = run_dir.spent.best_val
+    gap = {"best_val": best_val, "test": test_reward,
+          "value": round(best_val - test_reward, 6), "se": None}
+    val = (payload.get("best") or {}).get("val") or {}
+    if val.get("per_task") and test.get("per_task"):
+        gap["se"] = round(math.sqrt(val["stderr"] ** 2 + test["stderr"] ** 2), 6)
+    return gap
+
+
 def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=(1, 2),
              baseline_dir: Path | None = None) -> dict:
     """Score the best candidate on the SEALED test split exactly once — and write the
@@ -6661,6 +6687,7 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
                                           n_trials=n_trials, ks=ks)
             payload["seed"] = {**seed_tv, "test": payload["test_baseline"]}
     payload["train_equals_val"] = bool(splits.train) and set(splits.train) == set(splits.val)
+    payload["selection_gap"] = _champion_selection_gap(run_dir, payload)
 
     run_dir.write_record("final.json", payload)     # a sealed split's per-task results stay sealed
     run_dir.commit_test()  # burn the seal ONLY now that the result(s) are computed + written

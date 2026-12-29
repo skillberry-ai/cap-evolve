@@ -9,6 +9,17 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Added
+- `final.json` carries `selection_gap` (#757a): `{best_val, test, value, se}`, where
+  `value = best_val - test` for the champion (`best_val` is the actual val reward that got it
+  selected, `test` the sealed test reward) — how much selection-on-val made the number look
+  better than held-out data confirms. `se` (unpaired, since val and test are different task
+  sets: `sqrt(se_val**2 + se_test**2)`, the same combination `gate.py` already uses) is filled
+  in only when per-task val and test data both exist for the champion, else `null`; the whole
+  field is `null` when test was never really measured. Computed once, inside `harness.finalize`,
+  only after test is unsealed — every algorithm (deterministic and agent-optimize) gets it for
+  free since they all go through that one function. Reporting only: no behavior change to
+  gating, selection, or the test seal. Shown as one extra line on `report`'s existing
+  `Val→test gap:` output and as `val_test_gap_se` in its JSON summary.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.

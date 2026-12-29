@@ -42,7 +42,7 @@ def _synthetic_events():
 _SUMMARY_KEYS = {
     "run_dir", "best_id", "finalized", "no_holdout", "baseline_val", "baseline_val_stderr",
     "best_val", "test_reward", "test_stderr", "test_baseline_reward", "test_baseline_stderr",
-    "test_delta", "test_pass_k", "val_test_gap", "iterations", "target_profile",
+    "test_delta", "test_pass_k", "val_test_gap", "val_test_gap_se", "iterations", "target_profile",
 }
 
 

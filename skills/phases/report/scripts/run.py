@@ -101,6 +101,9 @@ def main(argv=None) -> int:
            if not test_is_other and isinstance(best_val, (int, float))
            and isinstance(test_reward, (int, float))
            else None)
+    # final.json's own selection_gap (computed in harness.finalize, #757a) carries the SE —
+    # read it rather than re-deriving one here, so the report never invents its own stats.
+    gap_se = None if test_is_other else (final.get("selection_gap") or {}).get("se")
 
     override = final.get("test_rescore_override")
     override = override if isinstance(override, dict) and override.get("used") else None
@@ -143,6 +146,7 @@ def main(argv=None) -> int:
         "test_delta": test_delta,
         "test_pass_k": test.get("pass_k"),
         "val_test_gap": gap,
+        "val_test_gap_se": gap_se,
         "iterations": run_dir.spent.iterations,
         "target_profile": target_profile,
     }
@@ -222,7 +226,10 @@ def main(argv=None) -> int:
         sealed_note = (f"Test was scored exactly once on the sealed split, for `{test_id}`. "
                        f"The current best `{run_dir.best_id}` has no test score.")
     if gap is not None:
-        md.append(f"- Val→test gap: {gap:+} — selection optimism on val; this gap IS the overfitting")
+        se_note = f", SE {gap_se} (unpaired — val and test are different tasks)" \
+            if isinstance(gap_se, (int, float)) else ""
+        md.append(f"- Val→test gap: {gap:+}{se_note} — selection optimism on val; "
+                  "this gap IS the overfitting")
     md.append(f"- Iterations: {run_dir.spent.iterations}")
     if target_profile and target_profile.get("model"):
         # The consuming LLM the capabilities were optimized FOR — a different LLM role from
