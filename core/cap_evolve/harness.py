@@ -1234,6 +1234,9 @@ def guard_eval_surface_at_finalize(run_dir: RunDir) -> None:
     if not path.is_file():
         if _eval_surface_was_recorded(run_dir):
             reason = "TAMPERED: the eval-surface seal recorded at this run's baseline was removed"
+            if (run_dir.root / "private" / integrity.EVAL_SURFACE_MANIFEST).is_file():
+                reason = ("the eval-surface seal could not be moved into the sealed dir (see the "
+                          "private_dir_migration_incomplete event): fix the cause, then run finalize again")
             run_dir.log_event("tamper", verb="finalize", verdict="tamper", reason=reason)
             raise integrity.EvalSurfaceTampered(f"finalize refused: {reason}")
         return   # no seal was ever recorded for this run -- nothing to compare against

@@ -228,3 +228,37 @@ def test_reuse_baseline_carries_the_seal_through_finalize(tmp_path):
     run_dir.seal_split("val")
     best_dir = run_dir.candidate_dir("seed")
     assert "test" in harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir, baseline_dir=best_dir)
+
+
+def test_finalize_names_a_failed_move_instead_of_claiming_the_seal_was_removed(tmp_path, monkeypatch):
+    """A move that still fails at finalize must not be reported as a removed seal."""
+    from cap_evolve import harness, integrity
+    adapter, run_dir, _ = _staged(tmp_path)
+
+    def broken(src, dst):
+        raise OSError("simulated EACCES")
+    monkeypatch.setattr(shutil, "move", broken)
+    harness.ensure_pooled(run_dir)
+    best_dir = run_dir.candidate_dir("seed")
+    with pytest.raises(integrity.EvalSurfaceTampered, match="could not be moved"):
+        harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir, baseline_dir=best_dir)
+
+
+def test_agent_optimize_guard_catches_an_edit_after_a_failed_move(tmp_path, monkeypatch):
+    """act.py's own guard runs before finalize; it must retry the migration too, not record the
+    manifest late and miss an edit made in between."""
+    import types
+    from cap_evolve import harness
+    adapter, run_dir, project = _staged(tmp_path)
+    _fail_first_move(monkeypatch)
+    harness.ensure_pooled(run_dir)
+    monkeypatch.undo()
+    f = project / "adapters" / "adapter.py"
+    f.write_text(f.read_text() + "\n# edit\n")
+    scripts = REPO / "skills" / "algorithms" / "agent-optimize" / "scripts"
+    sys.path.insert(0, str(scripts))
+    spec = importlib.util.spec_from_file_location("ao_act_1087", scripts / "act.py")
+    act = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(act)
+    with pytest.raises(act.Refused):
+        act.guard_eval_surface(types.SimpleNamespace(run_dir=run_dir, project=str(project)), "promote")
