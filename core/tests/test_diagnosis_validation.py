@@ -254,6 +254,53 @@ This iteration I fixed some things.
 
 No tables here.
 """
-    
+
     result = harness._parse_process_md_tables(process_text)
     assert result is None
+
+
+def test_process_seed_does_not_restate_diagnose_tag_taxonomy():
+    """#390: the seed must not hardcode a tag enum that can drift from
+    skills/phases/diagnose/SKILL.md's taxonomy (which also has DECISION / PERMISSION).
+
+    diagnose owns the tag set. core restating a truncated copy of it in the
+    table header and the DIAGNOSIS.json example is exactly the drift that caused
+    decision/permission clusters to be mis-filed as BEHAVIORAL (see #381).
+
+    (The edit "lever" field is a different, capability-owned enum and legitimately
+    keeps its own CONTRACT/KNOWLEDGE/BEHAVIORAL/... values — only the cluster
+    "tag" column/field must defer to diagnose.)
+    """
+    assert "tag (KNOWLEDGE" not in harness._PROCESS_SEED
+    assert '"tag": "KNOWLEDGE' not in harness._PROCESS_SEED
+    assert "guidance/diagnose/SKILL.md" in harness._PROCESS_SEED
+
+
+class _Run:
+    """Minimal RunDir stand-in: records log_event calls instead of writing to disk."""
+
+    def __init__(self):
+        self.events = []
+
+    def log_event(self, kind, **fields):
+        self.events.append((kind, fields))
+
+
+def test_missing_diagnose_skill_dir_warns_instead_of_silently_skipping(tmp_path, monkeypatch):
+    """#390 follow-up: PROCESS.md now points only at ./guidance/diagnose/SKILL.md, so if
+    ``stage_capability_guidance`` can't find the diagnose skill to copy there, that must
+    be visible (an event), not a silent skip — matching the adjacent ``except`` branch,
+    which already warns via ``optimizer_context_warning``.
+    """
+    monkeypatch.setattr(harness, "_skill_dir",
+                         lambda component, name: tmp_path / "nowhere" / component / name)
+
+    run = _Run()
+    dest = tmp_path / "work"
+    dest.mkdir()
+    harness.stage_capability_guidance(run, dest, capabilities=[])
+
+    assert not (dest / "guidance" / "diagnose").exists()
+    warnings = [f for kind, f in run.events
+                if kind == "optimizer_context_warning" and f.get("what") == "guidance/diagnose"]
+    assert warnings, f"no warning event logged for a missing diagnose skill dir; got {run.events}"
