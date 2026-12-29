@@ -1158,7 +1158,13 @@ def _logged_a_reused_baseline(run_dir: RunDir) -> bool:
         lines = Path(run_dir.events_path).read_text(encoding="utf-8").splitlines()
     except OSError:
         return False
-    return any(json.loads(line).get("kind") == "baseline_reused" for line in lines if line.strip())
+    for line in lines:
+        try:
+            if json.loads(line).get("kind") == "baseline_reused":
+                return True
+        except ValueError:   # a torn line from a crash mid-append (or a blank one)
+            continue
+    return False
 
 
 def reused_seed_test(run_dir: RunDir) -> dict | None:

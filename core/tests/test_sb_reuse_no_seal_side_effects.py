@@ -150,3 +150,12 @@ def test_no_stale_seed_test_record_from_an_earlier_job_at_the_same_path(tmp_path
 
     r = harness.reused_seed_test(c)
     assert r is None, f"C read B's stale seed test record through the un-wiped sealed sibling: {r}"
+
+
+def test_a_torn_events_line_does_not_crash_the_reuse_lookup(tmp_path):
+    """A crash mid-append leaves a torn events.jsonl line; the lookup must skip it, not raise."""
+    from cap_evolve import Budget, RunDir, harness
+    rd = RunDir.create(tmp_path / ".capevolve", ts="torn", budget=Budget(max_iterations=1))
+    with open(rd.events_path, "a", encoding="utf-8") as f:
+        f.write('{"kind": "baseline_reu')
+    assert harness._logged_a_reused_baseline(rd) is False
