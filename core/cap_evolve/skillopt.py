@@ -315,13 +315,6 @@ def skillopt_loop(
 
     train_ids = list(run_dir.read_splits().train)
     n_train = len(train_ids)
-    # The per-step focus content must come from VAL: it is filtered against
-    # ``current_val``/``cand_val``, whose per-task rows are val's, and train/val
-    # are disjoint slices of one id list (``splits.py``) — a train-sourced focus
-    # set can never match a single val row (#371). Only the *pacing* (steps per
-    # epoch, the LR schedule) stays keyed off the train count, unaffected by the
-    # bug and documented as such in the SkillOpt skill.
-    val_ids = list(run_dir.read_splits().val)
     if batch_size is None:
         batch_size = min(8, n_train) or 1
     batch_size = max(1, int(batch_size))
@@ -341,6 +334,16 @@ def skillopt_loop(
                       total_steps=total_steps, batch_size=batch_size, accumulation=accumulation,
                       edit_budget=edit_budget, min_edit_budget=min_edit_budget,
                       lr_schedule=lr_schedule, schedule=schedule, slow_update=slow_update)
+
+    # The per-step/slow-update focus content is the champion's TRAIN result, mirroring
+    # hill-climb's ``hc_feedback_split: train`` (``harness._champion_train``): the gate still
+    # runs on val (``current_val``, passed through as ``gate_val`` below), but no val id or
+    # val failure feedback reaches the proposer's prompt (#371 was fixed at the wrong end by
+    # sending val ids/rows instead — train rows are what the train-sourced mini-batch ids can
+    # actually match). The seed's train result reuses baseline's own train rollouts (0 cost);
+    # each later champion is re-measured once, right after its accept, below.
+    current_train, _tr_info = (harness._champion_train(adapter, run_dir, run_dir.best_id, n_trials=n_trials)
+                               if train_ids else (None, {}))
 
     steps: list[dict] = []
     slow_updates: list[dict] = []
@@ -362,7 +365,7 @@ def skillopt_loop(
         # Per-epoch: shuffle ids (seeded by epoch for reproducibility), reset the
         # within-epoch rejected-edit buffer, snapshot the epoch-start skill.
         rng = random.Random(1000 + epoch)
-        order = list(val_ids)
+        order = list(train_ids)
         rng.shuffle(order)
         step_buffer: list[dict] = []          # bounded, per-epoch
         rejected_this_epoch: list[dict] = []  # rejected candidate ids + deltas, per-epoch
@@ -378,36 +381,30 @@ def skillopt_loop(
                 stop_reason = why
                 break
 
-            # mini-batch(es): the accumulation window of the shuffled order, over VAL
-            # ids (see ``val_ids`` above). The window itself is still paced by the
-            # TRAIN-sized ``group``/``steps_per_epoch``, so it wraps (modulo) rather
-            # than running out partway through an epoch when val is the smaller split
-            # (the window also simply repeats whole when ``group`` is a multiple of
-            # ``len(order)``, same as any other wrap). An EMPTY val (``make_splits``
-            # can give a tiny ``n`` a 0-sized val) degrades to an unfocused step
-            # (``focus_ids=None``, mirroring hill-climb's ``_focus_order`` fallback)
-            # rather than breaking the epoch — breaking silently ran ZERO mini-batch
-            # steps per epoch, a bigger regression than an unfocused prompt.
-            if not order:
-                minibatch_ids = None
-            else:
-                start = s * group
-                # ``dict.fromkeys`` dedupes (preserving order) the wraparound window —
-                # needed when ``group`` exceeds ``len(order)`` (val smaller than the
-                # train-paced batch), so a short val split names each id once, not twice.
-                minibatch_ids = list(dict.fromkeys(order[(start + k) % len(order)] for k in range(group)))
+            # mini-batch(es): the accumulation window of the shuffled TRAIN order — ``group``
+            # and ``steps_per_epoch`` are both sized off ``n_train`` (above), so this slice
+            # covers the epoch's train ids once each, with no wraparound needed. An empty
+            # train split (``n_train == 0``) degrades to an unfocused step (``focus_ids=None``)
+            # rather than breaking the epoch — breaking silently ran ZERO mini-batch steps.
+            minibatch_ids = order[s * group:s * group + group] if order else None
             L = schedule[global_step] if global_step < len(schedule) else (schedule[-1] if schedule else edit_budget)
 
             label = f"epoch {epoch}/{epochs} step {s + 1}/{steps_per_epoch} "
-            label += (f"(mini-batch of {len(minibatch_ids)} val tasks, L={L})" if minibatch_ids is not None
-                      else f"(whole val split — val is empty, unfocused, L={L})")
+            label += (f"(mini-batch of {len(minibatch_ids)} train tasks, L={L})" if minibatch_ids is not None
+                      else f"(whole train split — train is empty, unfocused, L={L})")
             cid = _unused_id(run_dir, f"so_e{epoch:02d}s{s + 1:02d}")
             parent_dir = run_dir.candidate_dir(run_dir.best_id)  # single lineage: always best
-            instructions = ctx.instructions(current_val, minibatch_ids, label,
+            # Focus on the champion's TRAIN rows (``current_train``, see above) so the
+            # train-sourced mini-batch ids actually match: val stays the gate only
+            # (``gate_val=current_val``), its per-task rows and ids never reach the prompt.
+            instructions = ctx.instructions(current_train if current_train is not None else current_val,
+                                            minibatch_ids, label,
                                             algorithm=algorithm, parent_dir=parent_dir,
                                             extra=_buffer_block(L, step_buffer,
                                                                 rejected_this_epoch),
-                                            run_dir=run_dir, optimizer=optimizer)
+                                            run_dir=run_dir, optimizer=optimizer,
+                                            split="train" if current_train is not None else "val",
+                                            gate_val=current_val)
             step = harness.run_step(
                 adapter, run_dir=run_dir, parent_dir=parent_dir,
                 optimizer=optimizer, instructions=instructions, current_val=current_val,
@@ -425,13 +422,22 @@ def skillopt_loop(
                 continue
             cand_val = SplitResult.from_dict(step["candidate_val"])
             accepted = bool(step["accepted"])
+            if accepted:
+                # The new champion's own train result, for the NEXT step's focus/buffer
+                # (one budget-reserved train eval per accept, same cost hill-climb pays
+                # under ``hc_feedback_split: train``).
+                new_train, _tr_info = harness._champion_train(adapter, run_dir, run_dir.best_id,
+                                                               n_trials=n_trials, reason="skillopt_accept")
+                if new_train is not None:
+                    current_train = new_train
 
-            # Buffer the step (bounded + scoped to this epoch).
-            patterns = _failure_patterns(cand_val.per_task, focus_ids=minibatch_ids)
+            # Buffer the step (bounded + scoped to this epoch) — from TRAIN, never val.
+            train_pt = current_train.per_task if current_train is not None else []
+            patterns = _failure_patterns(train_pt, focus_ids=minibatch_ids)
             entry = {
                 "step": global_step, "epoch": epoch, "step_in_epoch": s + 1,
                 "accepted": accepted,
-                "n_fail": _n_fail(cand_val.per_task, focus_ids=minibatch_ids),
+                "n_fail": _n_fail(train_pt, focus_ids=minibatch_ids),
                 "failure_patterns": patterns,
             }
             if not accepted:
@@ -470,6 +476,7 @@ def skillopt_loop(
         if slow_update and epoch >= 2 and not run_dir.budget_exhausted()[0]:
             slow_rec = _run_slow_update(
                 adapter, run_dir=run_dir, optimizer=optimizer, current_val=current_val,
+                current_train=current_train,
                 prev_epoch_skill=prev_epoch_skill, prev_epoch_best_id=prev_epoch_best_id,
                 epoch=epoch, sample=slow_update_sample, edit_budget=schedule[-1] if schedule else edit_budget,
                 n_trials=n_trials, gate_kwargs=gate_kwargs, no_regression=no_regression,
@@ -482,6 +489,10 @@ def skillopt_loop(
                 if slow_rec["step"]["accepted"] and slow_rec["step"].get("candidate_val"):
                     current_val = SplitResult.from_dict(slow_rec["step"]["candidate_val"])
                     epoch_accepts += 1
+                    new_train, _tr_info = harness._champion_train(adapter, run_dir, run_dir.best_id,
+                                                                   n_trials=n_trials, reason="skillopt_slow_accept")
+                    if new_train is not None:
+                        current_train = new_train
 
         epoch_stats.append({
             "epoch": epoch, "steps": epoch_steps, "accepts": epoch_accepts,
@@ -549,6 +560,7 @@ def _changed_components(parent_dir: Path, workdir: Path) -> int:
 
 def _run_slow_update(
     adapter, *, run_dir: RunDir, optimizer, current_val: SplitResult,
+    current_train: SplitResult | None = None,
     prev_epoch_skill: SplitResult, prev_epoch_best_id, epoch: int, sample: int,
     edit_budget: int, n_trials: int, gate_kwargs: dict, no_regression: bool,
     rejected, history, store, protected_patterns=None,
@@ -600,12 +612,15 @@ def _run_slow_update(
     extra = (_slow_update_instructions(epoch, categories, run_dir, optimizer, budget) + "\n"
              + _buffer_block(edit_budget, [], []))
     # ``sample_ids`` are TRAIN ids (the longitudinal subset categorized above, already
-    # fully rendered into ``extra``); ``current_val`` holds VAL rows, so focusing on
-    # them here would filter to an always-empty intersection (#371). Pass ``None`` —
-    # the whole-val failure index, same as an unfocused iteration.
-    instructions = ctx.instructions(current_val, None, f"epoch {epoch} slow/meta update",
+    # fully rendered into ``extra``); focus_ids=None renders the whole-split failure
+    # index too, so that must be TRAIN (``current_train``), never val — val stays the
+    # gate only (``gate_val=current_val``).
+    instructions = ctx.instructions(current_train if current_train is not None else current_val,
+                                   None, f"epoch {epoch} slow/meta update",
                                    algorithm="skillopt", parent_dir=parent_dir, extra=extra,
-                                   run_dir=run_dir, optimizer=optimizer, feedback_budget=budget)
+                                   run_dir=run_dir, optimizer=optimizer, feedback_budget=budget,
+                                   split="train" if current_train is not None else "val",
+                                   gate_val=current_val)
     step = harness.run_step(
         adapter, run_dir=run_dir, parent_dir=parent_dir,
         optimizer=optimizer, instructions=instructions, current_val=current_val,

@@ -262,11 +262,15 @@ def test_unused_id_never_returns_an_existing_folder(tmp_path):
     assert skillopt._unused_id(run_dir, "so_e01s01") == "so_e01s01_r3"
 
 
-def test_minibatch_focus_carries_real_val_failures(tmp_path):
-    """#371: a mini-batch step's rendered instructions must carry real per-task
-    failure content from the parent's VAL rows. Before the fix, the mini-batch ids
-    came from the TRAIN split and were filtered against the VAL result — disjoint
-    sets, so the focus block was always empty."""
+def test_minibatch_focus_carries_real_train_failures_never_val(tmp_path):
+    """#371 (fixed on the TRAIN side): a mini-batch step's rendered instructions
+    must carry real per-task failure content from the parent's TRAIN rows — the
+    original bug was an always-empty focus block, because the mini-batch ids came
+    from TRAIN but were filtered against the VAL result (disjoint sets). The fix
+    must not swap which split is empty-filtered for which is sent to the
+    proposer: val stays the gate only, so no val id or val per-task row may reach
+    this prompt (the repo's other loops — hill-climb's ``hc_feedback_split:
+    train``, gepa's train minibatch — learn from train for the same reason)."""
     from cap_evolve import skillopt
     captured = []
 
@@ -274,9 +278,11 @@ def test_minibatch_focus_carries_real_val_failures(tmp_path):
         captured.append(instructions)
 
     adapter, run_dir, base = _fresh_evenodd(tmp_path, "focus")
+    train_ids = {str(t) for t in run_dir.read_splits().train}
     val_ids = {str(t) for t in run_dir.read_splits().val}
-    assert val_ids, "val split must be non-empty for this test to mean anything"
-    assert 0.0 < base.reward < 1.0, "val must be a genuine mix of passing/failing tasks"
+    assert train_ids, "train split must be non-empty for this test to mean anything"
+    assert val_ids, "val split must be non-empty, so a val leak would be visible"
+    assert 0.0 < base.reward < 1.0, "train/val must be a genuine mix of passing/failing tasks"
 
     skillopt.skillopt_loop(
         adapter, run_dir=run_dir, optimizer=capturing_optimizer,
@@ -285,17 +291,19 @@ def test_minibatch_focus_carries_real_val_failures(tmp_path):
     )
     assert captured, "the optimizer was never invoked"
     rendered = captured[0]
-    # The "no failures in focus" fallback must NOT fire: val genuinely has failures.
+    # The "no failures in focus" fallback must NOT fire: train genuinely has failures.
     assert "No actionable failures in focus" not in rendered
     assert "## (a)" in rendered and "ALWAYS-failing" in rendered
-    # At least one listed failing task id must be a real VAL id, not empty bookkeeping.
-    assert any(f"- {tid} (reward" in rendered for tid in val_ids)
+    # At least one listed failing task id must be a real TRAIN id, not empty bookkeeping.
+    assert any(f"- {tid} (reward" in rendered for tid in train_ids)
+    # No val id may appear as a per-task failure row — the proposer must never see val.
+    assert not any(f"- {tid} (reward" in rendered for tid in val_ids)
 
 
-def test_slow_update_focus_carries_real_val_status(tmp_path):
+def test_slow_update_focus_carries_real_train_status_never_val(tmp_path):
     """#371 site 2: the epoch-boundary slow update's rendered instructions must
-    reflect the parent's real VAL status too, not an empty intersection against
-    the TRAIN sample used for the longitudinal categorization."""
+    reflect the parent's real TRAIN status (the longitudinal sample), and never
+    render a val task id or val per-task row to the proposer."""
     from cap_evolve import skillopt
     captured = []
 
@@ -303,6 +311,8 @@ def test_slow_update_focus_carries_real_val_status(tmp_path):
         captured.append(instructions)
 
     adapter, run_dir, base = _fresh_evenodd(tmp_path, "slowfocus")
+    val_ids = {str(t) for t in run_dir.read_splits().val}
+    assert val_ids, "val split must be non-empty, so a val leak would be visible"
 
     skillopt.skillopt_loop(
         adapter, run_dir=run_dir, optimizer=capturing_optimizer,
@@ -316,20 +326,16 @@ def test_slow_update_focus_carries_real_val_status(tmp_path):
     assert "slow/meta update" in rendered
     assert "No actionable failures in focus" not in rendered
     assert "## (a)" in rendered and "ALWAYS-failing" in rendered
+    assert not any(f"- {tid} (reward" in rendered for tid in val_ids)
 
 
-def test_empty_val_still_runs_a_mini_batch_step_per_epoch(tmp_path):
-    """Regression: with an empty VAL split (``make_splits`` can give a tiny ``n``
-    a 0-sized val — n=2 here gives train=1/val=0/test=1), the per-step focus
-    source became val (#371's fix) and the mini-batch window must degrade to an
-    UNFOCUSED step (``focus_ids=None``, mirroring hill-climb's ``_focus_order``
-    fallback) rather than breaking the epoch outright. Breaking silently ran
-    ZERO mini-batch steps per epoch — worse than the pre-#371 behavior, which
-    always ran one (sourced from train, which is non-empty here)."""
+def test_empty_train_still_runs_a_mini_batch_step_per_epoch(tmp_path):
+    """Regression: an empty TRAIN split must degrade to an UNFOCUSED step
+    (``focus_ids=None``) rather than breaking the epoch outright — breaking
+    silently would run ZERO mini-batch steps per epoch."""
     from cap_evolve import skillopt
-    adapter, run_dir, base = _fresh_evenodd(tmp_path, "emptyval", n=2)
-    assert run_dir.read_splits().val == []
-    assert run_dir.read_splits().train, "train must be non-empty for this test to mean anything"
+    adapter, run_dir, base = _fresh_evenodd(tmp_path, "emptytrain", n=1)
+    assert run_dir.read_splits().train == []
 
     captured = []
 
