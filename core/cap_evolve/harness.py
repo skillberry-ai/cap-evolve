@@ -6567,27 +6567,38 @@ def _finalize_train_val(adapter, run_dir: RunDir, cid: str, tag: str, *,
     return {"train": train_out, "val": val_out}
 
 
-def _champion_selection_gap(run_dir: RunDir, payload: dict) -> dict | None:
+def _champion_selection_gap(run_dir: RunDir, payload: dict, *, champion_id: str | None = None) -> dict | None:
     """Report-only (#757a): how far the champion's sealed test reward falls below the val
     reward that got it picked. ``value = best_val - test``; positive means val looked
     better than the held-out truth — the bias selection-on-val always introduces.
 
-    ``best_val`` is ``run_dir.spent.best_val``, the champion's actual val reward used for
-    selection (not re-derived), read here only after test is unsealed in ``finalize``. val
-    and test are different task sets, so this is an unpaired difference: when per-task data
-    exists on both sides, ``se`` is the same unpaired combination gate.py already uses for
-    val-vs-test SEs (sqrt of the two squared) — no new statistics invented. Returns None
-    when there is no real test measurement (n_scored == 0): never report a gap against a
-    reward of 0.0 that just means "didn't run".
+    ``best_val`` must be THIS champion's own val, not a run-wide high-water mark: under
+    ``gate_mode: pareto`` a later, lower-val candidate can still become champion (it wins
+    on cost), and ``run_dir.spent.best_val`` only ever goes up (``update_spent``'s
+    max-update) or is left stale (``set_best`` called without ``val``) — either way it can
+    belong to an earlier, different candidate (#757a review). So ``best_val`` and its
+    ``se`` are read from the SAME place every caller already reconstructs the champion's own
+    val from disk: ``payload["best"]["val"]`` (``finalize``'s ``_finalize_train_val`` /
+    ``act.py``'s ``_bookend``, both built from ``split_result_from_rollouts(run_dir,
+    champion_id, "val")``) — one SplitResult, so reward and stderr can never mix candidates.
+
+    val and test are different task sets, so this is an unpaired difference: when per-task
+    data exists on both sides, ``se`` is the same unpaired combination gate.py already uses
+    for val-vs-test SEs (sqrt of the two squared) — no new statistics invented. Returns None
+    when there is no real test measurement (n_scored == 0), or no verified val for THIS
+    champion (e.g. ``split_mode: pooled`` skips the val bookend) — never guess.
     """
     test = payload.get("test") or {}
     test_reward = test.get("reward")
     if not test.get("n_scored") or not isinstance(test_reward, (int, float)):
         return None
-    best_val = run_dir.spent.best_val
-    gap = {"best_val": best_val, "test": test_reward,
-          "value": round(best_val - test_reward, 6), "se": None}
     val = (payload.get("best") or {}).get("val") or {}
+    best_val = val.get("reward")
+    if not isinstance(best_val, (int, float)):
+        return None
+    gap = {"champion_id": champion_id if champion_id is not None else run_dir.best_id,
+          "best_val": best_val, "test": test_reward,
+          "value": round(best_val - test_reward, 6), "se": None}
     if val.get("per_task") and test.get("per_task"):
         gap["se"] = round(math.sqrt(val["stderr"] ** 2 + test["stderr"] ** 2), 6)
     return gap

@@ -97,13 +97,22 @@ def main(argv=None) -> int:
     # current best's, and pairing them (or calling their difference overfitting) is wrong.
     test_id = final.get("best_id") if finalized else None
     test_is_other = bool(test_id) and test_id != run_dir.best_id
-    gap = (round(best_val - test_reward, 6)
-           if not test_is_other and isinstance(best_val, (int, float))
-           and isinstance(test_reward, (int, float))
-           else None)
-    # final.json's own selection_gap (computed in harness.finalize, #757a) carries the SE —
-    # read it rather than re-deriving one here, so the report never invents its own stats.
-    gap_se = None if test_is_other else (final.get("selection_gap") or {}).get("se")
+    # final.json's own selection_gap (#757a) is computed once, in harness.finalize, from the
+    # SAME champion SplitResult on both sides (val and test never mix candidates there) — prefer
+    # it outright so the gap shown here and its SE always belong to one champion. Only a run
+    # sealed before #757a (no selection_gap in its final.json) falls back to re-deriving a bare
+    # value with no SE, from the dashboard reducer's best_val — never invent an SE for that path.
+    sel_gap = None if test_is_other else (final.get("selection_gap") or None)
+    if sel_gap is not None and sel_gap.get("champion_id") not in (None, test_id):
+        sel_gap = None  # belongs to a different candidate than the test number shown above — ignore
+    if sel_gap is not None:
+        gap, gap_se = sel_gap.get("value"), sel_gap.get("se")
+    else:
+        gap = (round(best_val - test_reward, 6)
+               if not test_is_other and isinstance(best_val, (int, float))
+               and isinstance(test_reward, (int, float))
+               else None)
+        gap_se = None
 
     override = final.get("test_rescore_override")
     override = override if isinstance(override, dict) and override.get("used") else None

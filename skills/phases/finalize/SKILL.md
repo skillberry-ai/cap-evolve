@@ -28,14 +28,18 @@ candidate as tag `FINAL`, and the untouched `seed` candidate as `FINAL_seed`
 IS the seed (nothing was accepted), the second eval is skipped and `test_delta` is
 0 by construction.
 
-`final.json` also carries `selection_gap`: `{best_val, test, value, se}`, where
-`value = best_val - test` (`best_val` is the champion's actual val reward used
-for selection, `run_dir.spent.best_val`) — the selection-on-val optimism that
-`test_delta` alone can't show. `se` (unpaired, since val and test are different
-task sets: `sqrt(se_val**2 + se_test**2)`) is filled in only when per-task val
-and test data both exist for the champion, else `null`. `selection_gap` itself
-is `null` when test was never really measured (`n_scored == 0`). Reporting only
-— no behavior change to gating, selection, or the test seal.
+`final.json` also carries `selection_gap`: `{champion_id, best_val, test, value, se}`,
+where `value = best_val - test` — the selection-on-val optimism that `test_delta`
+alone can't show. `best_val` and its `se` are read from `final.json`'s own `best.val`
+bookend (the champion's own val, reconstructed from its own rollouts), never from a
+run-wide high-water mark — under `gate_mode: pareto` a lower-val candidate can still
+become champion, so the gap must use that one champion's val, not whichever val was
+ever highest. `se` (unpaired, since val and test are different task sets:
+`sqrt(se_val**2 + se_test**2)`) is filled in only when per-task val and test data both
+exist for the champion, else `null`. `selection_gap` itself is `null` when test was
+never really measured (`n_scored == 0`) or the champion has no verified val bookend
+(e.g. `split_mode: pooled`). Reporting only — no behavior change to gating, selection,
+or the test seal.
 
 So budget `--n-trials 3` as 3 trials × **2 candidates** × |test| rollouts — twice
 what the flag looks like it buys on a paid benchmark.
