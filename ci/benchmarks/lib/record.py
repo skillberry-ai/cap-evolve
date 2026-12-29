@@ -130,6 +130,13 @@ def main(argv: list[str]) -> int:
         gold_flag = Path(ns.runmeta).parent / "gold_separate_from_agent_mount"
         if "gold_separate_from_agent_mount" not in runmeta and gold_flag.is_file():
             runmeta["gold_separate_from_agent_mount"] = gold_flag.read_text(encoding="utf-8").strip() == "true"
+        # run_suite.sh leaves bench_source_sha next to runmeta.json: the resolved commit (or,
+        # for spreadsheetbench's tarball, sha256) of the pinned external benchmark source this
+        # run used (bench_pins.sh, #513). Folded in here so every published record can be
+        # attributed to a benchmark version.
+        source_sha = Path(ns.runmeta).parent / "bench_source_sha"
+        if "bench_source_sha" not in runmeta and source_sha.is_file():
+            runmeta["bench_source_sha"] = source_sha.read_text(encoding="utf-8").strip()
         steps_path = Path(ns.steps) if ns.steps else None
         rec = build_record(Path(ns.metrics), runmeta, steps_path, has_ui=ns.has_ui)
         if ns.report_url:

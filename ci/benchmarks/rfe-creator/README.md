@@ -28,8 +28,9 @@ the `parsec` local-shadow pattern:
   (`scripts/bootstrap.sh --type rfe|initiative`: the assess-rfe rubric and scorer agents;
   `scripts/fetch-architecture-context.sh`: the architecture context). The adapter reads the
   cases from that clone, and builds the seed from it (`adapter.py --make-seed`: `skills/<name>/`
-  and `types/<type>/prompts/`). `RFE_CREATOR_REF` / `AGENT_EVAL_HARNESS_REF` pin a ref
-  (default `main`).
+  and `types/<type>/prompts/`). `RFE_CREATOR_REF` / `AGENT_EVAL_HARNESS_REF` pin a commit
+  (default: `ci/benchmarks/lib/bench_pins.sh`'s pins — each a `main` HEAD resolved when #513
+  pinned this bench; override to deliberately test a newer ref), re-checked-out every run.
 - **`eval_overlay.yaml` in this directory is this repo's own original content**: a runner
   model downgrade for CI cost. The adapter deep-merges it onto both eval configs through
   `RFE_EVAL_OVERLAY`. It carries no `reward:`: the adapter, not the eval config, composes the
@@ -40,8 +41,9 @@ the `parsec` local-shadow pattern:
   `self_score_calibration` is already excluded from the adapter's reward and feedback
   (`DIAGNOSTIC_JUDGES`), but upstream's own calibration isolation —
   [`fullsend-ai/rfe-creator#314`](https://github.com/fullsend-ai/rfe-creator/pull/314) — is
-  still **open**. `RFE_CREATOR_REF` tracks `main`, not that PR's head: CI must not pin to an
-  unmerged PR. Once #314 merges, drop this note and the matching comment in `utils/fetch_data.sh`.
+  still **open**. `RFE_CREATOR_REF`'s pin predates it: CI must not pin to an unmerged PR, so
+  bumping the pin to pick up #314 once it merges is a deliberate, separate change, not implied
+  by this one.
 
 ## Tiers
 

@@ -53,9 +53,13 @@ def test_both_legs_run_identical_task_lists(tier):
 
 
 def test_setup_installs_the_same_tau2_and_prints_its_commit():
+    """#513: the leg is pinned (TAU2_BENCH_REF, bench_pins.sh) and re-checked-out every job via
+    the shared pin_checkout helper, which is what actually prints the resolved commit now."""
     sh = CI_SETUP.read_text(encoding="utf-8")
     assert "  tau2|tau2_harness)" in sh
-    assert 'tau2-bench @ $(git -C "$CACHE/tau2-bench" rev-parse HEAD' in sh
+    assert 'pin_checkout "$CACHE/tau2-bench" https://github.com/sierra-research/tau2-bench "$TAU2_BENCH_REF" tau2-bench' in sh
+    pins = (CI_SETUP.parent / "bench_pins.sh").read_text(encoding="utf-8")
+    assert '"$label @ $(git -C "$dir" rev-parse HEAD)' in pins, "pin_checkout must still log the resolved commit"
 
 
 def test_native_sims_are_on_for_the_leg():

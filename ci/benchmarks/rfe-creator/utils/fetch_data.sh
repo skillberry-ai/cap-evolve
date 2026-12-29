@@ -11,11 +11,10 @@
 #   fetch_data.sh [dest_dir]
 #
 # dest_dir defaults to $CAPEVOLVE_CI_CACHE/rfe-creator-src (or ~/.cache/capevolve-ci/…).
-# RFE_CREATOR_REF / AGENT_EVAL_HARNESS_REF pick a branch, tag or commit (default: main).
-# RFE_CREATOR_REF tracks main: keeping self_score_calibration out of the quality judge
-# depends on fullsend-ai/rfe-creator#314 (calibration isolation), which is still open. Do
-# not pin this to an unmerged PR head; once #314 merges to main this comment can go (see
-# ci/benchmarks/rfe-creator/README.md).
+# RFE_CREATOR_REF / AGENT_EVAL_HARNESS_REF pin a commit (default: bench_pins.sh's pins — the
+# commit each was at when #513 pinned this; override to deliberately test a newer ref).
+# Re-checked-out every run (pin_checkout), not `reset --hard origin/main`, so the benchmark
+# can't silently drift on an upstream push (see #513) or freeze at an unrecorded commit.
 #
 # What benchmarks/rfe_creator/template/adapter.py needs from the clone, done here once:
 #   - the RFE and Initiative pipelines bootstrapped (scripts/bootstrap.sh --type rfe and
@@ -25,37 +24,28 @@
 #     architecture_context_used checks (diagnostic only: never in the reward).
 # Requires git, curl and python3 with pyyaml (ci_setup.sh installs it first).
 #
-# On success, prints three lines to stdout:
+# On success, prints four lines to stdout:
 #   RFE_CREATOR_DIR=<path>
 #   AGENT_EVAL_HARNESS_DIR=<path>
 #   RFE_EVAL_OVERLAY=<path to this bench's eval_overlay.yaml>
+#   BENCH_SOURCE_SHA=<rfe-creator sha>+<agent-eval-harness sha> (read by ci_setup.sh)
 set -euo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CI_LIB_DIR="$(cd "$LIB_DIR/../../lib" && pwd)"
+# shellcheck source=ci/benchmarks/lib/bench_pins.sh
+. "$CI_LIB_DIR/bench_pins.sh"
 CACHE="${CAPEVOLVE_CI_CACHE:-$HOME/.cache/capevolve-ci}"
 DEST="${1:-$CACHE/rfe-creator-src}"
-RFE_CREATOR_REF="${RFE_CREATOR_REF:-main}"
-AGENT_EVAL_HARNESS_REF="${AGENT_EVAL_HARNESS_REF:-main}"
 mkdir -p "$DEST"
 
 RFE_CREATOR_DIR="$DEST/rfe-creator"
 AGENT_EVAL_HARNESS_DIR="$DEST/agent-eval-harness"
 OVERLAY="$(cd "$LIB_DIR/.." && pwd)/eval_overlay.yaml"
 
-# Clone (or refresh) $2 at ref $3 into $1, shallow.
-_fetch() {
-  local dir="$1" url="$2" ref="$3"
-  if [ ! -d "$dir/.git" ]; then
-    git init -q "$dir"
-    git -C "$dir" remote add origin "$url"
-  else
-    git -C "$dir" remote set-url origin "$url"
-  fi
-  git -C "$dir" fetch --depth 1 -q origin "$ref"
-  git -C "$dir" reset --hard -q FETCH_HEAD
-}
-
-_fetch "$RFE_CREATOR_DIR" https://github.com/fullsend-ai/rfe-creator "$RFE_CREATOR_REF"
-_fetch "$AGENT_EVAL_HARNESS_DIR" https://github.com/fullsend-ai/agent-eval-harness "$AGENT_EVAL_HARNESS_REF"
+pin_checkout "$RFE_CREATOR_DIR" https://github.com/fullsend-ai/rfe-creator "$RFE_CREATOR_REF" rfe-creator >&2 \
+  || { echo "::error:: rfe-creator checkout failed" >&2; exit 1; }
+pin_checkout "$AGENT_EVAL_HARNESS_DIR" https://github.com/fullsend-ai/agent-eval-harness "$AGENT_EVAL_HARNESS_REF" agent-eval-harness >&2 \
+  || { echo "::error:: agent-eval-harness checkout failed" >&2; exit 1; }
 
 # The layout the adapter reads (benchmarks/rfe_creator/template/adapter.py: TYPES, SKILL_NAMES).
 for f in eval.yaml eval-initiative.yaml eval/dataset/cases eval/initiative-dataset/cases \
@@ -67,7 +57,7 @@ done
 
 # Bootstrap both pipelines and fetch the architecture context, once per clone. Both scripts
 # are idempotent (clone on first run, fetch and re-pin after). Their output goes to stderr:
-# stdout carries only the three KEY=value lines below.
+# stdout carries only the KEY=value lines below.
 (
   cd "$RFE_CREATOR_DIR"
   bash scripts/bootstrap.sh --type rfe
@@ -80,3 +70,4 @@ done
 echo "RFE_CREATOR_DIR=$RFE_CREATOR_DIR"
 echo "AGENT_EVAL_HARNESS_DIR=$AGENT_EVAL_HARNESS_DIR"
 echo "RFE_EVAL_OVERLAY=$OVERLAY"
+echo "BENCH_SOURCE_SHA=rfe-creator@$(git -C "$RFE_CREATOR_DIR" rev-parse HEAD)+agent-eval-harness@$(git -C "$AGENT_EVAL_HARNESS_DIR" rev-parse HEAD)"
