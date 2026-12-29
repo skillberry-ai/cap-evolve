@@ -320,10 +320,22 @@ def test_the_env_manager_health_probe_uses_a_route_it_actually_serves():
 def test_the_blackbox_arm_tears_its_stack_down():
     """The arm's own run.sh leaves the stack up for a human. CI has no operator, and a proxy
     still bound to the previous leg's skill is a silent wrong-candidate hazard for the next
-    job on this serialized runner."""
+    job on this serialized runner.
+
+    But (#509) only what THIS leg started: stop_all() unconditionally kills store + SPA even when
+    they were adopted from a sibling leg still using them, so stop_spa()/stop_store() are each
+    gated on this leg having started that service. Likewise the env manager is killed by the PID
+    this leg captured at start, not an unconditional pattern match (pkill survives only as the
+    fallback for the case that PID was never captured)."""
     case = _arm_case()
     assert "trap _blackbox_teardown EXIT" in case
-    assert "blackbox_env.stop_all()" in case
+    assert "blackbox_env.stop_all()" not in case, (
+        "stop_all() kills store+SPA unconditionally, including an adopted sibling's")
+    assert "blackbox_env.stop_spa()" in case
+    assert "blackbox_env.stop_store()" in case
+    assert 'if [ "$ENV_STARTED" = "1" ]' in case, (
+        "the env manager must only be torn down when this leg started it")
+    assert 'kill "$ENV_PID"' in case, "stop by the PID this leg captured, not a pattern match"
     assert "pkill -f" in case, "stop_all() does not own tau2's Environment Manager"
 
 
