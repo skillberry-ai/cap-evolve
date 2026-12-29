@@ -459,7 +459,12 @@ class RealBackend(P2Port, conductor.Backend):
             rc, out = act.propose(a, self.ctx)
         except act.Refused as e:
             msg = str(e)
-            why = "duplicate" if "duplicate candidate" in msg else ("pregate" if "pregate" in msg else "hypothesis")
+            # A protected-path hit is the proposer failing to produce a VALID edit (same discipline
+            # as a duplicate or no-op), not a paperwork refusal (hypothesis/pregate) that is retried
+            # leniently — it must feed the idle-stop counter like "duplicate", not SCHEMA_REFUSALS.
+            why = ("duplicate" if "duplicate candidate" in msg else
+                   "pregate" if "pregate" in msg else
+                   "protected_paths" if "protected_paths" in msg else "hypothesis")
             return {"ok": False, "refused": why, "detail": msg[:300]}
         parents = [parent] if job["kind"] == "propose" else list(job.get("parents") or [parent])
         return {"ok": True, "hash": self.cap_hash(tag), "parents": parents, "hypothesis_id": out.get("hypothesis_id")}

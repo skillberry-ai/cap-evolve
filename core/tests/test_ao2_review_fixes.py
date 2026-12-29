@@ -283,6 +283,30 @@ def test_cache_reads_do_not_count_toward_the_token_caps(tmp_path):
     assert c.st["cache_read_committed"] == n * 100_000
 
 
+def test_register_labels_a_protected_path_refusal_distinctly_from_hypothesis(tmp_path):
+    """#1041 reopen r2 finding 3: a protected_paths refusal from act.propose must not fall into
+    the catch-all "hypothesis" bucket — that bucket is in conductor.SCHEMA_REFUSALS (a paperwork
+    refusal, retried leniently and never counted toward the idle stop), but a protected-path hit
+    is the proposer failing to produce a valid edit, same as a duplicate or no-op."""
+    import unittest.mock as m
+
+    work = tmp_path / "work" / "cand_1"
+    work.mkdir(parents=True)
+    fake = SimpleNamespace(
+        ctx=SimpleNamespace(work=lambda t: work), spec={}, run_dir=SimpleNamespace(budget_exhausted=lambda: (False, "")),
+        cap_hash=lambda t: "h", ns=SimpleNamespace(), _too_small=lambda *a, **k: None,
+        _near_duplicate=lambda *a, **k: None)
+    job = {"tag": "cand_1", "parent": "cur", "kind": "propose"}
+    msg = "cand_1 changed 1 protected file(s) (sealed by protected_paths): secret.txt"
+    with m.patch.object(conductor_backend, "helper_refusal", lambda *a, **k: None), \
+            m.patch.object(conductor_backend.digest, "cand_dir", lambda rd, t: tmp_path / "candidates" / t), \
+            m.patch.object(conductor_backend.proposer, "read_hypothesis", lambda work: None), \
+            m.patch.object(conductor_backend.act, "propose", lambda a, ctx: (_ for _ in ()).throw(conductor_backend.act.Refused(msg))):
+        out = conductor_backend.RealBackend.register(fake, job, {})
+    assert out == {"ok": False, "refused": "protected_paths", "detail": msg[:300]}
+    assert "protected_paths" not in conductor.SCHEMA_REFUSALS
+
+
 def test_a_refusal_keeps_its_detail_in_the_event_and_in_conductor_json(tmp_path):
     w, be, cfg = F.make(tmp_path, spec={**SPEC, "max_candidates": 2})
     w.refuse_first = {"cand_1": "a hypothesis is required (--hypothesis-file: {id, cluster_ids, claim})"}
