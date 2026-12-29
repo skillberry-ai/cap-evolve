@@ -8,6 +8,18 @@ All notable changes to cap-evolve are documented here. The format follows
 [0.1.0]: https://github.com/skillberry-ai/cap-evolve/releases/tag/v0.1.0
 
 ## [Unreleased]
+### Fixed
+- `skillopt`'s per-step focus block is no longer always empty (#371). Mini-batch ids were drawn from the
+  **train** split and then used to filter the parent's **val** per-task rows (`current_val`/`cand_val`) —
+  train and val are disjoint slices of one shuffled id list, so the filter always matched nothing: the focus
+  summary rendered `0 solid / 0 flaky / 0 failing of 0 focused task(s)`, the failure index was empty, and the
+  within-epoch `## Failure patterns still unsolved` block never appeared, on every mini-batch step of every
+  run. The per-epoch shuffled order (and the mini-batch window, wrapping modulo when it exceeds `len(val)`)
+  now comes from **val**; pacing (`steps_per_epoch`, the LR schedule) stays keyed off the train count,
+  unaffected by the bug. The epoch-boundary slow update had the same mismatch (its `sample_ids` are a
+  genuine TRAIN subset for the longitudinal re-eval, already rendered into its own instruction block) — it
+  now passes `focus_ids=None` to show the whole-val status instead of forcing that train subset through the
+  same empty filter. PR #370 fixed the identical defect in hill-climb's `cyclic`/`hardest-first` modes.
 ### Added
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
