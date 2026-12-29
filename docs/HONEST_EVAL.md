@@ -24,7 +24,10 @@ construction*, and the rules below are enforced in code, not just documented.
    (See `harness.guard_eval_surface_at_finalize`, `integrity.py`.) Trust
    boundary: this only catches an edit to the project's eval surface — it
    cannot detect someone who deletes both the sealed manifest and the
-   `eval_surface_recorded` event from the run dir's own event log.
+   `eval_surface_recorded` event from the run dir's own event log. The seal
+   also records the project's absolute path, so moving or renaming the work
+   folder between baseline and finalize is refused as tamper too. Finish the
+   run where it started.
 
 3. **Acceptance is gated on val, with significance.** `gate.decide(...)` refuses
    any split but `val` (`TrainGateError`) and accepts a candidate only when the

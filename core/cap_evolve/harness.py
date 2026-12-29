@@ -1214,6 +1214,10 @@ def guard_eval_surface_at_finalize(run_dir: RunDir) -> None:
     it is not a defense against someone who can edit the run dir's own event log, only against an
     optimizer/agent that edits the project's eval surface without touching the run dir.
     """
+    if run_dir.sealed_dir is not None:
+        # Finalize is the retry point for a private/ migration an earlier seal() could not finish
+        # (ensure_pooled seals once per run, seal_split once per start): seal() is idempotent.
+        run_dir.seal()
     marker = Path(run_dir.private_dir) / "eval_surface_tampered.json"
     if marker.is_file():   # --reuse-baseline found the eval surface changed since the earlier baseline
         try:

@@ -172,3 +172,59 @@ def test_seal_retries_an_interrupted_private_dir_migration(tmp_path, monkeypatch
     rd.seal()   # retry: a later seal() call (e.g. a resumed run) must finish the migration
     assert not (private / "eval_surface.json").exists()
     assert (target / "private" / "eval_surface.json").exists()
+
+
+def _fail_first_move(monkeypatch):
+    real, n = shutil.move, {"k": 0}
+
+    def flaky(src, dst):
+        n["k"] += 1
+        if n["k"] == 1:
+            raise OSError("simulated EACCES")
+        return real(src, dst)
+    monkeypatch.setattr(shutil, "move", flaky)
+
+
+@pytest.mark.parametrize("seal", ["pooled", "hc_seal_split"])
+def test_finalize_passes_after_seal_moves_the_manifest(tmp_path, seal):
+    """The case the seal() migration exists for: baseline seals, THEN the run seals its dir."""
+    from cap_evolve import harness
+    adapter, run_dir, _ = _staged(tmp_path)
+    harness.ensure_pooled(run_dir) if seal == "pooled" else run_dir.seal_split("val")
+    best_dir = run_dir.candidate_dir("seed")
+    assert "test" in harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir, baseline_dir=best_dir)
+
+
+@pytest.mark.parametrize("seal", ["pooled", "hc_seal_split"])
+def test_finalize_passes_when_the_only_seal_call_could_not_move_the_manifest(tmp_path, monkeypatch, seal):
+    """ensure_pooled calls seal() once per run and seal_split once per start: finalize is the retry."""
+    from cap_evolve import harness
+    adapter, run_dir, _ = _staged(tmp_path)
+    _fail_first_move(monkeypatch)
+    harness.ensure_pooled(run_dir) if seal == "pooled" else run_dir.seal_split("val")
+    monkeypatch.undo()
+    best_dir = run_dir.candidate_dir("seed")
+    assert "test" in harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir, baseline_dir=best_dir)
+
+
+def test_hc_seal_split_then_tamper_is_refused(tmp_path):
+    """After seal_split moved the manifest, an eval-surface edit is still caught at finalize."""
+    from cap_evolve import harness, integrity
+    adapter, run_dir, project = _staged(tmp_path)
+    run_dir.seal_split("val")
+    f = project / "adapters" / "adapter.py"
+    f.write_text(f.read_text() + "\n# edit\n")
+    best_dir = run_dir.candidate_dir("seed")
+    with pytest.raises(integrity.EvalSurfaceTampered):
+        harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir, baseline_dir=best_dir)
+
+
+def test_reuse_baseline_carries_the_seal_through_finalize(tmp_path):
+    """#1087 asks for it: a --reuse-baseline run carries the seal, and its finalize is not refused."""
+    from cap_evolve import Budget, RunDir, harness
+    adapter, prior, _ = _staged(tmp_path)
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="t2", budget=Budget(max_iterations=1))
+    harness.reuse_baseline(prior.root, run_dir=run_dir)
+    run_dir.seal_split("val")
+    best_dir = run_dir.candidate_dir("seed")
+    assert "test" in harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir, baseline_dir=best_dir)
