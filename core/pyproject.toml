@@ -19,7 +19,7 @@ dashboard = []    # static-HTML / Flask dashboard extras
 # runtime deps of cap-evolve itself — but without them every test that builds or reads a real
 # .xlsx `importorskip`s, which silently skipped the whole of PR #289's
 # test_spreadsheetbench_failure_localization.py in CI as well as locally.
-dev = ["pytest>=7", "openpyxl>=3.1", "pandas>=2.0"]
+dev = ["pytest>=7", "openpyxl>=3.1", "pandas>=2.0", "hypothesis>=6"]
 
 [project.scripts]
 cap-evolve = "cap_evolve.cli:main"

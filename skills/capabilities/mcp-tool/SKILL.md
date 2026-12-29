@@ -54,7 +54,8 @@ change through, when `schema`/`code` are not in the policy (#372):
 only (see "Artifact + handlers"). The refusals above run only when edits go
 through `apply()`. The loop does not call `apply()`, so an optimizer that writes
 `tools.json` directly is not re-checked. Keeping to the boundary is still your
-job (#372).
+job (#372). A `remove` + `add` that changes a tool's schema is refused, but the `remove`
+before it still applies and the tool is dropped. Edit a tool in place instead.
 
 The effective policy is `policy.json` **in the capability dir** (not
 `inputs/policy.json`) — that is the path `cap_evolve.tool_surface.load_policy`

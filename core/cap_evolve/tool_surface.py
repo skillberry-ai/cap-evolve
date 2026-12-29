@@ -68,6 +68,15 @@ def _is_safe_params_edit(val: object, existing: dict) -> bool:
                and isinstance(spec.get("description", ""), str) for field, spec in props.items())
 
 
+def _schema_part(params: object) -> object:
+    """``params`` with each field's ``description`` dropped: the part the server owns."""
+    if not isinstance(params, dict) or not isinstance(params.get("properties"), dict):
+        return params
+    props = {f: {k: v for k, v in s.items() if k != "description"} if isinstance(s, dict) else s
+             for f, s in params["properties"].items()}
+    return {**params, "properties": props}
+
+
 def apply(capability_dir: Path, default_policy: dict, edits: list[dict] | None = None) -> dict:
     """Apply edits honoring the action policy. Returns {changed, refused}.
 
@@ -94,7 +103,7 @@ def apply(capability_dir: Path, default_policy: dict, edits: list[dict] | None =
                 continue
             orig = by_name.get(val.get("name")) if isinstance(val, dict) else None
             if ("schema" not in policy and orig is not None
-                    and val.get("parameters", {}) != orig.get("parameters", {})):
+                    and _schema_part(val.get("parameters", {})) != _schema_part(orig.get("parameters", {}))):
                 # remove + add of an existing tool would otherwise replace its schema wholesale
                 report["refused"].append(
                     {"edit": e, "reason": "re-adding an existing tool with different "
@@ -115,7 +124,8 @@ def apply(capability_dir: Path, default_policy: dict, edits: list[dict] | None =
                 elif _is_safe_params_edit(val, tool.get("parameters", {}).get("properties", {})):
                     props = tool.setdefault("parameters", {}).setdefault("properties", {})
                     for field, spec in val.get("properties", {}).items():
-                        props[field]["description"] = spec.get("description", "")
+                        if "description" in spec:
+                            props[field]["description"] = spec["description"]
                 else:
                     report["refused"].append(
                         {"edit": e, "reason": "params value must be limited to a string "

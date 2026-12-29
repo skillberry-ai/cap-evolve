@@ -165,6 +165,34 @@ def test_apply_refuses_remove_then_add_that_rewrites_a_schema(tmp_path):
     assert report["refused"] == []
 
 
+def test_remove_then_add_that_changes_only_a_description_keeps_the_tool(tmp_path):
+    """#372 review r2: a re-add differing only in a field description is an allowed edit; refusing
+    it after the remove applied would delete the tool. Same after a params edit in the batch."""
+    seed = _one_tool(tmp_path)
+    policy = {"allow": ["description", "params", "examples", "add", "remove"]}
+    described = {**seed, "properties": {"n": {"type": "integer", "description": "count"}}}
+    report = tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "description": "d", "parameters": described}}])
+    assert report["refused"] == []
+    report = tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "params", "value": {"properties": {"n": {"description": "new"}}}},
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "description": "d", "parameters": seed}}])
+    assert report["refused"] == []
+    assert [t["name"] for t in json.loads((tmp_path / "tools.json").read_text())["tools"]] == ["t"]
+
+
+def test_empty_params_spec_keeps_the_existing_description(tmp_path):
+    _one_tool(tmp_path)
+    policy = {"allow": ["params"]}
+    tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "params", "value": {"properties": {"n": {"description": "count"}}}}])
+    tool_surface.apply(tmp_path, policy, [{"tool": "t", "kind": "params", "value": {"properties": {"n": {}}}}])
+    params = json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"]
+    assert params["properties"]["n"]["description"] == "count"
+
+
 def test_accepted_params_edit_never_changes_the_schema_property(tmp_path_factory):
     """Property (#372 review): under a policy without `schema`, any `params` edit that is accepted
     leaves `parameters` equal to the seed once descriptions are stripped, with str descriptions."""
