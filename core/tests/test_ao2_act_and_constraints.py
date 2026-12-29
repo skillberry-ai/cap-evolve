@@ -65,6 +65,42 @@ def test_finalize_completes_from_existing_test_rollouts_without_a_second_look(tm
     assert rc == 0 and out["result"]["already_finalized"] is True and not sh.calls
 
 
+def test_complete_finalize_records_out_of_scope_files(tmp_path):
+    """#1041 reopen, r1 finding 3: the CRASH-RECOVERY finalize (complete_finalize, used when a
+    finalize died after test was scored but before final.json was written) must carry the same
+    out_of_scope_files/out_of_scope_warning fields the normal finalize path writes — a recovered
+    run must not silently lose them just because it rebuilds final.json from rollouts on disk."""
+    from cap_evolve import RunDir, harness
+    from cap_evolve.skillcheck import SyntheticAdapter
+
+    adapter = SyntheticAdapter(n=4)
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="cf1")
+    harness.ensure_splits(adapter, run_dir, seed=0)
+
+    seed_dir = run_dir.candidate_dir("seed")
+    seed_dir.mkdir(parents=True)
+    (seed_dir / "prompt.txt").write_text("p")
+    best_dir = run_dir.candidate_dir("W")
+    best_dir.mkdir(parents=True)
+    (best_dir / "prompt.txt").write_text("p [done]")
+    (best_dir / "tools").mkdir()
+    (best_dir / "tools" / "extra.py").write_text("# out of scope")
+    run_dir.log_event("capability_scope_violation", candidate="W", capabilities=["system-prompt"],
+                      files=[{"path": "tools/extra.py", "change": "added", "owners": ["tools"]}], n_files=1)
+
+    for t in run_dir.read_splits().ids("test"):
+        _test_rollout(run_dir, t, "FINAL", 1.0)
+        _test_rollout(run_dir, t, "FINAL_seed", 0.0)
+
+    ctx = types.SimpleNamespace(run_dir=run_dir)
+    payload = act.complete_finalize(ctx, {"champion": "W"})
+
+    assert payload["out_of_scope_files"] == [
+        {"candidate": "W", "files": [{"path": "tools/extra.py", "change": "added",
+                                       "owners": ["mcp-tool", "tools"]}], "n_files": 1}]
+    assert "out_of_scope_warning" in payload and "tools/extra.py" not in payload["out_of_scope_warning"]
+
+
 def test_finalize_with_missing_seed_test_rollouts_refuses_rather_than_rescoring(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("CAPEVOLVE_ALLOW_TEST_RESCORE", raising=False)
     rd, project, _, _ = _run(tmp_path)

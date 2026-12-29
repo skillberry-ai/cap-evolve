@@ -42,7 +42,6 @@ Exit 0 ok, 1 not applied (gate says no / merge conflict), 2 refused.
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import os
 import random
@@ -205,8 +204,7 @@ def _guard_protected_paths(ctx, tag: str, parent: str, cand_dir: Path, *, stage:
     protected = harness.parse_protected_paths(ctx.spec.get("protected_paths"))
     if not protected:
         return
-    changed = capability_scope.changed_files(digest.cand_dir(ctx.run_dir, parent), cand_dir)
-    hit = sorted(rel for rel in changed if any(fnmatch.fnmatch(rel, pat) for pat in protected))
+    hit = capability_scope.changed_protected(digest.cand_dir(ctx.run_dir, parent), cand_dir, protected)
     if hit:
         raise Refused(f"{tag} changed {len(hit)} protected file(s) (sealed by protected_paths): "
                       + ", ".join(hit[:10]), stage=stage, protected_files=hit)
@@ -973,6 +971,15 @@ def complete_finalize(ctx, intent: dict) -> dict:
     payload["completed_from_existing_rollouts"] = True
     sp = run_dir.read_splits()
     payload["train_equals_val"] = bool(sp.train) and set(sp.train) == set(sp.val)
+    # same out-of-scope check harness.finalize does (#1041): a crash-recovery finalize must not
+    # silently drop it just because it rebuilds final.json from the test rollouts itself.
+    oos = capability_scope.lineage_violations(run_dir, best)
+    if oos:
+        payload["out_of_scope_files"] = oos
+        payload["out_of_scope_warning"] = (
+            f"the winning candidate's lineage changed {sum(o['n_files'] for o in oos)} file(s) "
+            "outside the optimized capabilities (see out_of_scope_files) — this run is not "
+            "purely the capability it reports")
     _atomic_write(run_dir.root / "final.json", json.dumps(payload, indent=2))
     if not run_dir.read_splits().test_used:
         run_dir.commit_test()
