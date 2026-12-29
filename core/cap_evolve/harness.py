@@ -6685,7 +6685,7 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
     if oos:
         payload["out_of_scope_files"] = oos
         payload["out_of_scope_warning"] = (
-            f"the winning candidate's lineage changed {sum(o['n_files'] for o in oos)} file(s) "
+            f"the winning candidate changes {sum(o['n_files'] for o in oos)} file(s) "
             "outside the optimized capabilities (see out_of_scope_files) — this run is not "
             "purely the capability it reports")
 

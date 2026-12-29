@@ -977,7 +977,7 @@ def complete_finalize(ctx, intent: dict) -> dict:
     if oos:
         payload["out_of_scope_files"] = oos
         payload["out_of_scope_warning"] = (
-            f"the winning candidate's lineage changed {sum(o['n_files'] for o in oos)} file(s) "
+            f"the winning candidate changes {sum(o['n_files'] for o in oos)} file(s) "
             "outside the optimized capabilities (see out_of_scope_files) — this run is not "
             "purely the capability it reports")
     _atomic_write(run_dir.root / "final.json", json.dumps(payload, indent=2))

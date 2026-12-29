@@ -240,7 +240,7 @@ def test_report_md_warns_about_out_of_scope_files(tmp_path):
         "out_of_scope_files": [{"candidate": "cand_0001",
                                 "files": [{"path": "tools/extra.py", "change": "added",
                                            "owners": ["tools"]}], "n_files": 1}],
-        "out_of_scope_warning": "the winning candidate's lineage changed 1 file(s) outside "
+        "out_of_scope_warning": "the winning candidate changes 1 file(s) outside "
                                 "the optimized capabilities",
     })
     r = subprocess.run([sys.executable, str(REPO / "skills/phases/report/scripts/run.py"),
