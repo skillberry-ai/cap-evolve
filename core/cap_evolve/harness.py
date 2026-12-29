@@ -5631,6 +5631,29 @@ def _validate_diagnosis_json(cand_dir: Path, run_dir: RunDir | None = None,
     return {"warnings": warnings, "diagnosis": diag}
 
 
+def ranked_issue_rows(process_text: str) -> int:
+    """Data rows in a PROCESS.md's "Ranked issue list" table (#634/#639).
+
+    The ONE definition of "the failure-reclustering table is filled", shared by
+    ``commit.py``'s live precondition (refuses a commit with a header-only table) and
+    the dashboard/report's aggregate compliance rate (#639) — moved here so both read
+    the same count instead of two regexes drifting apart. Scoped to that section only
+    (up to the next ``## `` heading): a looser scan can run past a header-only table
+    into the "Changes made" table below it, which would count a blank ranked list as
+    filled. A row counts when any cell after ``rank`` has text — a bare ``| 1 | | |``
+    is still blank.
+    """
+    if not process_text:
+        return 0
+    m = re.search(r"^##\s+Ranked issue list[^\n]*\n(.*?)(?=^##\s|\Z)", process_text,
+                  re.IGNORECASE | re.MULTILINE | re.DOTALL)
+    if not m:
+        return 0
+    rows = [ln.strip() for ln in m.group(1).splitlines() if ln.strip().startswith("|")]
+    body = [r for r in rows[1:] if not re.fullmatch(r"[|\s:-]+", r)]  # drop header + separator
+    return sum(1 for r in body if any(c.strip() for c in r.strip("|").split("|")[1:]))
+
+
 def _parse_process_md_tables(process_text: str) -> dict | None:
     """Fallback: extract diagnosis from PROCESS.md tables when DIAGNOSIS.json absent.
     

@@ -60,6 +60,12 @@ dir — do not hand-write or paraphrase them, or two runs stop being comparable.
 [- Optimized for: <consuming model> (tier <t>)]
 
 [<sealed note — omitted entirely when the run was never finalized>]
+
+[## Optimizer compliance  (agent-optimize runs only)
+
+- Screening used: <pct> (<num>/<den>) of rounds
+- Merge attempted when eligible: <pct> (<num>/<den>) of rounds with >=1 eligible disjoint survivor pair
+- Ranked issue list filled: <pct> (<num>/<den>) of non-merge candidates]
 ```
 
 stdout is **exactly one** JSON object — `cap-evolve run` echoes it as its own result, so
@@ -70,6 +76,12 @@ dir does not carry; an unfinalized run is `finalized: false` with null test numb
 `test_baseline_reward`, `test_baseline_stderr`, `test_delta`, `test_pass_k` (k→float),
 `val_test_gap`, `iterations`, `target_profile` (`{model,tier,resolution_note}`), plus
 `dashboard` / `dashboard_server` / `*_error` on the paths that produce them.
+agent-optimize runs only: `compliance_rates` — `{screening_used, merge_attempted_when_eligible,
+ranked_issue_list_filled}`, each `{numerator, denominator, rate}` with `rate: null` (never 0)
+when its `denominator` is 0 (#639). Measured self-compliance with the discipline
+`agent-optimize`'s own hard caps (#630/#631/#634) enforce — see
+`cap_evolve.dashboard.reduce_run`'s `algo_extra.compliance_rates` for the exact fields
+each rate reads and `references/dashboard.md` for the schema.
 
 ## How to run
 ```

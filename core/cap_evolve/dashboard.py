@@ -2599,6 +2599,56 @@ def reduce_run(run_dir) -> dict:
     if round_batches:
         algo_extra["round_batches"] = round_batches
 
+    # Optimizer self-compliance rates (#639): aggregate, from data the run dir already
+    # records, how often agent-optimize's own optimizer actually used the discipline its
+    # hard caps (#630/#631/#634) exist to enforce — turning "the agent sometimes behaves
+    # badly" into a measured, reportable rate instead of only an internal hard-block.
+    # numerator/denominator are both reported; "rate" is null (not 0) when the
+    # denominator is 0 — an empty run, or an algorithm other than agent-optimize.
+    if algorithm == "agent-optimize":
+        from . import harness as _harness
+
+        def _rate(num: int, den: int) -> dict:
+            return {"numerator": num, "denominator": den,
+                    "rate": round(num / den, 4) if den else None}
+
+        round_batch_events = [e for e in events if e.get("kind") == "agent_optimize_round_batch"]
+        screen_num = sum(1 for e in round_batch_events
+                         if any(screened_by_tag.get(str(t)) for t in (e.get("candidates") or [])))
+        # "2+ eligible disjoint survivors" is round.py's own ``merge_eligible_pairs``
+        # (mergeable_pairs() over screened, disjoint survivors) — the one place a run
+        # already records that fact; see merge_search.py's ``mergeable_pairs``.
+        merge_eligible_rounds = [e for e in round_batch_events if e.get("merge_eligible_pairs")]
+        merge_num = sum(1 for e in merge_eligible_rounds if not e.get("no_merge"))
+        step_events = [e for e in events if e.get("kind") == "step" and e.get("candidate")]
+        # A merge candidate proposes nothing new (commit.py exempts it from the same
+        # precondition this mirrors) — excluded from both numerator and denominator.
+        non_merge_steps = [e for e in step_events if len(e.get("merge_of") or []) <= 1]
+        ranked_num = 0
+        for e in non_merge_steps:
+            p = _safe_subpath(root, "candidates", str(e["candidate"]), "PROCESS.md")
+            text = p.read_text(encoding="utf-8") if p is not None and p.exists() else ""
+            if _harness.ranked_issue_rows(text) > 0:
+                ranked_num += 1
+        algo_extra["compliance_rates"] = {
+            "screening_used": _rate(screen_num, len(round_batch_events)),
+            "merge_attempted_when_eligible": _rate(merge_num, len(merge_eligible_rounds)),
+            "ranked_issue_list_filled": _rate(ranked_num, len(non_merge_steps)),
+            "definitions": {
+                "screening_used": "rounds (agent_optimize_round_batch events) with >=1 "
+                    "candidate recorded screened_before_fullval=true (agent_optimize_compliance "
+                    "events), out of all rounds",
+                "merge_attempted_when_eligible": "rounds where round.py's own "
+                    "merge_eligible_pairs was non-empty AND no_merge was false, out of rounds "
+                    "where merge_eligible_pairs was non-empty — i.e. 'merge attempted' / "
+                    "'rounds with >=1 eligible disjoint survivor pair' (round.py records "
+                    "eligible PAIRS, not a separate count of eligible survivors)",
+                "ranked_issue_list_filled": "non-merge committed candidates (step events whose "
+                    "merge_of has <=1 parent) whose candidates/<id>/PROCESS.md 'Ranked issue "
+                    "list' table has >=1 filled data row, out of all such candidates",
+            },
+        }
+
     # merge_rejects: 3+ safe-but-rejected disjoint candidates never tried together
     # (PR #560) — an audit signal, mirroring merge_search.py's accepted-candidate one.
     # Only the LATEST warning matters (a later, satisfied state re-fires None from the
@@ -2830,6 +2880,7 @@ def reduce_run(run_dir) -> dict:
         "context_warnings": any(n.get("context_warning") for n in nodes.values()),
         "screen_gate_bypass": any(n.get("bypassed_screen_and_gate") for n in nodes.values()),
         "round_batches": "round_batches" in algo_extra,
+        "compliance_rates": "compliance_rates" in algo_extra,
         "background_mass_kills": bool(background_mass_kills),
         "merge_rejects": "merge_rejects_warning" in algo_extra,
         # A free-form (agent-driven) run has no deterministic step loop: candidates
