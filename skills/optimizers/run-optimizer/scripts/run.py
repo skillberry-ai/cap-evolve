@@ -31,12 +31,6 @@ import _bootstrap  # noqa: F401
 
 from cap_evolve.specfile import read_yaml
 
-# Old per-CLI skill names that callers may still pass; they map 1:1 to a row.
-_LEGACY_ALIASES = {
-    "claude-code", "codex", "gemini-cli", "ibm-bob", "openclaw",
-    "opencode", "generic", "mock",
-}
-
 
 def _registry_path() -> Path:
     """``optimizers/registry.yaml`` — sibling of the ``run-optimizer`` skill dir."""
@@ -438,7 +432,8 @@ def main(argv=None) -> int:
     name = args.name
     row = registry.get(name)
     if row is None:
-        # back-compat: an unknown legacy alias still maps by exact name; otherwise error.
+        # An old per-CLI skill name is just a registry key; registry.get(name) above
+        # already resolves it with no alias table needed. Unknown name: error.
         print(json.dumps({"optimizer": name, "error":
               f"no registry row for {name!r}; known: {sorted(registry)}"}))
         return 2

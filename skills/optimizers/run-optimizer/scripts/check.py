@@ -23,6 +23,10 @@ def main() -> int:
     run = import_run()
     c.require_main(run)
 
+    c.check(not hasattr(run, "_LEGACY_ALIASES"),
+            "_LEGACY_ALIASES is dead: no code path reads it, and registry.get(name) "
+            "already resolves any old per-CLI skill name — delete the stale list")
+
     reg = run.load_registry()
     c.check("mock" in reg, "registry missing the offline `mock` row",
             note=f"registry rows: {sorted(reg)}")
