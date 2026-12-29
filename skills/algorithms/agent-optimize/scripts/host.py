@@ -590,6 +590,11 @@ def _briefing(*, run_dir: Path, project: Path, spec: dict, skills: Path,
     surface = _surface_section(_editable_files(run_dir, project, spec))
     guidance = _shared_blocks(ctx, run_dir, context) if ctx is not None else ""
     arm_block = _arm_section(arm)
+    try:  # #1042: what THIS host.py call saw; provenance must never block a briefing
+        from cap_evolve import RunDir as _RunDir
+        optimizer_config.record(_RunDir.open(run_dir), optimizer_config.resolve(spec))
+    except Exception:  # noqa: BLE001
+        pass
     skill_md = SKILL_DIR / "SKILL.md" if optimizer_config.new_engine(spec) else LEGACY_DOC
     helpers = HERE
     diagnose, evaluate, report = (harness.skills_path("phases", n, skills)

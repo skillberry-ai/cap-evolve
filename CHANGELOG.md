@@ -31,6 +31,24 @@ All notable changes to cap-evolve are documented here. The format follows
   removes `$WORK.sealed`).
 
 ### Added
+- `final.json["optimizer"]["ablation"]` now records the resolved ablation switch vector
+  (`optimizer_config.resolve`) that produced the sealed result (#1042), written wherever
+  `final.json` is written: `harness.finalize` (the deterministic finalize phase and
+  agent-optimize's `measure.py`) and agent-optimize's crash-recovery `complete_finalize`.
+  Resolved live, the same way every reader of these switches already does (`act.py`'s
+  `ctx.cfg`, `digest.py`, ...) — a pinned-at-baseline snapshot was tried and dropped: no
+  step of the loop reads such a pin, so it would record what the baseline process saw,
+  not what the run's iterations (or finalize itself) actually ran with. `harness.finalize`
+  resolves (and validates) the switches BEFORE `begin_test_attempt()`, so a bad
+  `CAPEVOLVE_*` value or spec key raises before the seal window opens, not after test is
+  scored and a retry is refused. A live resolve only knows the sealing process's own env,
+  which can still differ from what the loop's steps ran with — `host.py`'s fallback seal
+  runs `measure.py` in the host's env, and an agent's Bash-call `export` does not survive
+  to its next call either. Each in-run resolve site (`act.py`, `digest.py`, `round.py`,
+  `merge_search.py`'s `--nway`, `plan_round.py`, `host.py`'s briefing) now logs the vector
+  it saw via `optimizer_config.record`, once per distinct vector; `final.json["optimizer"]
+  ["ablation_mixed"]` lists any logged vector that differs from what the sealing process
+  itself resolved, instead of silently hiding the mismatch.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.

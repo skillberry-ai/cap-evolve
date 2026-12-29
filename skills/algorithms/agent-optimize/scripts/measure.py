@@ -339,7 +339,7 @@ def main(argv=None) -> int:
         fin = harness.finalize(adapter, run_dir=run_dir,
                                best_dir=run_dir.candidate_dir(best_id),
                                n_trials=n_trials,
-                               baseline_dir=run_dir.candidate_dir("seed"))
+                               baseline_dir=run_dir.candidate_dir("seed"), spec=spec)
         row = _compare(SplitResult.from_dict(fin["test_baseline"]),
                        SplitResult.from_dict(fin["test"]),
                        split="test", k_se=k_se, mode=mode)

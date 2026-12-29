@@ -11,6 +11,7 @@ import _bootstrap  # noqa: F401
 
 from cap_evolve import RunDir, harness
 from cap_evolve.check import load_adapter
+from cap_evolve.specfile import spec_for_run
 
 
 def main(argv=None) -> int:
@@ -42,8 +43,9 @@ def main(argv=None) -> int:
             "corrupted (baseline() should have snapshotted it). Refusing to finalize "
             "without a baseline to compare on the sealed test split."
         )
+    spec = spec_for_run(run_dir, Path(args.project))
     payload = harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir,
-                               n_trials=args.n_trials, baseline_dir=seed_dir)
+                               n_trials=args.n_trials, baseline_dir=seed_dir, spec=spec)
 
     run_dir.close_observers()
 

@@ -304,6 +304,7 @@ def main(argv=None) -> int:
             afford = {"error": str(e)[:300]}
 
     ownership = task_ownership.from_run(run_dir, cg)
+    optimizer_config.record(run_dir, optimizer_config.resolve(spec))  # #1042: what THIS call saw
     size_rule = optimizer_config.enabled("failure_clustering", spec)
     out = plan_round(clusters, cg, afford, args.overlap_min, args.max_branches_per_slot,
                       ownership=ownership, champion_id=run_dir.best_id, size_rule=size_rule)

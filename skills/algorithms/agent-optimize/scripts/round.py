@@ -1248,7 +1248,9 @@ def _main(argv=None) -> int:
     # (SKILL.md step 2) — see SingleCandidateUnjustified's docstring for why. Resolved before
     # any work-dir mutation or spend below, so an unjustified serial round fails fast with
     # nothing charged.
-    NEW_ENGINE = optimizer_config.new_engine(spec_for_run(run_dir, project))
+    _round_spec = spec_for_run(run_dir, project)
+    optimizer_config.record(run_dir, optimizer_config.resolve(_round_spec))  # #1042: what THIS round.py call saw
+    NEW_ENGINE = optimizer_config.new_engine(_round_spec)
     if NEW_ENGINE and args.gate_against != "control":
         args.no_control = True  # ledger pooling replaces the per-round null control
     JUSTIFICATION, JUSTIFICATION_SOURCE = sibling_justification(
