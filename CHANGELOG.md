@@ -149,6 +149,33 @@ All notable changes to cap-evolve are documented here. The format follows
   being set), permanently orphaning the manifest and making the new finalize check refuse a clean
   run as tampered. A move that still fails is logged (`private_dir_migration_incomplete`), not
   swallowed.
+- `reward_gated`'s `looks` limit is now enforced (#1038): nothing in production counted a
+  candidate's re-evaluations, so a caller that re-ran one candidate more than `looks` times voided
+  the gate's false-accept bound with no record of it. `gate.decide` now keeps a per-candidate
+  re-evaluation counter, persisted on `run_dir` so it survives the separate `gate_check.py`
+  subprocess each re-run is, and returns `indecisive` once a candidate's count passes
+  `reward_gated_cfg.looks` — the one point every `reward_gated` caller passes through.
+  `gate_check.py` forwards the candidate tag as its id, but only for the call that actually
+  decides: `round.py` gates one candidate up to 5 times per round under the same tag (the
+  primary verdict, the redundant `control_relative` duplicate, the secondary `raw_vs_parent`
+  diagnostic, and one `verdict_by_reference` re-gate per control replicate), and only the first
+  of those may spend a look — `gate_check.counts_as_look` (keyed on the call's `--advisory`
+  purpose) is what the other four, and act.py's `pooled_confirm` sanity check, are now excluded
+  by. Review follow-ups (#1038 review):
+  - the counter is keyed on the candidate's EVIDENCE (its own trial set), not on call count, so a
+    re-read of trials a prior look already judged (a retried promote, a reused control replicate
+    re-gated against an unchanged best every round) is free and never burns the budget.
+  - a refused verdict now keeps the real measured delta/SE/reason instead of reporting a
+    fabricated `delta: 0.0` — the round table and `noise_floor_from_control` no longer see a fake
+    zero, and the refusal is flagged (`evidence.looks_exhausted`) so a driver can tell "looks
+    exhausted" apart from an ordinary `indecisive`.
+  - `act.py finalize`'s confirm (judged on fresh trials only, #759) now gets its own budget
+    (`--advisory confirm_fresh`, `gate_check.LOOK_KEY_SUFFIX`) instead of sharing the champion's
+    selection-era count — a champion that needed its whole budget to be promoted can still be
+    confirmed, and the confirm's own budget is still enforced independently.
+  Corrected the stale "nothing counts re-runs" wording this left in `act.py`'s `judge()`
+  docstring, `objectives.py`'s module docstring, agent-optimize's `SKILL.md`, and
+  `references/objectives-cost.md`.
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

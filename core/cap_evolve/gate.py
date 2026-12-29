@@ -240,6 +240,7 @@ def decide(
     reward_gated_cfg=None,
     cost_gating: bool = True,
     legacy_mode: str = "paired",
+    candidate_id: str | None = None,
 ) -> GateDecision:
     """Decide whether to accept the candidate — see ``_verdict`` for the statistics.
 
@@ -264,6 +265,35 @@ def decide(
     runs show tasks flipping 1.0 → 0.0 between two BYTE-IDENTICAL control replicates. The
     per-task ``2·SE`` bar in ``harness.move_is_resolved`` removes the worst of that, not all
     of it. So: measure and surface always, veto only on request.
+
+    ``candidate_id`` (``mode="reward_gated"`` only, #1038): the one point every caller of this
+    gate mode passes through, so the ``looks`` limit documented in ``objectives.decide_reward_gated``
+    is enforced here rather than left to each caller. With ``run_dir`` also given, each call is a
+    re-evaluation of this candidate (``run_dir.count_reward_gated_look``, persisted so it survives
+    the separate ``gate_check.py`` subprocess each re-run is) UNLESS both sides' trial records
+    (from ``task_records`` — ids AND reward/cost VALUES) hash identically to the last call: a
+    re-read of the SAME evidence is the same statistic and cannot raise the false-accept rate, so
+    it is free, but a re-run with the same trial ids and new values, or a reference that grew or
+    was re-measured, is a new interim look at the SAME hypothesis and counts (#1038 review). Once
+    the count of genuinely new looks passes ``reward_gated_cfg.looks`` the verdict is forced to
+    ``indecisive``, but the MEASURED delta/SE/reason are kept (``_verdict`` always runs first) —
+    a refusal is not a measurement of zero, and the round table / noise floor must not read one.
+    Without ``candidate_id``/``run_dir`` (a direct caller with no durable identity, e.g. a unit
+    test) nothing is counted, as before.
+
+    Callers that re-gate data a DIFFERENT call already decided with this round (a duplicate or
+    diagnostic cross-check: ``control_relative``, ``raw_vs_parent``, ``round.py``'s
+    ``verdict_by_reference``, ``pooled_confirm``) must omit ``candidate_id`` rather than spend a
+    second look on it — see ``gate_check.py``'s ``NON_DECIDING_ADVISORY_PURPOSES``. A call that
+    DOES decide something but tests an INDEPENDENT hypothesis from the candidate's selection-era
+    looks — ``act.py finalize``'s confirm, judged on fresh trials only against a fixed reference —
+    gets its own separate budget via a plain ``candidate_id`` suffix the caller chooses (e.g.
+    ``gate_check.py``'s ``--look-key-suffix``): the confirm is a new test on new data, so the
+    trials spent selecting the champion must not be charged against it, and a champion that used
+    its whole budget getting promoted must still be confirmable. This is independent of
+    ``--advisory``/``NON_DECIDING_ADVISORY_PURPOSES`` on purpose: the confirm DOES decide
+    something (whether test gets sealed) and must stay a real, non-advisory gate record — only
+    its LOOK BUDGET is separated, not its standing as a decision.
     """
     if mode == "reward_gated" and not cost_gating:
         # ablation ``optimizer.ablation.cost_gating: false``: the reward_gated code is never entered.
@@ -279,6 +309,34 @@ def decide(
                  metrics_stderr_current=metrics_stderr_current,
                  constraints=constraints, task_records=task_records,
                  reward_gated_cfg=reward_gated_cfg)
+    if mode == "reward_gated" and run_dir is not None and candidate_id is not None:
+        import hashlib
+
+        from . import objectives as _obj
+        cfg = reward_gated_cfg or _obj.GateCfg()
+        # Evidence = a hash of BOTH sides' (task, trial, reward, cost) records -- the hypothesis
+        # under test is candidate vs reference, so new information on EITHER side (the candidate
+        # re-run with the SAME trial ids but different outcomes; the reference topped up or
+        # re-measured) is a new interim look at that hypothesis and must count (#1038 review: a
+        # look is a new analysis TIME, not a candidate-only sample size -- Jennison & Turnbull).
+        # Keyed on VALUES, not just ids: fingerprinting only (task, k) let a re-run with the same
+        # trial ids but new rewards/costs through for free, which is exactly new evidence. Only
+        # the hash is persisted (not the raw pair list) to keep state.json bounded.
+        ref_trials = task_records[0] if task_records else ()
+        cand_trials = task_records[1] if task_records else ()
+        fp = sorted((0, str(r.task), int(r.k), r.reward, r.cost_usd) for r in ref_trials)
+        fp += sorted((1, str(r.task), int(r.k), r.reward, r.cost_usd) for r in cand_trials)
+        evidence = hashlib.sha256(repr(fp).encode()).hexdigest()
+        look = run_dir.count_reward_gated_look(candidate_id, evidence)
+        if look > cfg.looks:
+            measured_reason = d.reason
+            d.accept, d.indecisive = False, True
+            d.reason = (f"reward_gated[indecisive] candidate {candidate_id!r} re-evaluated "
+                        f"{look} times, past looks={cfg.looks} — refusing to judge further: "
+                        "the false-accept bound only holds for at most `looks` re-runs "
+                        f"(measured: {measured_reason})")
+            d.evidence = {**(d.evidence or {}), "looks": look, "looks_max": cfg.looks,
+                          "looks_exhausted": True}
     d.broke = [str(t) for t in (broke or [])]
     d.fixed = [str(t) for t in (fixed or [])]
     if gate_max_broke is None or d.indecisive or not d.accept:

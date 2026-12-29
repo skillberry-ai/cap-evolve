@@ -1800,8 +1800,13 @@ def _main(argv=None) -> int:
                 continue
             # POOLED over every control replicate this round has, not just the one carrying
             # the round-scoped tag — the same reference the primary verdict above now uses.
+            # ``purpose="control_relative"`` (#1038 review): distinct from the primary gate's
+            # default "round" purpose, so gate_check.py can tell this REDUNDANT re-gate of the
+            # SAME (candidate, reference) pair apart from the primary verdict and not spend a
+            # second reward_gated look on data the primary call already looked at.
             g_ctl = _gate(Path(args.run_dir), r["tag"], args.k_se, args.mode,
-                         args.veto_regressions, current=",".join(ctl_tags))
+                         args.veto_regressions, current=",".join(ctl_tags),
+                         purpose="control_relative")
             r["control_relative"] = {
                 "reference": ctl_tags if len(ctl_tags) > 1 else CTL,
                 "gate_delta": (g_ctl.get("gate") or {}).get("delta"),
@@ -1857,8 +1862,13 @@ def _main(argv=None) -> int:
                 continue
             by_ref = {}
             for ref in ctl_tags:
+                # ``purpose="verdict_by_reference"`` (#1038 review): one call per control
+                # replicate, re-gating data the primary verdict above already decided with —
+                # under ``--control-replicates 2`` (the default) this loop alone used to spend
+                # 2 extra reward_gated looks per round on top of the primary's 1, so a genuinely
+                # superior candidate went permanently indecisive after only 2-3 rounds.
                 g = _gate(Path(args.run_dir), r["tag"], args.k_se, args.mode,
-                          args.veto_regressions, current=ref)
+                          args.veto_regressions, current=ref, purpose="verdict_by_reference")
                 by_ref[ref] = g.get("verdict")
             r["verdict_by_reference"] = by_ref
             verdicts = {v for v in by_ref.values() if v is not None}

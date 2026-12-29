@@ -38,6 +38,24 @@ from cap_evolve.specfile import spec_for_run
 
 EPS = 1e-9
 
+# ``--advisory`` purposes that re-gate data a DIFFERENT call already decided with this round:
+# round.py's ``control_relative`` (the SAME (candidate, reference) pair as its own primary
+# gate, "round", literally redundant by design), ``raw_vs_parent`` (a secondary diagnostic
+# against the parent instead of the control), and ``verdict_by_reference`` (the per-replicate
+# robustness re-gate: one call per control replicate, re-reading data the primary call already
+# decided with); act.py's ``pooled_confirm`` sanity check next to its own real confirm call.
+# None of these decide anything on their own, so under ``--mode reward_gated`` they must not
+# additionally spend one of the candidate's ``looks`` (#1038 review) -- only the primary call
+# (``--advisory`` unset, or "round") does.
+NON_DECIDING_ADVISORY_PURPOSES = frozenset(
+    {"control_relative", "raw_vs_parent", "verdict_by_reference", "pooled_confirm"})
+
+
+def counts_as_look(advisory: str | None) -> bool:
+    """Whether this gate_check.py invocation should spend one of its candidate's reward_gated
+    ``looks`` (see ``NON_DECIDING_ADVISORY_PURPOSES``)."""
+    return advisory not in NON_DECIDING_ADVISORY_PURPOSES
+
 
 def regressions(current, candidate) -> list[str]:
     """Val tasks the current best measured-and-PASSED that got worse. REPORTED, not a veto.
@@ -183,6 +201,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--advisory", default=None, metavar="PURPOSE",
                    help="mark this run a side check (e.g. raw_vs_parent): its gate_check event is "
                         "kept for the record but commit.py --decision accept never counts it")
+    p.add_argument("--look-key-suffix", default=None, metavar="SUFFIX",
+                   help="--mode reward_gated only: append SUFFIX to --candidate for the "
+                        "reward_gated looks counter, giving this call its OWN look budget "
+                        "separate from --candidate's other calls. Unlike --advisory, this call "
+                        "still DOES decide something and its gate_check event is NOT marked "
+                        "advisory (#1038 review) -- only its look budget is separated, so a "
+                        "fresh-trial confirm (act.py finalize) is never blocked by the budget "
+                        "promote already spent, while its own budget is still enforced.")
     p.add_argument("--metrics-candidate", default=None,
                    help="--mode pareto only: JSON dict of the candidate's non-reward objective "
                         "values, e.g. '{\"cost\": 0.42}'. You source this yourself (e.g. the "
@@ -278,6 +304,14 @@ def main(argv=None) -> int:
                                                        min_trial=args.candidate_min_trial)),
                   reward_gated_cfg=objectives.cfg_from_spec(spec),
                   cost_gating=objectives.cost_gating_enabled(spec))
+        # #1038: lets gate.decide count this candidate's looks -- but only for the call that
+        # actually decides (see NON_DECIDING_ADVISORY_PURPOSES); a duplicate/diagnostic re-gate
+        # of data a different call already decided with must not spend a second look.
+        # --look-key-suffix (independent of --advisory, #1038 review): a call that DOES decide
+        # something, on an INDEPENDENT hypothesis from --candidate's other calls, gets its own
+        # look budget under a suffixed key -- without being marked advisory, since it is not one.
+        if counts_as_look(args.advisory):
+            rg["candidate_id"] = args.candidate + (args.look_key_suffix or "")
     try:
         d = decide(cur.reward, cand.reward, split="val", mode=args.mode, k_se=args.k_se,
                    candidate_stderr=cand.stderr, current_stderr=cur.stderr,
@@ -327,8 +361,9 @@ def main(argv=None) -> int:
     run_dir.log_event("gate_check", candidate=args.candidate, verdict=verdict, mode=args.mode,
                       reference=cur_tag, k_se=args.k_se, threshold=args.threshold,
                       allow_regression=args.allow_regression,
-                      candidate_min_trial=args.candidate_min_trial, **({"advisory": True, "purpose": args.advisory}
-                                            if args.advisory else {}))
+                      candidate_min_trial=args.candidate_min_trial,
+                      **({"advisory": True, "purpose": args.advisory} if args.advisory else {}),
+                      **({"look_key_suffix": args.look_key_suffix} if args.look_key_suffix else {}))
     print(json.dumps({
         "current": {"tag": cur_tag, "reward": cur.reward, "stderr": cur.stderr,
                     "pooled_tags": cur_tags if len(cur_tags) > 1 else None},
