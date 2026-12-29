@@ -162,12 +162,20 @@ def test_split_does_not_reuse_fulls_partition(split):
 # --- fetching the right archive -----------------------------------------------------------
 
 
+BENCH_PINS = REPO / "ci" / "benchmarks" / "lib" / "bench_pins.sh"
+
+
 def _resolve_variant(variant: str):
-    """Run fetch_data.sh's real variant-resolution block and report what it picked."""
+    """Run fetch_data.sh's real variant-resolution block and report what it picked.
+
+    Sourcing bench_pins.sh first mirrors fetch_data.sh itself (#513: the URL is now built
+    from the pinned SPREADSHEETBENCH_REPO_REF, and each arm reads its pinned sha256).
+    """
     src = FETCH_SH.read_text(encoding="utf-8")
     block = src[src.index('case "$VARIANT" in'):src.index("esac") + len("esac")]
     script = textwrap.dedent(f"""
         set -euo pipefail
+        . "{BENCH_PINS}"
         VARIANT={variant}
     """) + block + '\necho "URL=$URL"\necho "INNER=$INNER"\n'
     proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)

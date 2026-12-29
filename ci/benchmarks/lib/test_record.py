@@ -121,6 +121,48 @@ def test_build_missing_metrics(tmp_path):
     assert rec["tasks"] == [] and rec["steps"] == [] and rec["suite"] is None
 
 
+# bench_source_sha / bench_source_verified (#513 + its review): runmeta.json is assembled by
+# the workflow, which this change cannot edit, so run_suite.sh drops these next to it (the
+# same sidecar-file pattern gold_separate_from_agent_mount already uses) and record.py's CLI
+# folds them in. build_record() itself never sees this — it's "build"'s own job, hence testing
+# through record.main() rather than build_record() directly, same as
+# core/tests/test_spreadsheetbench_gold_isolation.py's gold_separate_from_agent_mount test.
+def _build_cli(tmp_path, runmeta: dict, sidecars: dict[str, str] = {}):
+    d = tmp_path
+    (d / "runmeta.json").write_text(json.dumps(runmeta), encoding="utf-8")
+    (d / "metrics.jsonl").write_text("", encoding="utf-8")
+    for name, content in sidecars.items():
+        (d / name).write_text(content, encoding="utf-8")
+    rc = record.main(["record.py", "build", str(d / "metrics.jsonl"), "--runmeta", str(d / "runmeta.json")])
+    assert rc == 0
+    return d
+
+
+def test_bench_source_sha_and_verified_are_folded_in(tmp_path, capsys):
+    _build_cli(tmp_path, {"conclusion": "success", "bench": "tau2"},
+               {"bench_source_sha": "abc123", "bench_source_verified": "true"})
+    out = json.loads(capsys.readouterr().out)
+    assert out["bench_source_sha"] == "abc123"
+    assert out["bench_source_verified"] is True
+
+
+def test_bench_source_verified_false_when_a_ref_was_overridden(tmp_path, capsys):
+    _build_cli(tmp_path, {"conclusion": "success", "bench": "skillsbench"},
+               {"bench_source_sha": "def456", "bench_source_verified": "false"})
+    out = json.loads(capsys.readouterr().out)
+    assert out["bench_source_sha"] == "def456"
+    assert out["bench_source_verified"] is False
+
+
+def test_bench_source_fields_absent_for_a_leg_with_no_source(tmp_path, capsys):
+    """swebench/appworld never write either sidecar file — the fields must not appear at all,
+    not fall back to some default, so a consumer can tell "no source to pin" from "unverified"."""
+    _build_cli(tmp_path, {"conclusion": "success", "bench": "swebench"})
+    out = json.loads(capsys.readouterr().out)
+    assert "bench_source_sha" not in out
+    assert "bench_source_verified" not in out
+
+
 def test_aggregate_sorts_and_counts(tmp_path):
     d = tmp_path / "records"; d.mkdir()
     (d / "1__tau2.json").write_text(json.dumps({"run_id": 1, "bench": "tau2", "date": "2026-07-20T00:00:00Z"}))
