@@ -714,9 +714,12 @@ def mergeable_pairs(run_dir, plan: dict, survivors: list[str], best: str,
     here: two siblings are eligible iff they share a common ancestor in the candidate DAG
     (``cap_evolve.gepa.common_ancestor_dag`` over ``graph.jsonl`` — usually the round's parent
     ``best``, but NOT always: ``--dag-parallel`` lets two siblings record different parents) AND
-    each improved a non-empty, DISJOINT set of val tasks relative to it (already-recorded
-    rollouts, screen subsets included — no new eval cost). When neither side has per-task
-    evidence against the ancestor (``rule: "no_task_data"``), this falls back to the project's
+    each improved a non-empty, DISJOINT set of val tasks relative to it, judged ONLY on tasks
+    measured for BOTH siblings and the ancestor (already-recorded rollouts, screen subsets
+    included — no new eval cost; two siblings screened on disjoint task SUBSETS have improved
+    sets that are disjoint BY CONSTRUCTION with no actual evidence either way, so the common-
+    tasks restriction is load-bearing, not cosmetic). When that common set is empty, or neither
+    side improves within it (``rule: "no_common_tasks"``), this falls back to the project's
     pre-existing module-level check (``merge_search.is_mergeable``, GEPA's Appendix D structural
     check: at most one side diverged from the ancestor per file/function block) — never silently
     "allow": the rule actually used is recorded on every pair, eligible or not (#684 item 4's

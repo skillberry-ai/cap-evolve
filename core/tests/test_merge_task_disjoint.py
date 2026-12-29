@@ -144,8 +144,53 @@ def test_module_disjoint_but_task_overlapping_is_not_eligible(tmp_path):
 
 def test_no_task_data_labels_the_fallback_instead_of_silently_allowing(tmp_path):
     """Neither candidate has been evaluated at all: no per-task evidence exists, so the
-    rule reports this explicitly (``rule: "no_task_data"``) rather than defaulting to
+    rule reports this explicitly (``rule: "no_common_tasks"``) rather than defaulting to
     eligible -- the caller decides what to fall back to (module check)."""
     adapter, run_dir, ancestor = _setup(tmp_path)
     out = gepa.task_disjoint_merge_check(run_dir, "never_run_a", "never_run_b", "ancestor")
-    assert out == {"eligible": None, "rule": "no_task_data", "ancestor": "ancestor"}
+    assert out == {"eligible": None, "rule": "no_common_tasks", "ancestor": "ancestor",
+                   "common_tasks": []}
+
+
+def test_disjoint_measured_subsets_are_not_eligible_by_construction(tmp_path):
+    """THE BLOCKER (#638 review): A screened only on {t0,t1} (fixes t0), B screened only on
+    {t2,t3} (fixes t2) -- their improved sets are disjoint BY CONSTRUCTION (no overlap is even
+    POSSIBLE when the two measured subsets don't intersect), with zero actual evidence A's fix
+    is compatible with B's subset or vice versa. Before the fix this returned
+    ``eligible: True, rule: "task_disjoint"`` from imp_a/imp_b computed independently; the
+    fix restricts both to tasks measured on ALL of a/b/ancestor, which is empty here, so this
+    must fall back (``no_common_tasks``), never assert eligibility from disjoint ignorance.
+    """
+    adapter, run_dir, ancestor = _setup(tmp_path)
+    a = _cap(tmp_path, "subset_a", tools="base\nFIX_T0\n")
+    b = _cap(tmp_path, "subset_b", tools="base\nFIX_T0\n")  # fixes t2 via NEEDS["t2"]=="FIX_T0"
+    harness.evaluate_candidate(adapter, a, run_dir=run_dir, split="val", tag="subset_a", ids=["t0", "t1"])
+    harness.evaluate_candidate(adapter, b, run_dir=run_dir, split="val", tag="subset_b", ids=["t2"])
+
+    out = gepa.task_disjoint_merge_check(run_dir, "subset_a", "subset_b", "ancestor")
+    assert out["eligible"] is None, out
+    assert out["rule"] == "no_common_tasks"
+    assert out["common_tasks"] == []
+
+
+def test_common_measured_set_disjoint_inside_it_is_eligible_overlap_is_not(tmp_path):
+    """Both candidates measured on the SAME subset {t0, t1, t2}: a disjoint fix inside that
+    common set is eligible; an overlapping one is refused."""
+    adapter, run_dir, ancestor = _setup(tmp_path)
+    common_ids = ["t0", "t1", "t2"]
+    a = _cap(tmp_path, "common_a", tools="base\nFIX_T1\n")   # fixes only t1
+    b = _cap(tmp_path, "common_b", tools="base\nFIX_T0\n")   # fixes t0 and t2
+    harness.evaluate_candidate(adapter, a, run_dir=run_dir, split="val", tag="common_a", ids=common_ids)
+    harness.evaluate_candidate(adapter, b, run_dir=run_dir, split="val", tag="common_b", ids=common_ids)
+
+    out = gepa.task_disjoint_merge_check(run_dir, "common_a", "common_b", "ancestor")
+    assert out["rule"] == "task_disjoint" and out["eligible"] is True
+    assert out["common_tasks"] == common_ids
+    assert out["improved_a"] == ["t1"] and out["improved_b"] == ["t0", "t2"]
+
+    # An overlapping pair measured on the same common set: both fix t0 -> refused.
+    c = _cap(tmp_path, "common_c", tools="base\nFIX_T0\n")  # also fixes t0 and t2
+    harness.evaluate_candidate(adapter, c, run_dir=run_dir, split="val", tag="common_c", ids=common_ids)
+    out2 = gepa.task_disjoint_merge_check(run_dir, "common_b", "common_c", "ancestor")
+    assert out2["rule"] == "task_disjoint" and out2["eligible"] is False
+    assert out2["overlap"] == ["t0", "t2"]
