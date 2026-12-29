@@ -507,7 +507,8 @@ def guard_eval_surface(ctx, verb: str) -> None:
 GATE_KEYS = ("accept", "indecisive", "delta", "se", "z", "reason")
 
 
-def judge(ctx, tag, ref, cand_min_trial: int = 0, advisory: str | None = None) -> dict:
+def judge(ctx, tag, ref, cand_min_trial: int = 0, advisory: str | None = None,
+         look_key_suffix: str | None = None) -> dict:
     """The accept test for ``tag`` vs ``ref``. Default (stock spec: cost_gating on, active_eval off) is
     reward_gated. Each rule is designed for repeated looks at ONE fixed candidate/champion pair; neither
     covers many candidates, merges, adaptive proposals or generalization. cost_gating on: gate_check --mode
@@ -515,7 +516,14 @@ def judge(ctx, tag, ref, cand_min_trial: int = 0, advisory: str | None = None) -
     re-runs and returns indecisive past the limit). cost_gating off: the posterior rule (posterior.py:
     accept needs P(D>dmin)>=0.95 and
     canary cover, validated under repeated looks) -- never the plain paired gate, whose cumulative false-accept
-    rate over 8 looks was measured at 39%."""
+    rate over 8 looks was measured at 39%.
+
+    ``advisory`` and ``look_key_suffix`` are DELIBERATELY separate (#1038 review): ``advisory``
+    marks a call that does not decide anything (commit.py never counts it, gate_check.py logs it
+    as a side check); ``look_key_suffix`` gives a call that DOES decide something its own
+    reward_gated look budget without hiding that it decided. Passing ``advisory`` for a call that
+    is actually the real decision (e.g. finalize's confirm) would make commit.py/the event log
+    treat a sealed-or-not decision as a mere side check -- never do that."""
     P = digest.pair(ctx.run_dir, tag, ref, ctx.val_ids())
     v = P.verdict(random.Random(0), int(sum(P.nc)))
     base = {"p_beat": round(v["p_beat"], 3)}
@@ -526,7 +534,8 @@ def judge(ctx, tag, ref, cand_min_trial: int = 0, advisory: str | None = None) -
         rc, so, se = sh([PY, HERE / "gate_check.py", "--run-dir", ctx.root, "--candidate", tag,
                          "--current", ref, "--mode", "reward_gated",
                          *(["--candidate-min-trial", str(cand_min_trial)] if cand_min_trial else []),
-                         *(["--advisory", advisory] if advisory else [])])
+                         *(["--advisory", advisory] if advisory else []),
+                         *(["--look-key-suffix", look_key_suffix] if look_key_suffix else [])])
         g = jload(so)
         if g is None or "error" in g:
             raise Refused(f"gate_check could not judge {tag}: {(g or {}).get('error') or se[-300:]}")
@@ -1017,14 +1026,17 @@ def finalize(a, ctx):
         rc, so, se = sh(topup_cmd(ctx, champ, want, ctx.val_ids()))
         if rc != 0:
             raise Refused(f"confirm evaluation failed rc={rc}", stderr=(se or so)[-500:])
-        # ``advisory="confirm_fresh"`` (#1038 review, fresh_only only): this confirm is a new
-        # hypothesis test on fresh trials only (#759), independent of the selection-era looks
+        # ``look_key_suffix="@confirm_fresh"`` (#1038 review, fresh_only only): this confirm is a
+        # new hypothesis test on fresh trials only (#759), independent of the selection-era looks
         # that promoted champ -- it must not share their budget, or a champion that needed all
         # `looks` re-evaluations to be promoted could never be confirmed. gate_check.py keys it
-        # under its own suffix (LOOK_KEY_SUFFIX) rather than exempting it from counting
-        # altogether: an exhausted confirm budget must still read indecisive, not silently pass.
+        # under its own suffix rather than exempting it from counting altogether: an exhausted
+        # confirm budget must still read indecisive, not silently pass. NOT `advisory`: this call
+        # IS the deciding confirm (finalize seals or refuses on its verdict, act.py below) -- the
+        # separate look budget must not make its gate_check event look like a non-deciding side
+        # check, or commit.py/the event log would hide the one record that actually decided this.
         j = judge(ctx, champ, "seed", cand_min_trial=fresh_from if fresh_only else 0,
-                  advisory="confirm_fresh" if fresh_only else None)
+                  look_key_suffix="@confirm_fresh" if fresh_only else None)
         out["confirm"] = {"n_trials": want, "verdict_vs_seed": j["verdict"], "gate_mode": j["gate_mode"],
                           "p_beat_seed": j["p_beat"], "gate": j["gate"], "fresh_only": fresh_only}
         if fresh_only:

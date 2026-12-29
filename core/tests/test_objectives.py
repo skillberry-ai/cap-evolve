@@ -364,6 +364,58 @@ def test_a_re_read_of_the_same_evidence_is_free_and_does_not_count_as_a_look(tmp
     assert d.indecisive and not d.accept
 
 
+def test_a_rerun_with_the_same_trial_ids_but_new_values_counts_as_a_new_look(tmp_path):
+    """#1038 review (round 2, blocking finding 1): the evidence fingerprint must change whenever
+    the evidence changes -- VALUES, not just ids. Fingerprinting only ``(task, k)`` let a
+    candidate re-run with the SAME trial ids but different rewards/costs through for free, even
+    though that is a genuinely new measurement."""
+    from cap_evolve import RunDir
+    from cap_evolve.objectives import TrialRec
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="looks_values")
+    cfg = ob.GateCfg(looks=1)
+
+    def _trials(cand_rate):
+        P = [TrialRec(str(t), 0, 1.0 if t < 14 else 0.0, 10.0) for t in range(30)]
+        C = [TrialRec(str(t), 0, cand_rate if t < 22 else 0.0, 10.2) for t in range(30)]
+        return P, C
+
+    P, C = _trials(1.0)
+    d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
+                     reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_v")
+    assert not (d.evidence or {}).get("looks_exhausted")   # look 1 of 1: not yet over budget
+    # SAME trial ids, DIFFERENT reward values: new evidence, must be counted as look 2 (> looks=1)
+    P2, C2 = _trials(0.8)
+    d2 = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P2, C2), objectives=COSTO,
+                      reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_v")
+    assert d2.evidence["looks_exhausted"] and d2.evidence["looks"] == 2, d2.evidence
+    # re-reading THAT same (now-changed) evidence again is still free -- does not advance further
+    d3 = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P2, C2), objectives=COSTO,
+                      reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_v")
+    assert d3.evidence["looks"] == 2, d3.evidence
+
+
+def test_a_reference_only_regate_counts_as_a_new_look(tmp_path):
+    """#1038 review ("Also" point): the hypothesis under test is CANDIDATE vs REFERENCE, so new
+    evidence on the reference side (a control replicate topped up with more trials, the stored
+    best re-measured) is a new interim look at the SAME hypothesis -- it must count even when the
+    candidate's own trials never changed. A look is a new analysis TIME, not a candidate-only
+    sample size (group-sequential testing, Jennison & Turnbull)."""
+    from cap_evolve import RunDir
+    from cap_evolve.objectives import TrialRec
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="looks_ref")
+    cfg = ob.GateCfg(looks=1)
+    C = [TrialRec(str(t), 0, 1.0 if t < 22 else 0.0, 10.0) for t in range(30)]   # candidate: fixed
+    P1 = [TrialRec(str(t), 0, 1.0 if t < 14 else 0.0, 10.0) for t in range(30)]  # reference: 1 trial
+    d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P1, C), objectives=COSTO,
+                     reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_r")
+    assert not (d.evidence or {}).get("looks_exhausted")
+    # the REFERENCE grows a trial on every task; the CANDIDATE's trials are untouched
+    P2 = P1 + [TrialRec(str(t), 1, 1.0 if t < 14 else 0.0, 10.0) for t in range(30)]
+    d2 = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P2, C), objectives=COSTO,
+                      reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_r")
+    assert d2.evidence["looks_exhausted"] and d2.evidence["looks"] == 2, d2.evidence
+
+
 def _load_gate_check():
     import importlib.util
     import sys
@@ -380,14 +432,28 @@ def test_counts_as_look_only_for_the_deciding_purpose():
     round table's verdict and must count; its own ``control_relative`` duplicate, the
     ``raw_vs_parent`` secondary diagnostic, round.py's ``verdict_by_reference`` per-replicate
     re-gate, and act.py's ``pooled_confirm`` sanity check re-gate data a different call already
-    decided with and must NOT. ``confirm_fresh`` (act.py finalize's fresh-trial confirm) DOES
-    decide something, so it still counts -- but under its own key (``LOOK_KEY_SUFFIX``)."""
+    decided with and must NOT."""
     gc = _load_gate_check()
     assert gc.counts_as_look(None) and gc.counts_as_look("round")
     for purpose in ("control_relative", "raw_vs_parent", "verdict_by_reference", "pooled_confirm"):
         assert not gc.counts_as_look(purpose), purpose
-    assert gc.counts_as_look("confirm_fresh")
-    assert gc.LOOK_KEY_SUFFIX["confirm_fresh"] == "@confirm_fresh"
+
+
+def test_look_key_suffix_is_independent_of_advisory(tmp_path):
+    """#1038 review (round 2, blocking): a call that DOES decide something (act.py finalize's
+    fresh-trial confirm) must not be marked ``--advisory`` just to give it its own look budget --
+    that would make its gate_check event look like a non-deciding side check to
+    commit.py/the event log, hiding the one record that actually decided whether test was
+    sealed. ``--look-key-suffix`` is a separate flag: it changes the look counter's key without
+    touching ``advisory`` at all."""
+    gc = _load_gate_check()
+    args = gc.build_parser().parse_args(
+        ["--run-dir", str(tmp_path), "--candidate", "champ",
+         "--look-key-suffix", "@confirm_fresh"])
+    assert args.look_key_suffix == "@confirm_fresh"
+    assert args.advisory is None
+    # counts_as_look only ever looks at --advisory: a --look-key-suffix call still counts
+    assert gc.counts_as_look(args.advisory)
 
 
 def test_a_rounds_duplicate_and_diagnostic_re_gates_do_not_burn_the_primarys_looks(tmp_path):
@@ -421,11 +487,13 @@ def test_finalize_confirm_on_fresh_trials_gets_its_own_look_budget(tmp_path):
     """#1038 review finding 2 (``act.py:1013``): the finalize confirm judges the champion vs the
     seed on FRESH trials only (#759) -- a new, independent hypothesis test, not a continuation of
     the selection-era looks that promoted it. Keyed on ``candidate_id`` alone, a champion that
-    needed its whole budget to be promoted could never be confirmed. ``gate_check.py`` now gives
-    a ``confirm_fresh``-advisory call its own key (``LOOK_KEY_SUFFIX``) so the confirm's budget is
-    independent of promote's -- but it still DOES decide something, so its own budget still runs
-    out past ``looks`` (the right refusal), it is just never blocked by someone ELSE's budget
-    (the right pass)."""
+    needed its whole budget to be promoted could never be confirmed. ``act.py`` now passes
+    ``look_key_suffix="@confirm_fresh"`` (NOT ``advisory``, round 2 blocking finding: the confirm
+    DOES decide whether test is sealed, so it must stay a real gate_check event) so
+    ``gate_check.py`` appends that suffix to the candidate id for the look counter -- the
+    confirm's budget is independent of promote's, but it still DOES decide something, so its own
+    budget still runs out past ``looks`` (the right refusal), it is just never blocked by someone
+    ELSE's budget (the right pass)."""
     from cap_evolve import RunDir
     run_dir = RunDir.create(tmp_path / ".capevolve", ts="looks_confirm")
     cfg = ob.GateCfg(looks=2)
@@ -435,10 +503,10 @@ def test_finalize_confirm_on_fresh_trials_gets_its_own_look_budget(tmp_path):
         d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
                          reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="champ")
     assert d.indecisive, "fixture is wrong: champ's selection budget must be exhausted"
-    # the right PASS: the fresh-only confirm, keyed per gate_check.py's LOOK_KEY_SUFFIX, is not
-    # blocked by the selection-era budget it had nothing to do with
-    gc = _load_gate_check()
-    confirm_key = "champ" + gc.LOOK_KEY_SUFFIX["confirm_fresh"]
+    # the right PASS: the fresh-only confirm, keyed exactly as act.py's "@confirm_fresh" +
+    # gate_check.py's --look-key-suffix would produce, is not blocked by the selection-era
+    # budget it had nothing to do with
+    confirm_key = "champ@confirm_fresh"
     Pf, Cf = _superior_n(1.02, 1)
     d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(Pf, Cf), objectives=COSTO,
                      reward_gated_cfg=cfg, run_dir=run_dir, candidate_id=confirm_key)

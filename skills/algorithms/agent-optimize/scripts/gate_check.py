@@ -50,12 +50,6 @@ EPS = 1e-9
 NON_DECIDING_ADVISORY_PURPOSES = frozenset(
     {"control_relative", "raw_vs_parent", "verdict_by_reference", "pooled_confirm"})
 
-# ``--advisory`` purposes that DO decide something -- so they must spend a look -- but test an
-# INDEPENDENT hypothesis from the candidate's selection-era looks (#1038 review): the look
-# counter for these gets its own key, suffixed onto the candidate id, so a confirm that is a new
-# test on fresh data is never blocked by the budget the earlier selection calls already spent.
-LOOK_KEY_SUFFIX = {"confirm_fresh": "@confirm_fresh"}
-
 
 def counts_as_look(advisory: str | None) -> bool:
     """Whether this gate_check.py invocation should spend one of its candidate's reward_gated
@@ -207,6 +201,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--advisory", default=None, metavar="PURPOSE",
                    help="mark this run a side check (e.g. raw_vs_parent): its gate_check event is "
                         "kept for the record but commit.py --decision accept never counts it")
+    p.add_argument("--look-key-suffix", default=None, metavar="SUFFIX",
+                   help="--mode reward_gated only: append SUFFIX to --candidate for the "
+                        "reward_gated looks counter, giving this call its OWN look budget "
+                        "separate from --candidate's other calls. Unlike --advisory, this call "
+                        "still DOES decide something and its gate_check event is NOT marked "
+                        "advisory (#1038 review) -- only its look budget is separated, so a "
+                        "fresh-trial confirm (act.py finalize) is never blocked by the budget "
+                        "promote already spent, while its own budget is still enforced.")
     p.add_argument("--metrics-candidate", default=None,
                    help="--mode pareto only: JSON dict of the candidate's non-reward objective "
                         "values, e.g. '{\"cost\": 0.42}'. You source this yourself (e.g. the "
@@ -304,11 +306,12 @@ def main(argv=None) -> int:
                   cost_gating=objectives.cost_gating_enabled(spec))
         # #1038: lets gate.decide count this candidate's looks -- but only for the call that
         # actually decides (see NON_DECIDING_ADVISORY_PURPOSES); a duplicate/diagnostic re-gate
-        # of data a different call already decided with must not spend a second look. A purpose
-        # in LOOK_KEY_SUFFIX does decide, but on an independent hypothesis, so it is counted
-        # under its own key rather than the candidate's bare selection-era one.
+        # of data a different call already decided with must not spend a second look.
+        # --look-key-suffix (independent of --advisory, #1038 review): a call that DOES decide
+        # something, on an INDEPENDENT hypothesis from --candidate's other calls, gets its own
+        # look budget under a suffixed key -- without being marked advisory, since it is not one.
         if counts_as_look(args.advisory):
-            rg["candidate_id"] = args.candidate + LOOK_KEY_SUFFIX.get(args.advisory, "")
+            rg["candidate_id"] = args.candidate + (args.look_key_suffix or "")
     try:
         d = decide(cur.reward, cand.reward, split="val", mode=args.mode, k_se=args.k_se,
                    candidate_stderr=cand.stderr, current_stderr=cur.stderr,
@@ -358,8 +361,9 @@ def main(argv=None) -> int:
     run_dir.log_event("gate_check", candidate=args.candidate, verdict=verdict, mode=args.mode,
                       reference=cur_tag, k_se=args.k_se, threshold=args.threshold,
                       allow_regression=args.allow_regression,
-                      candidate_min_trial=args.candidate_min_trial, **({"advisory": True, "purpose": args.advisory}
-                                            if args.advisory else {}))
+                      candidate_min_trial=args.candidate_min_trial,
+                      **({"advisory": True, "purpose": args.advisory} if args.advisory else {}),
+                      **({"look_key_suffix": args.look_key_suffix} if args.look_key_suffix else {}))
     print(json.dumps({
         "current": {"tag": cur_tag, "reward": cur.reward, "stderr": cur.stderr,
                     "pooled_tags": cur_tags if len(cur_tags) > 1 else None},

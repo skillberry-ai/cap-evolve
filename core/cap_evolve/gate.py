@@ -270,9 +270,11 @@ def decide(
     gate mode passes through, so the ``looks`` limit documented in ``objectives.decide_reward_gated``
     is enforced here rather than left to each caller. With ``run_dir`` also given, each call is a
     re-evaluation of this candidate (``run_dir.count_reward_gated_look``, persisted so it survives
-    the separate ``gate_check.py`` subprocess each re-run is) UNLESS the candidate's own trial set
-    (from ``task_records``) is byte-identical to its last call — a re-read of the SAME evidence is
-    the same statistic and cannot raise the false-accept rate, so it is free (#1038 review). Once
+    the separate ``gate_check.py`` subprocess each re-run is) UNLESS both sides' trial records
+    (from ``task_records`` — ids AND reward/cost VALUES) hash identically to the last call: a
+    re-read of the SAME evidence is the same statistic and cannot raise the false-accept rate, so
+    it is free, but a re-run with the same trial ids and new values, or a reference that grew or
+    was re-measured, is a new interim look at the SAME hypothesis and counts (#1038 review). Once
     the count of genuinely new looks passes ``reward_gated_cfg.looks`` the verdict is forced to
     ``indecisive``, but the MEASURED delta/SE/reason are kept (``_verdict`` always runs first) —
     a refusal is not a measurement of zero, and the round table / noise floor must not read one.
@@ -285,9 +287,13 @@ def decide(
     second look on it — see ``gate_check.py``'s ``NON_DECIDING_ADVISORY_PURPOSES``. A call that
     DOES decide something but tests an INDEPENDENT hypothesis from the candidate's selection-era
     looks — ``act.py finalize``'s confirm, judged on fresh trials only against a fixed reference —
-    gets its own separate budget (``gate_check.py``'s ``LOOK_KEY_SUFFIX``): the confirm is a new
-    test on new data, so the trials spent selecting the champion must not be charged against it;
-    a champion that used its whole budget getting promoted must still be confirmable.
+    gets its own separate budget via a plain ``candidate_id`` suffix the caller chooses (e.g.
+    ``gate_check.py``'s ``--look-key-suffix``): the confirm is a new test on new data, so the
+    trials spent selecting the champion must not be charged against it, and a champion that used
+    its whole budget getting promoted must still be confirmable. This is independent of
+    ``--advisory``/``NON_DECIDING_ADVISORY_PURPOSES`` on purpose: the confirm DOES decide
+    something (whether test gets sealed) and must stay a real, non-advisory gate record — only
+    its LOOK BUDGET is separated, not its standing as a decision.
     """
     if mode == "reward_gated" and not cost_gating:
         # ablation ``optimizer.ablation.cost_gating: false``: the reward_gated code is never entered.
@@ -304,12 +310,23 @@ def decide(
                  constraints=constraints, task_records=task_records,
                  reward_gated_cfg=reward_gated_cfg)
     if mode == "reward_gated" and run_dir is not None and candidate_id is not None:
+        import hashlib
+
         from . import objectives as _obj
         cfg = reward_gated_cfg or _obj.GateCfg()
-        # Evidence = the candidate's OWN (task, trial) set -- re-gating the reference side, or
-        # re-gating the SAME candidate trials again, is not a new look.
+        # Evidence = a hash of BOTH sides' (task, trial, reward, cost) records -- the hypothesis
+        # under test is candidate vs reference, so new information on EITHER side (the candidate
+        # re-run with the SAME trial ids but different outcomes; the reference topped up or
+        # re-measured) is a new interim look at that hypothesis and must count (#1038 review: a
+        # look is a new analysis TIME, not a candidate-only sample size -- Jennison & Turnbull).
+        # Keyed on VALUES, not just ids: fingerprinting only (task, k) let a re-run with the same
+        # trial ids but new rewards/costs through for free, which is exactly new evidence. Only
+        # the hash is persisted (not the raw pair list) to keep state.json bounded.
+        ref_trials = task_records[0] if task_records else ()
         cand_trials = task_records[1] if task_records else ()
-        evidence = repr(sorted({(str(r.task), int(r.k)) for r in cand_trials}))
+        fp = sorted((0, str(r.task), int(r.k), r.reward, r.cost_usd) for r in ref_trials)
+        fp += sorted((1, str(r.task), int(r.k), r.reward, r.cost_usd) for r in cand_trials)
+        evidence = hashlib.sha256(repr(fp).encode()).hexdigest()
         look = run_dir.count_reward_gated_look(candidate_id, evidence)
         if look > cfg.looks:
             measured_reason = d.reason

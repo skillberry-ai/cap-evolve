@@ -10,9 +10,10 @@ This drives the REAL ``round.py`` call list (not a hand-typed list of purposes, 
 what let this bug through review once already): ``round.py``'s own ``_main()`` runs unmodified,
 and only the two I/O boundaries that do not matter to this bug -- the per-tag evaluate subprocess
 and the per-tag gate_check subprocess -- are replaced with in-process stand-ins. The gate
-stand-in still runs the REAL ``gate_check.counts_as_look``/``LOOK_KEY_SUFFIX`` and the REAL
-``gate.decide``/``RunDir.count_reward_gated_look``, so whatever ``purpose`` round.py's actual
-source passes at each call site is the one that is actually counted (or not).
+stand-in still runs the REAL ``gate_check.counts_as_look`` and the REAL ``gate.decide``/
+``RunDir.count_reward_gated_look``, so whatever ``purpose`` round.py's actual source passes at
+each call site is the one that is actually counted (or not) -- and is also asserted on directly
+(not just through the downstream accept/indecisive outcome, #1038 review round 2 nit).
 """
 
 from __future__ import annotations
@@ -81,6 +82,7 @@ def test_round_verdict_by_reference_does_not_burn_the_primarys_looks(tmp_path):
     rnd = _load("_ao_round_verdict_looks", "round.py")
 
     attempt = {"n": 1}
+    calls = []   # (tag, current, purpose) for every real round.py _gate call, this round
 
     def fake_gate(run_dir_path, tag, k_se, mode, veto, current=None, *, objectives=None,
                   metrics_candidate=None, metrics_current=None, metrics_stderr_candidate=None,
@@ -88,13 +90,11 @@ def test_round_verdict_by_reference_does_not_burn_the_primarys_looks(tmp_path):
         """Stands in for round.py's real ``_gate`` (which shells out to gate_check.py, which
         reads real rollout files). Real on both sides of that boundary: round.py's ACTUAL call
         site decides ``purpose`` (this is what is under test), and gate_check's real
-        ``counts_as_look``/``LOOK_KEY_SUFFIX`` plus ``gate.decide``'s real counter decide whether
-        it spends a look."""
+        ``counts_as_look`` plus ``gate.decide``'s real counter decide whether it spends a look."""
+        calls.append((tag, current, purpose))
         P, C = _trials(attempt["n"])
         cfg = ob.GateCfg(looks=8)
-        cid = None
-        if gc.counts_as_look(purpose):
-            cid = tag + getattr(gc, "LOOK_KEY_SUFFIX", {}).get(purpose, "")
+        cid = tag if gc.counts_as_look(purpose) else None
         d = gate_mod.decide(0.0, 0.0, mode=mode, task_records=(P, C), objectives=objectives or COSTO,
                             reward_gated_cfg=cfg, run_dir=run_dir, candidate_id=cid)
         verdict = "indecisive" if d.indecisive else ("accept" if d.accept else "reject")
@@ -130,3 +130,13 @@ def test_round_verdict_by_reference_does_not_burn_the_primarys_looks(tmp_path):
     assert primary_verdicts == ["accept", "accept", "accept"], (
         f"a superior candidate went non-accept within 3 rounds: {primary_verdicts} -- "
         "verdict_by_reference is burning extra looks per round")
+
+    # Direct guard on the purpose itself (#1038 review round 2 nit), not just the downstream
+    # outcome: a call re-gating ``cand_1`` against a SINGLE control-replicate tag (not the
+    # pooled comma-joined pair, not "seed") is one of the verdict_by_reference loop's calls --
+    # it must carry that exact purpose, or a future regression could again go uncaught if it
+    # happened to not burn the budget within 3 rounds.
+    vbr_calls = [(tag, cur, p) for tag, cur, p in calls
+                if tag == "cand_1" and cur and "," not in cur and cur != "seed"]
+    assert vbr_calls, "fixture never exercised the verdict_by_reference loop"
+    assert all(p == "verdict_by_reference" for _, _, p in vbr_calls), vbr_calls
