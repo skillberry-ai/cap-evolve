@@ -405,6 +405,109 @@ def _val_of(cid: str, candidates: list[dict], lineage: dict[str, str | None]) ->
     return None
 
 
+# ---- system-aware merge ELIGIBILITY, as a reusable rule (#638) ------------
+#
+# The single formalization of GEPA's (arXiv:2507.19457) merge-disjointness criterion:
+# two candidates are merge-eligible at a common ancestor iff EACH improved a non-empty,
+# DISJOINT set of val tasks relative to it. agent-optimize (round.py's ``mergeable_pairs``,
+# merge.py) shares this instead of keeping its own notion of "disjoint" -- see each
+# caller's wiring for why a module-level (file/function) fallback still applies when no
+# per-task evidence exists for one side.
+
+def ancestors_dag(cid: str, parents_of: dict[str, list[str] | None]) -> list[str]:
+    """Nearest-first BFS ancestor ids of ``cid`` over a DAG where a node may have 2+ parents
+    (a merge node) -- the multi-parent generalization of ``_ancestors`` above (which assumes
+    one parent per id) for callers whose candidate graph allows merges, e.g. agent-optimize's
+    ``graph.jsonl`` (``cap_evolve.graph.build_dag``)."""
+    out, seen, frontier = [], set(), [cid]
+    while frontier:
+        nxt = []
+        for cur in frontier:
+            if cur in seen or cur is None:
+                continue
+            seen.add(cur)
+            out.append(cur)
+            nxt.extend(p for p in (parents_of.get(cur) or []) if p not in seen)
+        frontier = nxt
+    return out
+
+
+def common_ancestor_dag(a: str, b: str, parents_of: dict[str, list[str] | None]) -> str | None:
+    """Nearest common ancestor of ``a``/``b`` in a (possibly multi-parent) candidate DAG: the
+    first id in ``a``'s BFS ancestor order that is also an ancestor of ``b``. Mirrors
+    ``_find_merge_pair``'s single-parent lineage walk above, generalized to DAG nodes with
+    2+ parents (merges of merges). ``None`` when the two share no recorded ancestor."""
+    anc_b = set(ancestors_dag(b, parents_of))
+    for anc in ancestors_dag(a, parents_of):
+        if anc in anc_b and anc not in (a, b):
+            return anc
+    return None
+
+
+def task_disjoint_merge_check(run_dir, a: str, b: str, ancestor: str, split: str = "val") -> dict:
+    """GEPA's System-aware Merge eligibility (arXiv:2507.19457): ``a``/``b`` are merge-eligible
+    at ``ancestor`` iff EACH improved a non-empty, DISJOINT set of val tasks relative to it --
+    stricter than "touched different files/functions" (module-level), which is this project's
+    pre-existing fallback for when no per-task evidence exists (see each caller's module-check
+    fallback, e.g. ``merge_search.is_mergeable``).
+
+    NOTE (#638's scope): this is agent-optimize's rule. GEPA's own merge (``_find_merge_pair``/
+    ``_try_merge`` above) does not call it yet -- it still decides on aggregate val vs the
+    ancestor, not per-task disjointness; bringing GEPA itself onto this rule is #434, not here.
+
+    "Improved" is ``harness.movement``'s ``fixed`` union ``improved`` for ``a``/``b`` vs
+    ``ancestor`` -- built from each side's ALREADY-RECORDED val rollouts (``screen.py``'s
+    subset evaluations count: they are real val rollouts, just not the full split), so this
+    costs no new evaluation.
+
+    Disjointness is judged ONLY on tasks measured on ALL THREE of ``a``, ``b`` and ``ancestor``
+    (``common``) -- NOT on each side's own improved set independently. Two candidates screened
+    on disjoint task SUBSETS (``a`` on {t0,t1}, ``b`` on {t2,t3}) have improved sets that are
+    disjoint BY CONSTRUCTION, with zero actual evidence either fix is compatible with the
+    other's subset; judging them on their own measured ids alone would call every such pair
+    eligible for free. Restricting to ``common`` is what prevents that.
+
+    Returns ``{"eligible": bool, "rule": "task_disjoint", "ancestor": ..., "common_tasks": [...],
+    "improved_a": [...], "improved_b": [...], "overlap": [...], "reason": ...}`` (the two
+    ``improved_*`` lists and ``overlap`` are already restricted to ``common_tasks``). When
+    ``common`` is empty (returns ``rule: "no_common_tasks"``) -- including the case where
+    either side shares no measured task with the ancestor at all -- or neither side shows an
+    improvement inside it, there is no USABLE evidence to decide from, and the caller MUST fall
+    back to the module-level check rather than treat the absence of evidence as "allow":
+    returns ``{"eligible": None, "rule": "no_common_tasks", "ancestor": ancestor,
+    "common_tasks": [...]}``.
+    """
+    anc_val = split_result_from_rollouts(run_dir, ancestor, split)
+    a_val = split_result_from_rollouts(run_dir, a, split)
+    b_val = split_result_from_rollouts(run_dir, b, split)
+    anc_ids = {str(pt.get("task_id")) for pt in (anc_val.per_task or []) if has_valid_trials(pt)}
+    a_ids = {str(pt.get("task_id")) for pt in (a_val.per_task or []) if has_valid_trials(pt)}
+    b_ids = {str(pt.get("task_id")) for pt in (b_val.per_task or []) if has_valid_trials(pt)}
+    common = anc_ids & a_ids & b_ids
+    if not common:
+        return {"eligible": None, "rule": "no_common_tasks", "ancestor": ancestor,
+                "common_tasks": []}
+    mv_a = movement(anc_val.per_task, a_val.per_task)
+    mv_b = movement(anc_val.per_task, b_val.per_task)
+    imp_a = sorted((set(mv_a["fixed"]) | set(mv_a["improved"])) & common)
+    imp_b = sorted((set(mv_b["fixed"]) | set(mv_b["improved"])) & common)
+    overlap = sorted(set(imp_a) & set(imp_b))
+    common_tasks = sorted(common)
+    if overlap:
+        return {"eligible": False, "rule": "task_disjoint", "ancestor": ancestor,
+                "common_tasks": common_tasks, "improved_a": imp_a, "improved_b": imp_b,
+                "overlap": overlap, "reason": f"improved task sets overlap on {overlap}"}
+    if imp_a and imp_b:
+        return {"eligible": True, "rule": "task_disjoint", "ancestor": ancestor,
+                "common_tasks": common_tasks, "improved_a": imp_a, "improved_b": imp_b,
+                "overlap": overlap,
+                "reason": "each lineage improved a disjoint, non-empty set of val tasks"}
+    # No overlap, but neither side (or only one) shows a fix WITHIN the common set: absence
+    # of evidence, not evidence of a safe merge -- fall back rather than assert eligibility.
+    return {"eligible": None, "rule": "no_common_tasks", "ancestor": ancestor,
+            "common_tasks": common_tasks, "improved_a": imp_a, "improved_b": imp_b}
+
+
 def _build_merge(ancestor_dir: Path, a_dir: Path, b_dir: Path, dst: Path) -> dict:
     """Component-wise merge: start from the ancestor, then for each component take
     whichever descendant CHANGED it relative to the ancestor.

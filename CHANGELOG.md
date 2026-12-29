@@ -9,6 +9,21 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Added
+- `cap_evolve.gepa.task_disjoint_merge_check`/`common_ancestor_dag`/`ancestors_dag` (#638): the ONE
+  formalization of GEPA's (arXiv:2507.19457) System-aware Merge eligibility — two candidates are
+  merge-eligible at a common ancestor in the candidate DAG iff each improved a non-empty, DISJOINT
+  set of val tasks relative to it, judged ONLY on tasks measured for BOTH sides and the ancestor
+  (two siblings screened on disjoint task subsets have improved sets that are disjoint by
+  construction, with no actual evidence either way — the common-tasks restriction is what tells
+  that apart from real disjoint evidence; falls back, `rule: "no_common_tasks"`, when that common
+  set is empty or neither side improves within it), from already-recorded rollouts (no new eval
+  cost). agent-optimize's
+  `round.py` (`mergeable_pairs`/`merge_eligible_pairs`) and `merge.py` now decide eligibility with this
+  rule first, falling back to the project's pre-existing module-level check (`merge_search.is_mergeable`,
+  itself GEPA's Appendix D structural check) only when neither side has per-task evidence yet; which
+  rule decided (`task_disjoint`, else `module_fallback` when per-task evidence is missing) is recorded
+  on every pair (`merge_eligibility` in `graph.jsonl`/the round batch event) so it is auditable, never
+  a silent allow.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.

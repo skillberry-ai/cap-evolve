@@ -305,22 +305,35 @@ def main(argv=None) -> int:
         print(json.dumps({"error": f"file(s) not found: {missing}"}, indent=2))
         return 2
 
-    # #684 item 5: whole-tree GEPA mergeable-ness check (merge_search.is_mergeable), replacing
-    # the single-file (--file only) changed_functions comparison this used to run — that older
-    # check could not see a conflict in any OTHER capability file (e.g. --prose), and this is
-    # the SAME check round.py's intra-round merge_stage now requires per #684 item 4, so a pair
-    # judged mergeable here and inside one round mean the same thing.
+    # #684 item 5: whole-tree GEPA mergeable-ness check (merge_search.is_mergeable) — the
+    # module-level fallback (and still the diagnostic ``changed_a``/``changed_b``/``conflicts``
+    # this CLI has always reported), replacing the single-file changed_functions comparison this
+    # used to run; the SAME check round.py's intra-round merge_stage requires per #684 item 4.
     check = merge_search.is_mergeable(a_dir, b_dir, base_dir)
+
+    # #638: GEPA's (arXiv:2507.19457) System-aware Merge eligibility, formalized once in
+    # cap_evolve.gepa.task_disjoint_merge_check and shared with round.py's intra-round
+    # mergeable_pairs rather than reimplemented here: eligible iff each side improved a
+    # non-empty, DISJOINT set of val tasks relative to --base (the common ancestor the caller
+    # names) — the PRIMARY rule. Falls back to the module check above (eligible = mergeable)
+    # only when neither side has per-task evidence against --base yet.
+    from cap_evolve import gepa
+
+    verdict = gepa.task_disjoint_merge_check(run_dir, args.a, args.b, args.base)
+    if verdict["eligible"] is None:
+        verdict = {**verdict, "rule": "module_fallback", "eligible": check["mergeable"]}
     out = {
         "a": args.a, "b": args.b, "base": args.base,
         "changed_a": check["changed_a"], "changed_b": check["changed_b"],
         "conflicts": check["conflicts"], "identical_overlaps": check["identical_overlaps"],
+        "merge_eligibility": verdict,
     }
-    if not check["mergeable"]:
+    if not verdict["eligible"]:
         out["attempted"] = False
-        out["reason"] = (f"{args.a} and {args.b} both independently diverged from {args.base!r} "
-                         f"on {check['conflicts']} — a real edit collision, not a mergeable "
-                         "pair of independent branches")
+        out["reason"] = verdict.get("reason") or (
+            f"{args.a} and {args.b} both independently diverged from {args.base!r} "
+            f"on {check['conflicts']} — a real edit collision, not a mergeable "
+            "pair of independent branches")
         print(json.dumps(out, indent=2))
         return 2
 
