@@ -148,6 +148,16 @@ function RunRow({
                 {run.algorithm}
               </span>
             )}
+            {run.benchmark && (
+              <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-muted">
+                {run.benchmark}
+              </span>
+            )}
+            {run.intervention && (
+              <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-muted">
+                {run.intervention}
+              </span>
+            )}
           </div>
           <StatusBadge status={run.status} reason={run.status_reason} className="mt-1" />
         </div>

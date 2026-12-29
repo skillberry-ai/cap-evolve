@@ -55,6 +55,20 @@ export function RunHeader({
           </span>
         )}
 
+        {/* #410: display-only, omitted entirely on a run that recorded neither — no
+            "not recorded" fallback here, unlike algorithm, since most runs never set
+            `benchmark:` at all and that is not a gap worth calling out. */}
+        {summary.benchmark && (
+          <span className="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-xs text-muted">
+            {summary.benchmark}
+          </span>
+        )}
+        {summary.intervention && (
+          <span className="rounded-full border border-border bg-surface-2 px-2.5 py-1 text-xs text-muted">
+            {summary.intervention}
+          </span>
+        )}
+
         <span
           title={
             sealed

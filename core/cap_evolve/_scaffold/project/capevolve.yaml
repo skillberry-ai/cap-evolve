@@ -64,6 +64,9 @@ capability_sources: []
 #  cap-evolve's own per-rollout JSON. No config needed.)
 
 # --- data + splits ----------------------------------------------------------
+# Optional: free-text benchmark/eval name, for display only (the dashboard's run
+# card and header show it next to the algorithm). No code reads it otherwise.
+benchmark: ""
 dataset_source: tasks.jsonl              # file/dir, or "adapter" to use tasks()
 split_seed: 0
 split_train: 0.5

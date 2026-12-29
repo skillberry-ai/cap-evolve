@@ -80,6 +80,23 @@ describe('RunHeader', () => {
     expect(screen.getByText('test sealed')).toBeInTheDocument()
     expect(screen.queryByText(/re-scored/)).toBeNull()
   })
+
+  it('shows the benchmark and intervention chips when the run recorded them', () => {
+    render(
+      <RunHeader
+        runId="run_suite"
+        summary={summary({ benchmark: 'tau2-bench', intervention: 'blackbox' })}
+      />,
+    )
+    expect(screen.getByText('tau2-bench')).toBeInTheDocument()
+    expect(screen.getByText('blackbox')).toBeInTheDocument()
+  })
+
+  it('omits the benchmark and intervention chips for an old run that recorded neither', () => {
+    render(<RunHeader runId="run_suite" summary={summary()} />)
+    expect(screen.queryByText('tau2-bench')).toBeNull()
+    expect(screen.queryByText('blackbox')).toBeNull()
+  })
 })
 
 describe('RunHeader test-split reuse', () => {

@@ -31,6 +31,24 @@ def test_list_runs_projects_light_summary(tmp_base, make_run):
     assert "cannot tell if it is still alive" in row["status_reason"]
 
 
+def test_list_runs_carries_benchmark_and_intervention(tmp_base, make_run):
+    """#410: the hub row surfaces both, straight from reduce_run's summary, and
+    omits them (None) for an old run with no run_config evidence."""
+    from capevolve_dashboard import runs
+    make_run("run_a", events=BASE_EVENTS + [
+        {"kind": "run_config", "spec": "capevolve.yaml", "project": "p",
+         "algorithm": "hill-climb", "optimizer": "claude-code",
+         "orchestration_mode": "deterministic", "intervention": "blackbox",
+         "benchmark": "tau2-bench"},
+    ])
+    make_run("run_b", events=BASE_EVENTS)  # old-style: no run_config event at all
+    rows = {r["run_id"]: r for r in runs.list_runs(tmp_base)}
+    assert rows["run_a"]["benchmark"] == "tau2-bench"
+    assert rows["run_a"]["intervention"] == "blackbox"
+    assert rows["run_b"]["benchmark"] is None
+    assert rows["run_b"]["intervention"] is None
+
+
 def test_load_run_returns_graph_and_summary(tmp_base, make_run):
     from capevolve_dashboard import runs
     make_run("run_a", events=BASE_EVENTS,

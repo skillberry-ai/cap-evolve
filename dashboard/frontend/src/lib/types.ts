@@ -204,6 +204,9 @@ export interface RunSummary {
   run_id: string
   path: string
   algorithm: string | null
+  /** #410: display-only, null when the run recorded neither. */
+  benchmark?: string | null
+  intervention?: string | null
   status: RunStatus
   status_reason?: string
   best_val: number | null
@@ -451,6 +454,9 @@ export interface RunSummaryDetail {
   run_id?: string
   algorithm?: string | null
   algorithm_source?: string | null
+  /** #410: display-only, null when the run recorded neither. */
+  benchmark?: string | null
+  intervention?: string | null
   status?: RunStatus
   status_reason?: string
   started_t?: number | null

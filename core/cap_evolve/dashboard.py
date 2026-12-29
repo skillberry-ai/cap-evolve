@@ -1539,6 +1539,17 @@ def reduce_run(run_dir) -> dict:
             algorithm, algorithm_source = from_spec, "capevolve.yaml"
         elif has_wiki:
             algorithm, algorithm_source = "evograph", "run-dir wiki/"
+    # #410: benchmark name + intervention type, next to the algorithm on the Hub card
+    # and run header. Same `run_config` event wins, spec fallback for an older run that
+    # still has its sibling project/ dir. Neither is guessed: a run with no evidence
+    # for either stays None so the chip is omitted, rather than showing a fabricated
+    # "direct"/"unknown".
+    cfg_benchmark = next((str(e.get("benchmark")) for e in events
+                          if e.get("kind") == "run_config" and e.get("benchmark")), None)
+    benchmark = cfg_benchmark or _spec_value(root, "benchmark", run_spec)
+    cfg_intervention = next((str(e.get("intervention")) for e in events
+                             if e.get("kind") == "run_config" and e.get("intervention")), None)
+    intervention = cfg_intervention or _spec_value(root, "intervention", run_spec)
     # Candidates the gate REFUSED TO JUDGE (low coverage, an integrity tamper, or
     # commit.py's own ``--decision inconclusive`` — the verdict flipped across control
     # replicates, so the measurement itself could not resolve it). All three are
@@ -2872,6 +2883,10 @@ def reduce_run(run_dir) -> dict:
     summary = {
         "run_id": root.name,
         "algorithm": algorithm,
+        # #410: optional, display-only — None on any run that recorded neither (the
+        # Hub card and run header omit the chip rather than show a guess).
+        "benchmark": benchmark,
+        "intervention": intervention,
         # Declared multi-objective config (#676), for the Tasks tab's per-objective view.
         # None for an ordinary single-objective run (today's dashboard, unchanged).
         "objectives": objectives,
