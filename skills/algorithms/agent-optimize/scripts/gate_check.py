@@ -40,12 +40,21 @@ EPS = 1e-9
 
 # ``--advisory`` purposes that re-gate data a DIFFERENT call already decided with this round:
 # round.py's ``control_relative`` (the SAME (candidate, reference) pair as its own primary
-# gate, "round", literally redundant by design) and ``raw_vs_parent`` (a secondary diagnostic
-# against the parent instead of the control); act.py's ``pooled_confirm`` sanity check next to
-# its own real confirm call. None of these decide anything on their own, so under
-# ``--mode reward_gated`` they must not additionally spend one of the candidate's ``looks``
-# (#1038 review) -- only the primary call (``--advisory`` unset, or "round") does.
-NON_DECIDING_ADVISORY_PURPOSES = frozenset({"control_relative", "raw_vs_parent", "pooled_confirm"})
+# gate, "round", literally redundant by design), ``raw_vs_parent`` (a secondary diagnostic
+# against the parent instead of the control), and ``verdict_by_reference`` (the per-replicate
+# robustness re-gate: one call per control replicate, re-reading data the primary call already
+# decided with); act.py's ``pooled_confirm`` sanity check next to its own real confirm call.
+# None of these decide anything on their own, so under ``--mode reward_gated`` they must not
+# additionally spend one of the candidate's ``looks`` (#1038 review) -- only the primary call
+# (``--advisory`` unset, or "round") does.
+NON_DECIDING_ADVISORY_PURPOSES = frozenset(
+    {"control_relative", "raw_vs_parent", "verdict_by_reference", "pooled_confirm"})
+
+# ``--advisory`` purposes that DO decide something -- so they must spend a look -- but test an
+# INDEPENDENT hypothesis from the candidate's selection-era looks (#1038 review): the look
+# counter for these gets its own key, suffixed onto the candidate id, so a confirm that is a new
+# test on fresh data is never blocked by the budget the earlier selection calls already spent.
+LOOK_KEY_SUFFIX = {"confirm_fresh": "@confirm_fresh"}
 
 
 def counts_as_look(advisory: str | None) -> bool:
@@ -295,9 +304,11 @@ def main(argv=None) -> int:
                   cost_gating=objectives.cost_gating_enabled(spec))
         # #1038: lets gate.decide count this candidate's looks -- but only for the call that
         # actually decides (see NON_DECIDING_ADVISORY_PURPOSES); a duplicate/diagnostic re-gate
-        # of data a different call already decided with must not spend a second look.
+        # of data a different call already decided with must not spend a second look. A purpose
+        # in LOOK_KEY_SUFFIX does decide, but on an independent hypothesis, so it is counted
+        # under its own key rather than the candidate's bare selection-era one.
         if counts_as_look(args.advisory):
-            rg["candidate_id"] = args.candidate
+            rg["candidate_id"] = args.candidate + LOOK_KEY_SUFFIX.get(args.advisory, "")
     try:
         d = decide(cur.reward, cand.reward, split="val", mode=args.mode, k_se=args.k_se,
                    candidate_stderr=cand.stderr, current_stderr=cur.stderr,

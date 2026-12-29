@@ -293,27 +293,75 @@ def test_ablation_off_falls_back_to_the_legacy_mode_and_never_enters_reward_gate
         gate.decide(0.5, 0.6, mode="reward_gated")
 
 
+def _superior_n(cost_mult, n_trials):
+    """Like ``_superior``, but with ``n_trials`` per task instead of a fixed 3 -- so repeated
+    calls with a GROWING ``n_trials`` are genuinely new evidence (distinct (task, trial) sets),
+    the only case the ``looks`` limit is meant to bound (#1038 review: a caller re-gating the
+    SAME trials again is a free re-read, not a new look -- see
+    ``test_a_re_read_of_the_same_evidence_is_free_and_does_not_count_as_a_look``)."""
+    rng = random.Random(4)
+    P, C = {}, {}
+    for t in range(30):
+        c = rng.uniform(8, 12)
+        pp = 1.0 if t < 14 else 0.0
+        cp = 1.0 if t < 22 else 0.0                         # solves 8 more tasks (dR = +0.27)
+        P[t] = [(pp, jitter(rng, c)) for _ in range(n_trials)]
+        C[t] = [(cp, jitter(rng, c * cost_mult)) for _ in range(n_trials)]
+    return arm(P), arm(C)
+
+
 def test_a_candidate_re_evaluated_past_looks_is_refused_as_indecisive(tmp_path):
     """#1038: nothing enforced ``looks`` in production -- a caller that re-ran one candidate more
     than ``looks`` times voided the false-accept bound. ``gate.decide`` now keeps a per-candidate
     re-evaluation counter (persisted on ``run_dir`` so it survives across separate ``gate_check.py``
-    subprocess calls) and returns ``indecisive`` once a candidate's re-evaluations pass ``looks``."""
+    subprocess calls) and returns ``indecisive`` once a candidate's GENUINELY NEW re-evaluations
+    (growing trials, #1038 review) pass ``looks``."""
     from cap_evolve import RunDir
     run_dir = RunDir.create(tmp_path / ".capevolve", ts="looks")
-    P, C = _superior(1.02)   # reward superior, cheap matched cost -> accepted every time on its own
     cfg = ob.GateCfg(looks=2)
-    for _ in range(2):
+    for n in (1, 2):
+        P, C = _superior_n(1.02, n)
         d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
                          reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_x")
         assert d.accept and not d.indecisive
-    for _ in range(3):       # the 3rd+ re-evaluation exceeds looks=2
+    for n in (3, 4, 5):       # the 3rd+ GENUINELY NEW re-evaluation exceeds looks=2
+        P, C = _superior_n(1.02, n)
         d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
                          reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_x")
         assert d.indecisive and not d.accept
+        # the refusal keeps the REAL measured delta, not a fabricated 0.0 (#1038 review finding 3)
+        assert d.delta == pytest.approx(0.2667, abs=0.01), d.delta
+        assert d.evidence["looks_exhausted"] and d.evidence["looks"] > d.evidence["looks_max"]
     # a different candidate gets its own budget
+    P, C = _superior_n(1.02, 1)
     d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
                      reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_y")
     assert d.accept and not d.indecisive
+
+
+def test_a_re_read_of_the_same_evidence_is_free_and_does_not_count_as_a_look(tmp_path):
+    """#1038 review finding 4 (``rundir.py:481``): re-gating the SAME trials again (a promote
+    retried after a refused commit; a reused control replicate gated every round against an
+    unchanged best) is the SAME statistic -- it cannot raise the false-accept rate, so it must
+    not spend a look. Without this, the budget could run out with no new evidence at all."""
+    from cap_evolve import RunDir
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="looks_reread")
+    cfg = ob.GateCfg(looks=2)
+    P, C = _superior_n(1.02, 1)
+    for _ in range(5):          # re-read the SAME (P, C) five times -- one real look, not five
+        d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
+                         reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_z")
+        assert d.accept and not d.indecisive, d.reason
+    # growing the evidence now spends the SECOND (and last) real look
+    P2, C2 = _superior_n(1.02, 2)
+    d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P2, C2), objectives=COSTO,
+                     reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_z")
+    assert d.accept and not d.indecisive
+    # a third GENUINELY NEW look exceeds looks=2
+    P3, C3 = _superior_n(1.02, 3)
+    d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P3, C3), objectives=COSTO,
+                     reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="cand_z")
+    assert d.indecisive and not d.accept
 
 
 def _load_gate_check():
@@ -330,36 +378,78 @@ def _load_gate_check():
 def test_counts_as_look_only_for_the_deciding_purpose():
     """#1038 review: round.py's primary gate (``--advisory`` unset, or "round") decides the
     round table's verdict and must count; its own ``control_relative`` duplicate, the
-    ``raw_vs_parent`` secondary diagnostic, and act.py's ``pooled_confirm`` sanity check
-    re-gate data a different call already decided with and must NOT."""
+    ``raw_vs_parent`` secondary diagnostic, round.py's ``verdict_by_reference`` per-replicate
+    re-gate, and act.py's ``pooled_confirm`` sanity check re-gate data a different call already
+    decided with and must NOT. ``confirm_fresh`` (act.py finalize's fresh-trial confirm) DOES
+    decide something, so it still counts -- but under its own key (``LOOK_KEY_SUFFIX``)."""
     gc = _load_gate_check()
     assert gc.counts_as_look(None) and gc.counts_as_look("round")
-    for purpose in ("control_relative", "raw_vs_parent", "pooled_confirm"):
+    for purpose in ("control_relative", "raw_vs_parent", "verdict_by_reference", "pooled_confirm"):
         assert not gc.counts_as_look(purpose), purpose
+    assert gc.counts_as_look("confirm_fresh")
+    assert gc.LOOK_KEY_SUFFIX["confirm_fresh"] == "@confirm_fresh"
 
 
 def test_a_rounds_duplicate_and_diagnostic_re_gates_do_not_burn_the_primarys_looks(tmp_path):
-    """#1038 review (pre-review probe): round.py gates one candidate tag up to 3 times per round
-    -- the primary verdict (``--advisory`` unset), the redundant ``control_relative`` duplicate,
-    and the ``raw_vs_parent`` secondary diagnostic -- all under the SAME ``candidate_id``. Before
-    this fix, every one of the 3 calls counted a look, so a genuinely superior candidate went
-    permanently indecisive by round 4 at the default ``looks=8``. Only the primary call may spend
-    a look: a candidate re-gated this way must still read a real verdict after 8 rounds (24 total
-    gate_check calls, 8 real looks)."""
+    """#1038 review (pre-review probe, and review finding 1): round.py gates one candidate tag
+    up to 5 times per round -- the primary verdict (``--advisory`` unset), the redundant
+    ``control_relative`` duplicate, the ``raw_vs_parent`` secondary diagnostic, and TWO
+    ``verdict_by_reference`` per-control-replicate re-gates (the default ``--control-replicates
+    2``) -- all under the SAME ``candidate_id``. Only the primary call may spend a look: a
+    candidate re-gated this way must still read a real verdict after 8 rounds of GENUINELY
+    GROWING evidence. (``core/tests/test_round_verdict_by_reference_looks.py`` drives round.py's
+    own real call list end to end; this unit test is the fast, hand-built cross-check of every
+    purpose it is supposed to use.)"""
     from cap_evolve import RunDir
     gc = _load_gate_check()
     run_dir = RunDir.create(tmp_path / ".capevolve", ts="looks_round")
-    P, C = _superior(1.02)   # reward superior, cheap -> accepted on its own every time
     cfg = ob.GateCfg(looks=8)
     primary_verdicts = []
-    for _round in range(8):
-        for purpose in ("round", "control_relative", "raw_vs_parent"):
+    for round_n in range(1, 9):
+        P, C = _superior_n(1.02, round_n)   # grows every round: genuinely new evidence
+        for purpose in ("round", "control_relative", "raw_vs_parent",
+                        "verdict_by_reference", "verdict_by_reference"):
             cid = "cand_x" if gc.counts_as_look(purpose) else None
             d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
                              reward_gated_cfg=cfg, run_dir=run_dir, candidate_id=cid)
             if purpose == "round":
                 primary_verdicts.append(d)
     assert all(d.accept and not d.indecisive for d in primary_verdicts), primary_verdicts
+
+
+def test_finalize_confirm_on_fresh_trials_gets_its_own_look_budget(tmp_path):
+    """#1038 review finding 2 (``act.py:1013``): the finalize confirm judges the champion vs the
+    seed on FRESH trials only (#759) -- a new, independent hypothesis test, not a continuation of
+    the selection-era looks that promoted it. Keyed on ``candidate_id`` alone, a champion that
+    needed its whole budget to be promoted could never be confirmed. ``gate_check.py`` now gives
+    a ``confirm_fresh``-advisory call its own key (``LOOK_KEY_SUFFIX``) so the confirm's budget is
+    independent of promote's -- but it still DOES decide something, so its own budget still runs
+    out past ``looks`` (the right refusal), it is just never blocked by someone ELSE's budget
+    (the right pass)."""
+    from cap_evolve import RunDir
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="looks_confirm")
+    cfg = ob.GateCfg(looks=2)
+    # exhaust the champion's SELECTION-era budget (promote, keyed on the bare candidate id)
+    for n in (1, 2, 3):
+        P, C = _superior_n(1.02, n)
+        d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(P, C), objectives=COSTO,
+                         reward_gated_cfg=cfg, run_dir=run_dir, candidate_id="champ")
+    assert d.indecisive, "fixture is wrong: champ's selection budget must be exhausted"
+    # the right PASS: the fresh-only confirm, keyed per gate_check.py's LOOK_KEY_SUFFIX, is not
+    # blocked by the selection-era budget it had nothing to do with
+    gc = _load_gate_check()
+    confirm_key = "champ" + gc.LOOK_KEY_SUFFIX["confirm_fresh"]
+    Pf, Cf = _superior_n(1.02, 1)
+    d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(Pf, Cf), objectives=COSTO,
+                     reward_gated_cfg=cfg, run_dir=run_dir, candidate_id=confirm_key)
+    assert d.accept and not d.indecisive, d.reason
+    # the right REFUSAL: the confirm's OWN budget still enforces `looks` -- it is a separate
+    # budget, not an unlimited exemption
+    for n in (2, 3):
+        Pf, Cf = _superior_n(1.02, n)
+        d = gate.decide(0.0, 0.0, mode="reward_gated", task_records=(Pf, Cf), objectives=COSTO,
+                         reward_gated_cfg=cfg, run_dir=run_dir, candidate_id=confirm_key)
+    assert d.indecisive and not d.accept
 
 
 def test_legacy_decision_dict_is_unchanged():

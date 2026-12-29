@@ -1017,7 +1017,14 @@ def finalize(a, ctx):
         rc, so, se = sh(topup_cmd(ctx, champ, want, ctx.val_ids()))
         if rc != 0:
             raise Refused(f"confirm evaluation failed rc={rc}", stderr=(se or so)[-500:])
-        j = judge(ctx, champ, "seed", cand_min_trial=fresh_from if fresh_only else 0)
+        # ``advisory="confirm_fresh"`` (#1038 review, fresh_only only): this confirm is a new
+        # hypothesis test on fresh trials only (#759), independent of the selection-era looks
+        # that promoted champ -- it must not share their budget, or a champion that needed all
+        # `looks` re-evaluations to be promoted could never be confirmed. gate_check.py keys it
+        # under its own suffix (LOOK_KEY_SUFFIX) rather than exempting it from counting
+        # altogether: an exhausted confirm budget must still read indecisive, not silently pass.
+        j = judge(ctx, champ, "seed", cand_min_trial=fresh_from if fresh_only else 0,
+                  advisory="confirm_fresh" if fresh_only else None)
         out["confirm"] = {"n_trials": want, "verdict_vs_seed": j["verdict"], "gate_mode": j["gate_mode"],
                           "p_beat_seed": j["p_beat"], "gate": j["gate"], "fresh_only": fresh_only}
         if fresh_only:

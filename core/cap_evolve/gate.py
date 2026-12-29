@@ -268,33 +268,30 @@ def decide(
 
     ``candidate_id`` (``mode="reward_gated"`` only, #1038): the one point every caller of this
     gate mode passes through, so the ``looks`` limit documented in ``objectives.decide_reward_gated``
-    is enforced here rather than left to each caller. With ``run_dir`` also given, each call counts
-    as one more re-evaluation of this candidate (``run_dir.count_reward_gated_look``, persisted so
-    it survives the separate ``gate_check.py`` subprocess each re-run is); once that count passes
-    ``reward_gated_cfg.looks`` the verdict is ``indecisive`` without even running the statistics —
-    the false-accept bound no longer holds past that many looks. Without ``candidate_id``/``run_dir``
-    (a direct caller with no durable identity, e.g. a unit test) nothing is counted, as before.
-    Callers that re-gate the SAME data a different call already decided with (a duplicate or
-    diagnostic cross-check) must omit ``candidate_id`` rather than spend it a second look — see
-    ``gate_check.py``'s ``NON_DECIDING_ADVISORY_PURPOSES``. The count is keyed on ``candidate_id``
-    alone, so a candidate tag reused (e.g. via ``commit.py --force``) carries over its old count.
+    is enforced here rather than left to each caller. With ``run_dir`` also given, each call is a
+    re-evaluation of this candidate (``run_dir.count_reward_gated_look``, persisted so it survives
+    the separate ``gate_check.py`` subprocess each re-run is) UNLESS the candidate's own trial set
+    (from ``task_records``) is byte-identical to its last call — a re-read of the SAME evidence is
+    the same statistic and cannot raise the false-accept rate, so it is free (#1038 review). Once
+    the count of genuinely new looks passes ``reward_gated_cfg.looks`` the verdict is forced to
+    ``indecisive``, but the MEASURED delta/SE/reason are kept (``_verdict`` always runs first) —
+    a refusal is not a measurement of zero, and the round table / noise floor must not read one.
+    Without ``candidate_id``/``run_dir`` (a direct caller with no durable identity, e.g. a unit
+    test) nothing is counted, as before.
+
+    Callers that re-gate data a DIFFERENT call already decided with this round (a duplicate or
+    diagnostic cross-check: ``control_relative``, ``raw_vs_parent``, ``round.py``'s
+    ``verdict_by_reference``, ``pooled_confirm``) must omit ``candidate_id`` rather than spend a
+    second look on it — see ``gate_check.py``'s ``NON_DECIDING_ADVISORY_PURPOSES``. A call that
+    DOES decide something but tests an INDEPENDENT hypothesis from the candidate's selection-era
+    looks — ``act.py finalize``'s confirm, judged on fresh trials only against a fixed reference —
+    gets its own separate budget (``gate_check.py``'s ``LOOK_KEY_SUFFIX``): the confirm is a new
+    test on new data, so the trials spent selecting the champion must not be charged against it;
+    a champion that used its whole budget getting promoted must still be confirmable.
     """
     if mode == "reward_gated" and not cost_gating:
         # ablation ``optimizer.ablation.cost_gating: false``: the reward_gated code is never entered.
         mode = legacy_mode
-    if mode == "reward_gated" and run_dir is not None and candidate_id is not None:
-        from . import objectives as _obj
-        cfg = reward_gated_cfg or _obj.GateCfg()
-        look = run_dir.count_reward_gated_look(candidate_id)
-        if look > cfg.looks:
-            d = GateDecision(
-                accept=False, delta=0.0, indecisive=True,
-                reason=(f"reward_gated[indecisive] candidate {candidate_id!r} re-evaluated "
-                        f"{look} times, past looks={cfg.looks} — refusing to judge further: "
-                        "the false-accept bound only holds for at most `looks` re-runs"))
-            d.broke = [str(t) for t in (broke or [])]
-            d.fixed = [str(t) for t in (fixed or [])]
-            return d
     d = _verdict(current_val, candidate_val, split=split, mode=mode, k_se=k_se,
                  candidate_stderr=candidate_stderr, current_stderr=current_stderr,
                  threshold=threshold, paired_deltas=paired_deltas,
@@ -306,6 +303,23 @@ def decide(
                  metrics_stderr_current=metrics_stderr_current,
                  constraints=constraints, task_records=task_records,
                  reward_gated_cfg=reward_gated_cfg)
+    if mode == "reward_gated" and run_dir is not None and candidate_id is not None:
+        from . import objectives as _obj
+        cfg = reward_gated_cfg or _obj.GateCfg()
+        # Evidence = the candidate's OWN (task, trial) set -- re-gating the reference side, or
+        # re-gating the SAME candidate trials again, is not a new look.
+        cand_trials = task_records[1] if task_records else ()
+        evidence = repr(sorted({(str(r.task), int(r.k)) for r in cand_trials}))
+        look = run_dir.count_reward_gated_look(candidate_id, evidence)
+        if look > cfg.looks:
+            measured_reason = d.reason
+            d.accept, d.indecisive = False, True
+            d.reason = (f"reward_gated[indecisive] candidate {candidate_id!r} re-evaluated "
+                        f"{look} times, past looks={cfg.looks} — refusing to judge further: "
+                        "the false-accept bound only holds for at most `looks` re-runs "
+                        f"(measured: {measured_reason})")
+            d.evidence = {**(d.evidence or {}), "looks": look, "looks_max": cfg.looks,
+                          "looks_exhausted": True}
     d.broke = [str(t) for t in (broke or [])]
     d.fixed = [str(t) for t in (fixed or [])]
     if gate_max_broke is None or d.indecisive or not d.accept:

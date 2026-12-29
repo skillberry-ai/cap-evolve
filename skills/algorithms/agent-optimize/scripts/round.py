@@ -1862,8 +1862,13 @@ def _main(argv=None) -> int:
                 continue
             by_ref = {}
             for ref in ctl_tags:
+                # ``purpose="verdict_by_reference"`` (#1038 review): one call per control
+                # replicate, re-gating data the primary verdict above already decided with —
+                # under ``--control-replicates 2`` (the default) this loop alone used to spend
+                # 2 extra reward_gated looks per round on top of the primary's 1, so a genuinely
+                # superior candidate went permanently indecisive after only 2-3 rounds.
                 g = _gate(Path(args.run_dir), r["tag"], args.k_se, args.mode,
-                          args.veto_regressions, current=ref)
+                          args.veto_regressions, current=ref, purpose="verdict_by_reference")
                 by_ref[ref] = g.get("verdict")
             r["verdict_by_reference"] = by_ref
             verdicts = {v for v in by_ref.values() if v is not None}

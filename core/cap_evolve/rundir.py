@@ -478,20 +478,33 @@ class RunDir:
             st["unfunded"] = str(why)[:300]
             self._write_state(st)
 
-    def count_reward_gated_look(self, candidate_id: str) -> int:
+    def count_reward_gated_look(self, candidate_id: str, evidence: str = "") -> int:
         """Count one re-evaluation of ``candidate_id`` under ``gate.decide(mode="reward_gated")``
         (#1038). ``objectives.decide_reward_gated`` is pure and never counts its own re-runs — its
         false-accept bound only holds if the caller re-evaluates one candidate at most ``looks``
         times, and nothing enforced that. Persisted in ``state.json`` (locked RMW, like
         ``mark_unfunded``) so the count survives across the separate ``gate_check.py`` subprocess
-        calls each re-evaluation runs as. Returns the new count (1 on the first look)."""
+        calls each re-evaluation runs as. Returns the new count (1 on the first look).
+
+        ``evidence`` (#1038 review): a fingerprint of the candidate's OWN trial set. A call whose
+        evidence is unchanged from the candidate's last call is a re-read, not a new look — the
+        verdict is a pure function of the trials, so it reproduces the same statistic and cannot
+        raise the false-accept rate (a promote retried after a refused commit, or a reused control
+        replicate re-gated every round against an unchanged best). Only the LAST evidence is kept
+        (not full history): it is enough to make every immediate re-read free, and it costs no
+        unbounded state growth. Empty ``evidence`` (a caller with no evidence to fingerprint)
+        always counts, as before."""
         with _file_lock(self._state_lock):
             st = self._read_state()
             looks = dict(st.get("reward_gated_looks") or {})
-            looks[candidate_id] = int(looks.get(candidate_id, 0)) + 1
-            st["reward_gated_looks"] = looks
-            self._write_state(st)
-            return looks[candidate_id]
+            seen = dict(looks.get(candidate_id) or {"n": 0, "last": None})
+            if not evidence or seen.get("last") != evidence:
+                seen["n"] = int(seen.get("n", 0)) + 1
+                seen["last"] = evidence
+                looks[candidate_id] = seen
+                st["reward_gated_looks"] = looks
+                self._write_state(st)
+            return int(seen["n"])
 
     def _sealed_quarantine(self) -> Path | None:
         """Where the quarantine lives once a split is sealed (``seal_split``): its ids are that split's, so
