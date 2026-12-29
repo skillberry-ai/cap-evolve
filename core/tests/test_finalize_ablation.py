@@ -145,7 +145,7 @@ def test_complete_finalize_records_ablation(tmp_path, monkeypatch):
     best.mkdir(parents=True)
     # Simulate a finalize attempt that scored test (FINAL rollouts on disk) but crashed
     # before writing final.json / committing the seal.
-    harness.evaluate_candidate(_Adapter(), best, run_dir=rd, split="test", n_trials=1, tag="FINAL")
+    harness.evaluate_candidate(_Adapter(), best, run_dir=rd, split="test", n_trials=1, tag="FINAL", _finalize=True)
 
     monkeypatch.setenv("CAPEVOLVE_SMART_MERGE", "0")
 
@@ -169,7 +169,7 @@ def test_complete_finalize_flags_ablation_mixed(tmp_path, monkeypatch):
     rd.set_best("seed")
     best = rd.candidate_dir("seed")
     best.mkdir(parents=True)
-    harness.evaluate_candidate(_Adapter(), best, run_dir=rd, split="test", n_trials=1, tag="FINAL")
+    harness.evaluate_candidate(_Adapter(), best, run_dir=rd, split="test", n_trials=1, tag="FINAL", _finalize=True)
 
     loop_cfg = optimizer_config.resolve({"optimizer": {"ablation": {"active_eval": True}}})
     optimizer_config.record(rd, loop_cfg)  # a loop step saw a different vector
