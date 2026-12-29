@@ -186,6 +186,7 @@ def _eval_minibatch(
                 # A hit still needs a rollout file under THIS tag, or a caller resolving
                 # "this tag's traces" (harness._copy_step_trajectories) finds nothing on
                 # disk and falls back to the whole mixed rollouts dir (issue #376).
+                # cost_usd stays 0 and error is a placeholder: nothing ran, the cache keeps neither.
                 cached_rollout = Rollout(task_id=task.id, output=cached_output,
                                          trace=cached_trace,
                                          error="cached error" if cached_errored else None)
