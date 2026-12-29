@@ -150,13 +150,80 @@ def test_disjoint_targets_and_non_refutations_need_no_justification(tmp_path):
     assert _commit(run_dir, "cand_6", _work(run_dir, "cand_6", tasks=("t5",)))[0] == 0
 
 
+def _score(run_dir, tag, tasks, reward):
+    from cap_evolve.skillcheck import write_val_rollout
+    for t in tasks:
+        write_val_rollout(run_dir, t, tag=tag, reward=reward)
+
+
+def _mark_proposed(run_dir, tag, parent="seed"):
+    from cap_evolve import graph
+    graph.append_node(run_dir, node_id=tag, parents=[parent], status="proposed")
+
+
 def test_superseded_prune_is_not_a_refutation(tmp_path):
     """#781 item 3: a node pruned only because a better sibling won (--reject-basis superseded)
     must not count as a refuted prior -- a later candidate on the same tasks needs no
-    --retry-justification because of it."""
+    --retry-justification because of it. --superseded-by is validated: cand_2 must be a known
+    candidate (here: proposed) scoring >= cand_1 on val."""
     run_dir = _run_dir(tmp_path)
-    rc, out = _commit(run_dir, "cand_1", _work(run_dir, "cand_1"), "--reject-basis", "superseded")
+    _mark_proposed(run_dir, "cand_2")
+    _score(run_dir, "cand_1", ["t1", "t3"], 0.4)
+    _score(run_dir, "cand_2", ["t1", "t3"], 0.6)
+    rc, out = _commit(run_dir, "cand_1", _work(run_dir, "cand_1"), "--reject-basis", "superseded",
+                      "--superseded-by", "cand_2")
     assert rc == 0, out
     rc, out = _commit(run_dir, "cand_2", _work(run_dir, "cand_2"))
     assert rc == 0, out
     assert not out.get("refuted_priors")
+
+
+# --- 3. superseded is a validated claim, not a bare label (#781 review) --------------------
+
+
+def test_superseded_requires_superseded_by(tmp_path):
+    run_dir = _run_dir(tmp_path)
+    rc, out = _commit(run_dir, "cand_1", _work(run_dir, "cand_1"), "--reject-basis", "superseded")
+    assert rc == 2, out
+    assert "--superseded-by" in out["error"]
+
+
+def test_superseded_by_a_nonexistent_tag_is_refused(tmp_path):
+    """BEFORE the fix, --reject-basis superseded took --superseded-by TAG purely as free text
+    (folded into --note by act.py), so a nonexistent "superseder" was never checked."""
+    run_dir = _run_dir(tmp_path)
+    _score(run_dir, "cand_1", ["t1", "t3"], 0.4)
+    rc, out = _commit(run_dir, "cand_1", _work(run_dir, "cand_1"), "--reject-basis", "superseded",
+                      "--superseded-by", "cand_ghost")
+    assert rc == 2, out
+    assert "not a known candidate" in out["error"]
+
+
+def test_superseded_by_a_worse_scoring_tag_is_refused(tmp_path):
+    """The claimed "superseder" must actually have won on val, not just exist."""
+    run_dir = _run_dir(tmp_path)
+    _mark_proposed(run_dir, "cand_2")
+    _score(run_dir, "cand_1", ["t1", "t3"], 0.8)
+    _score(run_dir, "cand_2", ["t1", "t3"], 0.2)
+    rc, out = _commit(run_dir, "cand_1", _work(run_dir, "cand_1"), "--reject-basis", "superseded",
+                      "--superseded-by", "cand_2")
+    assert rc == 2, out
+    assert "did not win" in out["error"]
+    assert out["candidate_reward"] == 0.8 and out["superseded_by_reward"] == 0.2
+
+
+def test_superseded_cannot_erase_a_real_gate_rejection(tmp_path):
+    """A candidate that already has a gate reject on record must keep --reject-basis gate --
+    relabelling it superseded would bypass the #634 retry-justification gate on an edit the
+    gate actually refuted, not merely a sibling that happened to score higher."""
+    run_dir = _run_dir(tmp_path)
+    _mark_proposed(run_dir, "cand_2")
+    _score(run_dir, "cand_1", ["t1", "t3"], 0.4)
+    _score(run_dir, "cand_2", ["t1", "t3"], 0.6)
+    (run_dir.root / "work").mkdir(parents=True, exist_ok=True)
+    (run_dir.root / "work" / "round_i0.json").write_text(json.dumps(
+        {"candidates": [{"tag": "cand_1", "verdict": "reject"}]}), encoding="utf-8")
+    rc, out = _commit(run_dir, "cand_1", _work(run_dir, "cand_1"), "--reject-basis", "superseded",
+                      "--superseded-by", "cand_2")
+    assert rc == 2, out
+    assert "gate rejection on record" in out["error"]

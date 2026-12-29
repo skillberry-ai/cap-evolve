@@ -567,6 +567,7 @@ def test_prune_superseded_by_records_the_non_refuting_basis(tmp_path, capsys, mo
     assert rc == 0
     c = sh.cmd("commit.py")
     assert c[c.index("--reject-basis") + 1] == "superseded"
+    assert c[c.index("--superseded-by") + 1] == "cand_2"
     assert "cand_2" in c[c.index("--bypassed-gate-justification") + 1]
 
 

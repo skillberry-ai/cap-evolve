@@ -371,6 +371,25 @@ def test_pooling_two_results_keeps_both_sides_feedback_once():
     assert pool_split_results(_one_task("same"), _one_task("same")).per_task[0]["feedback"] == "same"
 
 
+def test_pooling_sums_real_spend_instead_of_reporting_it_as_free(tmp_path):
+    """#781 review: pool_split_results re-aggregates from per_task trial rewards, which carry
+    no cost. It must not then report a paid top-up's spend as $0 -- both sides' cost_usd,
+    tokens, seconds and cost_source must land on the pooled result, summed."""
+    from cap_evolve.loop import SplitResult, pool_split_results
+
+    a = SplitResult(split="val", reward=0.5, stderr=0.0, n_tasks=1, n_scored=1,
+                    per_task=[{"task_id": "t0", "reward": 0.5, "trial_rewards": [0.5], "feedback": "x"}],
+                    cost_usd=1.5, tokens=1000, seconds=3.0, cost_source={"priced": 1})
+    b = SplitResult(split="val", reward=0.5, stderr=0.0, n_tasks=1, n_scored=1,
+                    per_task=[{"task_id": "t0", "reward": 0.5, "trial_rewards": [0.5], "feedback": "y"}],
+                    cost_usd=2.5, tokens=2000, seconds=4.0, cost_source={"priced": 1, "unpriced": 3})
+    pooled = pool_split_results(a, b)
+    assert pooled.cost_usd == 4.0, "a paid top-up must not report $0"
+    assert pooled.tokens == 3000
+    assert pooled.seconds == 7.0
+    assert pooled.cost_source == {"priced": 2, "unpriced": 3}
+
+
 def test_pooling_keeps_a_side_whose_text_is_inside_the_other():
     """The dedup is an exact match: a shorter rationale contained in a longer one is kept."""
     from cap_evolve.loop import pool_split_results

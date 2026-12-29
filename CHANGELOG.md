@@ -29,7 +29,15 @@ All notable changes to cap-evolve are documented here. The format follows
   - `commit.py --reject-basis superseded` (and `act.py prune --superseded-by TAG`) marks a node pruned only
     because a sibling won as a non-refutation: `_refuted_retries` no longer counts it, so a later candidate
     retargeting the same tasks never needs a `--retry-justification` for a candidate that was never itself
-    measured bad.
+    measured bad. `--superseded-by TAG` is now a validated claim, not free text: `commit.py` requires it
+    whenever the basis is `superseded`, rejects a nonexistent or lower-scoring `TAG`, and refuses to let it
+    overwrite a real gate rejection already on record — otherwise a genuine gate reject could be relabelled
+    `superseded` to bypass the `--retry-justification` gate.
+  - `pool_split_results` (`core/cap_evolve/loop.py`) now sums `cost_usd`/`tokens`/`seconds` and merges
+    `cost_source` from both sides instead of re-deriving them from `aggregate_scores`, which always zeroes
+    them: a paid `--topup-to` top-up that evaluates missing cells in more than one group (fixed above) no
+    longer reports $0 for real spend. `harness.retry_missing`'s now-redundant manual re-add of the same
+    fields was removed.
   - `digest.py` flags `clusters.json` as stale (`clusters.json is stale: computed against ...`) when its
     recorded `--tag` no longer matches the current champion, instead of silently describing an old candidate's
     failures after a promotion.

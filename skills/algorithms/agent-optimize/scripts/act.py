@@ -719,13 +719,13 @@ def prune(a, ctx):
     why = f"act.py prune: {a.reason}"
     superseded_by = getattr(a, "superseded_by", None)
     basis = "superseded" if superseded_by else "driver_judgement"
+    extra = ["--reject-basis", basis, "--bypassed-gate-justification", why,
+             "--missing-handover-justification", why, "--missing-diagnosis-justification", why,
+             "--missing-ranked-issues-justification", why, "--retry-justification", why]
     if superseded_by:
         why = f"{why} (superseded by {superseded_by})"
-    rc, res = commit(ctx, tag, "reject", why, [
-        "--reject-basis", basis, "--bypassed-gate-justification", why,
-        "--missing-handover-justification", why, "--missing-diagnosis-justification", why,
-        "--missing-ranked-issues-justification", why, "--retry-justification", why,
-        *shlex.split(a.commit_extra or "")])
+        extra += ["--superseded-by", superseded_by]
+    rc, res = commit(ctx, tag, "reject", why, [*extra, *shlex.split(a.commit_extra or "")])
     if rc != 0:
         raise Refused("commit.py refused the prune", commit=res)
     if optimizer_config.new_engine(ctx.spec):
