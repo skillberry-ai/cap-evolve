@@ -72,8 +72,9 @@ def _schema_part(params: object) -> object:
     """``params`` with each field's ``description`` dropped: the part the server owns."""
     if not isinstance(params, dict) or not isinstance(params.get("properties"), dict):
         return params
-    props = {f: {k: v for k, v in s.items() if k != "description"} if isinstance(s, dict) else s
-             for f, s in params["properties"].items()}
+    # a non-string description is not a doc edit, so it stays in the compared part
+    props = {f: {k: v for k, v in s.items() if k != "description" or not isinstance(v, str)}
+             if isinstance(s, dict) else s for f, s in params["properties"].items()}
     return {**params, "properties": props}
 
 

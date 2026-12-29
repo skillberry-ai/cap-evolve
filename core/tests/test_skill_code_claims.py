@@ -183,6 +183,16 @@ def test_remove_then_add_that_changes_only_a_description_keeps_the_tool(tmp_path
     assert [t["name"] for t in json.loads((tmp_path / "tools.json").read_text())["tools"]] == ["t"]
 
 
+def test_readd_cannot_land_a_non_string_description(tmp_path):
+    seed = _one_tool(tmp_path)
+    policy = {"allow": ["params", "add", "remove"]}
+    bad = {**seed, "properties": {"n": {"type": "integer", "description": {"type": "string"}}}}
+    report = tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "description": "d", "parameters": bad}}])
+    assert report["refused"]
+
+
 def test_empty_params_spec_keeps_the_existing_description(tmp_path):
     _one_tool(tmp_path)
     policy = {"allow": ["params"]}
