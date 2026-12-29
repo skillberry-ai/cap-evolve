@@ -417,7 +417,9 @@ def _verdict(
         return GateDecision(accept=v.accept, reason=f"reward_gated[{v.outcome}] {v.reason}",
                             delta=v.delta, indecisive=v.outcome == "indecisive",
                             evidence=v.evidence, tradeoff=v.outcome == "tradeoff",
-                            resolvable_effect_size=round(2 * v.evidence["reward"]["se"], 6))
+                            # the gate decides superiority on se_sup (#1085), so the resolvable
+                            # effect size it reports must come from se_sup too, not se
+                            resolvable_effect_size=round(2 * v.evidence["reward"]["se_sup"], 6))
 
     if mode == "paired":
         deltas = list(paired_deltas or [])

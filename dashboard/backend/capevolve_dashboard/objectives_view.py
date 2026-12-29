@@ -45,7 +45,10 @@ def _vs(P, C, theta):
     r, m = ob.paired_reward(P, C), ob.matched_cost(P, C, theta)
     e = ob.cost_per_success(P, C)
     lat = ob.metric_delta(P, C, {"name": "latency", "source": "latency", "direction": "min"}, theta)
-    return {"reward": {k: _num(r[k]) for k in ("d", "se", "n")} | {"z": _num(r["d"] / r["se"]) if r["se"] else 0.0},
+    # z is z_superior (d / se_sup), matching what the reward_gated gate decides on (#1085):
+    # se alone can be far smaller when no trial noise is observable, which would show a z the
+    # gate never saw.
+    return {"reward": {k: _num(r[k]) for k in ("d", "se", "n")} | {"z": _num(r["d"] / r["se_sup"]) if r["se_sup"] else 0.0},
             "cost_matched": {**{k: _num(m.get(k)) for k in ("d", "rel", "se", "z", "coverage")},
                              "n_matched": m["n"], "matched_task_ids": m["tasks"]},
             "ecps": {k: _num(e.get(k)) for k in ("d", "rel", "se", "z")},

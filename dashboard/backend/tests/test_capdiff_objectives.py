@@ -157,6 +157,21 @@ def test_objectives_vs_parent_matched_ids(recorded):
     assert v["cost_matched"]["n_matched"] == len(v["cost_matched"]["matched_task_ids"])
 
 
+def test_objectives_vs_parent_reward_z_is_z_superior():
+    """#1085: the gate decides reward superiority on d / se_sup, so the z the dashboard shows
+    must be that same z_superior, not d / se (which can be far larger when no trial noise is
+    observable, e.g. one trial per task with a constant lift)."""
+    from cap_evolve import objectives as ob
+    from capevolve_dashboard import objectives_view as ov
+    n = 30
+    P = [ob.TrialRec(str(t), 0, 0.0, 1.0) for t in range(n)]
+    C = [ob.TrialRec(str(t), 0, 0.5, 1.0) for t in range(n)]
+    r = ob.paired_reward(P, C)
+    v = ov._vs(P, C, 0.8)
+    assert v["reward"]["z"] == pytest.approx(r["d"] / r["se_sup"])
+    assert v["reward"]["z"] != pytest.approx(r["d"] / r["se"])
+
+
 # ---- review fixes (#728) ---------------------------------------------------------------------
 
 def _mk_dag(base, ts, snaps, parents):
