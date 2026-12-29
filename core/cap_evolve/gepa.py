@@ -174,12 +174,29 @@ def _eval_minibatch(
                 # Replay the reflective payload: without it a hit feeds
                 # _write_reflection an empty output/trace and misclassifies a cached
                 # infra failure as an actionable capability defect.
+                cached_output = str(cached.get("output", ""))
+                cached_trace = str(cached.get("trace", ""))
+                cached_errored = bool(cached.get("errored"))
                 scores.append(Score(task_id=task.id, reward=reward, feedback=fb,
                                     n=1, stderr=0.0, trial_rewards=[reward],
                                     raw={"cached": True,
-                                         "errored": bool(cached.get("errored")),
-                                         "output": str(cached.get("output", "")),
-                                         "trace": str(cached.get("trace", ""))}))
+                                         "errored": cached_errored,
+                                         "output": cached_output,
+                                         "trace": cached_trace}))
+                # A hit still needs a rollout file under THIS tag, or a caller resolving
+                # "this tag's traces" (harness._copy_step_trajectories) finds nothing on
+                # disk and falls back to the whole mixed rollouts dir (issue #376).
+                # cost_usd stays 0 and error is a placeholder: nothing ran, the cache keeps neither.
+                cached_rollout = Rollout(task_id=task.id, output=cached_output,
+                                         trace=cached_trace,
+                                         error="cached error" if cached_errored else None)
+                cached_score = Score(task_id=task.id, reward=reward, feedback=fb,
+                                     n=1, stderr=0.0, trial_rewards=[reward])
+                (out_dir / f"{task.id}__{tag}__t0.json").write_text(
+                    json.dumps({"input": task.input, "rollout": cached_rollout.to_dict(),
+                                "score": cached_score.to_dict()}, default=str),
+                    encoding="utf-8",
+                )
                 continue
             rollout = (pooled.get(task.id) if pooled is not None
                        else adapter.run_target(task, ctx, seed=seed))

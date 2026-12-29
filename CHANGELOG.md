@@ -197,6 +197,11 @@ All notable changes to cap-evolve are documented here. The format follows
   and constraints) as a delimited section of the job prompt, as the hill-climb path and the agent host already
   did; template placeholders are dropped and the section is capped at 6 KiB. `ao_project_instructions: false`
   turns it off.
+- gepa's minibatch eval cache HIT now writes its own tagged rollout file (`#376`), same as a miss. Before,
+  `_eval_minibatch` wrote no rollout file on a cache hit, so from iteration 2 onward the parent's minibatch eval
+  (cached) left no `*__mb_p_NNNN__t*.json` on disk; `harness._copy_step_trajectories` then missed the tag,
+  missed every other fallback, and copied the WHOLE mixed `rollouts/train/` dir into the optimizer's
+  `trajectories/` — every candidate's traces mixed together, not scoped to the parent it is forking from.
 ### Added
 - **HC-2/AO-2 gain fixes (search-time diagnosis)**: `hc2_broad_slot` (one proposal per round sees the failing
   traces of ALL clusters), `hc2_cross_traces` (cluster slots also see traces of the other clusters; the
