@@ -914,11 +914,13 @@ class Adapter(CapabilityAdapter):
         # task is scored on DB + COMMUNICATE. The ACTION check compares arguments exactly, so it also fails on
         # harmless extra keys, and when ACTION is not in the basis it cannot change the score.
         # Such failures are therefore not defects: skipped on a passing trial, labeled as
-        # diagnostic on a failing one. With no basis recorded, actions are treated as counting.
+        # diagnostic on a failing one. With no basis recorded, actions are treated as counting —
+        # unless the reward is already 1.0, which tau2 could not reach by multiplying a failed
+        # ACTION component into the product, so a failed action check there is a false lead.
         basis = [str(getattr(b, "value", b)).upper()
                  for b in (reward_info.get("reward_basis")
                            or list((reward_info.get("reward_breakdown") or {}).keys()))]
-        actions_count = not basis or "ACTION" in basis
+        actions_count = "ACTION" in basis or (not basis and reward < 1.0)
 
         # A premature termination (e.g. MAX_STEPS) leaves every check null; tau2 records the
         # reason in reward_info["info"]["note"], and it is the only stated cause of that zero.

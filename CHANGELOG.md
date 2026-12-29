@@ -88,6 +88,10 @@ All notable changes to cap-evolve are documented here. The format follows
     write is wrong, so action-check lines are dropped instead of printed as a clue.
   - `examples/sierra_airline/blackbox`: the extra-fields message says "your last call" when every call to the
     tool was refused, instead of misnaming it "your last accepted call".
+  - All four adapters: with neither `reward_basis` nor `reward_breakdown` recorded (older tau2 data), a trial
+    with reward 1.0 still treated ACTION as counting, so a failed action check on it read "Action-level defects"
+    even though tau2 multiplies every basis component — reward 1.0 proves ACTION was not in the basis, making
+    the reported defect a false lead. Actions now count with no basis recorded only when `reward < 1.0`.
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

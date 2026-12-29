@@ -442,7 +442,7 @@ def _feedback(trace: dict, ri: dict, reward: float) -> str:
     # most: not reported on a passing trial; on a failing one labeled as not counting and placed
     # last, so the label covers only these lines.
     scored = _scored_components(ri)
-    actions_count = not scored or "ACTION" in scored
+    actions_count = "ACTION" in scored or (not scored and reward < 1.0)
     action_lines: list = []
     if actions_count or (reward < 1.0 and db_failed):
         action_lines = _action_lines(ri, pairs_s, prof, actions_count)
