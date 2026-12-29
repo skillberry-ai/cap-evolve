@@ -306,6 +306,42 @@ def test_score_raw_does_not_leak_the_harness_reward(tmp_path, monkeypatch):
     assert "harness_reward" not in (sc.raw or {})
 
 
+def test_annotation_reading_checks_redact_their_rationale():
+    # classification_signal, needs_attention_expectation and revision_coverage read the gold
+    # annotation and may quote it in their rationale (#1091); that rationale must not reach
+    # the optimizer's feedback, only the PASS/FAIL label.
+    ann = {"expected_classification": "SECRET-GOLD-LABEL", "expected_needs_attention": True,
+           "tags": ["revision-expected"]}
+    pj = _all_pass()
+    pj["classification_signal"] = {"value": True,
+                                   "rationale": "no review flagged the item as a misfiled SECRET-GOLD-LABEL"}
+    pj["needs_attention_expectation"] = {"value": True, "rationale": "needs_attention expected SECRET-GOLD-LABEL"}
+    pj["revision_coverage"] = {"value": True, "rationale": "revision covered SECRET-GOLD-LABEL"}
+    _, comp = _reward(pj, ann)
+    fb = A.format_feedback(pj, "rfe_quality", ann, comp, A.judge_ranges(NEW_CFG))
+    assert "SECRET-GOLD-LABEL" not in fb
+    for name in ("classification_signal", "needs_attention_expectation", "revision_coverage"):
+        assert f"### {name} — PASS" in fb
+    # a check that doesn't read annotations keeps its rationale
+    assert "evidence_fidelity ok" in fb
+
+
+def test_annotation_reading_checks_are_redacted_from_score_raw_too():
+    # Score.raw["per_judge"] (optimizer_visible_judges) lands in the optimizer's
+    # trajectories/ verbatim (harness.copy_rollout_for_optimizer) -- same leak as the
+    # feedback string, through a different path (#1091 follow-up).
+    pj = _all_pass()
+    pj["classification_signal"] = {"value": True, "rationale": "misfiled as SECRET-GOLD-LABEL"}
+    pj["needs_attention_expectation"] = {"value": True, "rationale": "expected SECRET-GOLD-LABEL"}
+    pj["revision_coverage"] = {"value": True, "rationale": "covered SECRET-GOLD-LABEL"}
+    visible = A.optimizer_visible_judges(pj)
+    assert "SECRET-GOLD-LABEL" not in json.dumps(visible)
+    for name in ("classification_signal", "needs_attention_expectation", "revision_coverage"):
+        assert visible[name]["value"] is True and "rationale" not in visible[name]
+    # a check that doesn't read annotations keeps its rationale
+    assert visible["evidence_fidelity"]["rationale"] == "evidence_fidelity ok"
+
+
 def test_format_feedback_labels_a_judge_not_in_any_reward_tuple():
     # a judge upstream defines that the adapter lists in no reward tuple (e.g. a newer
     # config's needs_attention_source_recorded) must say so, or the optimizer chases it

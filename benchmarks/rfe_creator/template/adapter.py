@@ -26,7 +26,9 @@ APPLY to a case (a check with no annotation for it passes vacuously, and must no
 as a free 1.0).
 
 Feedback is the FULL text of every judge, one labelled section each, never shortened:
-the optimizer reads the judges' own words.
+the optimizer reads the judges' own words — except ANNOTATION_READING_CHECKS, whose
+rationale may quote the case's gold annotation and is redacted to just the PASS/FAIL
+label, in both the feedback string and Score.raw (see optimizer_visible_judges).
 
 Env vars:
     RFE_CREATOR_DIR        clone of fullsend-ai/rfe-creator, bootstrapped once (see SETUP)
@@ -125,6 +127,10 @@ QUALITY_WEIGHTS = {"quality": 3.0, "revision_quality": 1.0}   # "quality" = the 
 # cases are built to test cost more than the always-applicable consistency checks.
 KEY_CHECKS = ("classification_signal", "needs_attention_expectation", "revision_coverage",
               "evidence_fidelity")
+# These checks read the gold annotation and may quote it (e.g. the expected classification)
+# in their rationale (#1091). Redacted by default in format_feedback(), agent-eval-harness
+# style: only the PASS/FAIL label reaches the optimizer, never the rationale text.
+ANNOTATION_READING_CHECKS = ("classification_signal", "needs_attention_expectation", "revision_coverage")
 KEY_CHECK_FACTOR, OTHER_CHECK_FACTOR = 0.85, 0.95
 GATE_FACTOR = 0.5   # a broken pipeline halves the reward instead of zeroing it, so the case still ranks
 
@@ -181,8 +187,14 @@ def diagnostic_metric(per_judge: dict, name: str) -> dict | None:
 def optimizer_visible_judges(per_judge: dict) -> dict:
     """``per_judge`` without DIAGNOSTIC_JUDGES, for ``Score.raw``: the rollout files land in the
     optimizer's ``trajectories/`` verbatim, so a diagnostic verdict or rationale stored there
-    would reach it. The full verdicts stay in the harness's own ``_reward/judges.json``."""
-    return {k: v for k, v in per_judge.items() if k not in DIAGNOSTIC_JUDGES}
+    would reach it. ANNOTATION_READING_CHECKS keep their value but lose their rationale too
+    (same leak as ``format_feedback``, through ``raw`` instead of the feedback string). The
+    full verdicts, rationale included, stay in the harness's own ``_reward/judges.json``."""
+    out = {k: v for k, v in per_judge.items() if k not in DIAGNOSTIC_JUDGES}
+    for name in ANNOTATION_READING_CHECKS:
+        if name in out and "rationale" in out[name]:
+            out[name] = {k: v for k, v in out[name].items() if k != "rationale"}
+    return out
 
 
 def compose_reward(per_judge: dict, quality_judge: str, annotations: dict,
@@ -259,7 +271,10 @@ def format_feedback(per_judge: dict, quality_judge: str, annotations: dict, comp
             note = " (not applicable to this case; not in the reward)"
         else:
             note = ""
-        body = str(rec.get("error") or rec.get("rationale") or "").strip()
+        if name in ANNOTATION_READING_CHECKS and not rec.get("error"):
+            body = ""
+        else:
+            body = str(rec.get("error") or rec.get("rationale") or "").strip()
         out.append(f"### {label(name, rec)}{note}\n{body}")
     return "\n\n".join(out)
 
