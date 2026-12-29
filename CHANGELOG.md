@@ -35,12 +35,13 @@ All notable changes to cap-evolve are documented here. The format follows
   (`optimizer_config.resolve`) that produced the sealed result (#1042), written wherever
   `final.json` is written: `harness.finalize` (the deterministic finalize phase and
   agent-optimize's `measure.py`) and agent-optimize's crash-recovery `complete_finalize`.
-  The switches are frozen once, by an `ablation_resolved` event the baseline phase logs
-  at run start, and every writer reads that record instead of re-resolving live — the
-  baseline process and a later `finalize` process/shell can see different `CAPEVOLVE_*`
-  env, so a live re-resolve at finalize time could misreport the switches the run
-  actually executed with. `optimizer_config.resolved_for_run()` falls back to a live
-  `resolve()` only for a run dir with no such event (started before this fix).
+  Resolved live, the same way every reader of these switches already does (`act.py`'s
+  `ctx.cfg`, `digest.py`, ...) — a pinned-at-baseline snapshot was tried and dropped: no
+  step of the loop reads such a pin, so it would record what the baseline process saw,
+  not what the run's iterations (or finalize itself) actually ran with. `harness.finalize`
+  resolves (and validates) the switches BEFORE `begin_test_attempt()`, so a bad
+  `CAPEVOLVE_*` value or spec key raises before the seal window opens, not after test is
+  scored and a retry is refused.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.

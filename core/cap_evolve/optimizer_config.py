@@ -78,30 +78,6 @@ def resolve(spec: dict | None = None) -> dict[str, bool]:
     return out
 
 
-def resolved_for_run(run_dir, spec: dict | None = None) -> dict[str, bool]:
-    """The ablation switches THIS run actually started with (#1042's TOCTOU fix).
-
-    Reads the ``ablation_resolved`` event the baseline phase logs once, right when the
-    run first resolves its config — so a later ``CAPEVOLVE_*`` env change (a different
-    process/shell at finalize time) cannot make ``final.json`` misreport the switches
-    that actually ran. Falls back to a live ``resolve(spec)`` only for a run dir with no
-    such event (started before this fix, or built by hand without going through baseline).
-    """
-    import json as _json
-    try:
-        with open(run_dir.events_path, encoding="utf-8") as f:
-            for line in f:
-                try:
-                    ev = _json.loads(line)
-                except ValueError:
-                    continue
-                if ev.get("kind") == "ablation_resolved" and isinstance(ev.get("ablation"), dict):
-                    return dict(ev["ablation"])
-    except OSError:
-        pass
-    return resolve(spec)
-
-
 def enabled(key: str, spec: dict | None = None) -> bool:
     if key not in DEFAULTS:
         raise ValueError(f"unknown ablation key {key!r}; valid keys: {sorted(DEFAULTS)}")
