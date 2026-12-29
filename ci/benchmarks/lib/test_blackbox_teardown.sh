@@ -3,11 +3,14 @@
 #   1. a service already running on entry (adopted) is never torn down by this leg;
 #   2. a service THIS leg started is torn down, by PID where one was captured;
 #   3. an adopted tau2 Environment Manager that does not serve the "airline" domain is
-#      refused with ::error::, rather than trusted on a bare liveness probe.
+#      refused with ::error::, rather than trusted on a bare liveness probe;
+#   4. an Environment Manager THIS leg started but that never becomes healthy is still killed —
+#      the trap must be live before the first service starts, not installed only after every
+#      possible early `exit 1` (the domain check, this one, the stack-start failure).
 #
 # Exercises the real ENV_PORT/store/SPA block lifted verbatim out of run_suite.sh, as real bash,
-# against a sandboxed $REPO (a fake blackbox_env.py) and fake curl/pkill on PATH — no tau2, no
-# Skillberry stack, no network.
+# against a sandboxed $REPO (a fake blackbox_env.py) and fake curl/pkill/sleep on PATH — no tau2,
+# no Skillberry stack, no network.
 set -uo pipefail
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN_SUITE="$LIB_DIR/run_suite.sh"
@@ -38,16 +41,24 @@ check_not_contains() {
 }
 
 # --- Lift the block verbatim out of run_suite.sh (same technique as test_run_suite_split_hook.py,
-# in bash): the same text this comment describes, run for real, not a paraphrase of it. -----------
+# in bash): the same text this comment describes, run for real, not a paraphrase of it. By line
+# range, not a "stop at the trap" marker: where exactly the trap sits relative to the service
+# starts is the thing scenario 4 below is checking, so the extraction must not assume it. The
+# range runs from ENV_PORT's default through the blackbox arm's EXTRA_YAML (its last line, not
+# the "fi" right after — that "fi" closes the direct-vs-blackbox `if` OPENED before this range,
+# so including it would leave a dangling `fi` with no matching `if` in the lifted text).
+STARTLINE="$(grep -nF '      ENV_PORT="${ENV_PORT:-8004}"' "$RUN_SUITE" | head -1 | cut -d: -f1)"
+ENDLINE=""
+while IFS=: read -r _ln _; do
+  if [ "$_ln" -gt "${STARTLINE:-0}" ]; then ENDLINE="$_ln"; break; fi
+done < <(grep -nF 'runner_repo_path: \"$TAU2_DIR\""' "$RUN_SUITE")
+[ -n "$STARTLINE" ] && [ -n "$ENDLINE" ] && [ "$ENDLINE" -gt "$STARTLINE" ] || {
+  echo "FAIL: could not find the blackbox service block's start/end anchors in run_suite.sh"; exit 1; }
 SNIPPET="$(mktemp)"
-awk '
-  /^      ENV_PORT="\$\{ENV_PORT:-8004\}"$/ { found=1 }
-  found { print }
-  /^      trap _blackbox_teardown EXIT$/ { if (found) exit }
-' "$RUN_SUITE" > "$SNIPPET"
+sed -n "${STARTLINE},${ENDLINE}p" "$RUN_SUITE" > "$SNIPPET"
 [ -s "$SNIPPET" ] || { echo "FAIL: could not lift the blackbox service block out of run_suite.sh"; exit 1; }
 
-# --- Sandbox: a fake $REPO with a stub blackbox_env.py, and fake curl/pkill/python on PATH. ------
+# --- Sandbox: a fake $REPO with a stub blackbox_env.py, and fake curl/pkill/sleep/python on PATH. ----
 TMPROOT="$(mktemp -d)"
 trap 'rm -rf "$TMPROOT" "$SNIPPET"; rm -f /tmp/env_manager.log' EXIT
 BIN="$TMPROOT/bin"; REPO_SANDBOX="$TMPROOT/repo"; OUT_DIR="$TMPROOT/out"
@@ -136,20 +147,32 @@ echo "PKILL $*" >> "$CALL_LOG"
 exit 0
 SHEOF
 
+cat > "$BIN/sleep" <<'SHEOF'
+#!/usr/bin/env bash
+# Fake sleep: the snippet's own poll loop sleeps 1s up to 60 times when a started env manager
+# never becomes healthy — make that instant so the test doesn't take a real minute. The
+# "persistent process" fakepy stands in for the env manager is NOT built on this command (see
+# fakepy below), so stubbing sleep here does not also kill that process early.
+exit 0
+SHEOF
+
 cat > "$BIN/fakepy" <<'SHEOF'
 #!/usr/bin/env bash
 # Fake "$PY": for the one call that would really import tau2 (starting the Environment
-# Manager), touch a sentinel so fake curl's /status reports healthy, then stand in for the
-# long-running process with `sleep` (same PID, via exec, so $! / kill target the right thing).
+# Manager), touch a sentinel (if the scenario wants it to become healthy), record this
+# process's PID (so the test can confirm it was actually killed), then stand in for the
+# long-running process with `tail -f /dev/null` — not `sleep`, which this test also stubs out
+# for the poll loop above; same PID throughout, via exec, so $! / kill target the right thing.
 # Every other call (the json one-liners, the blackbox_env heredocs) is real python3 — safe,
 # since it only touches the stub module above or the standard library.
 if [ "$1" = "-c" ] && printf '%s' "$2" | grep -q "EnvironmentManager(host="; then
   [ -n "${ENV_STARTED_SENTINEL:-}" ] && touch "$ENV_STARTED_SENTINEL"
-  exec sleep 600
+  [ -n "${ENV_PID_FILE:-}" ] && echo "$$" > "$ENV_PID_FILE"
+  exec tail -f /dev/null
 fi
 exec python3 "$@"
 SHEOF
-chmod +x "$BIN/curl" "$BIN/pkill" "$BIN/fakepy"
+chmod +x "$BIN/curl" "$BIN/pkill" "$BIN/sleep" "$BIN/fakepy"
 
 assemble_scenario() {
   # Preamble (our test harness's variables, expanded now) + the lifted snippet (untouched, so
@@ -160,6 +183,7 @@ assemble_scenario() {
     printf 'PY=%q\n' "$BIN/fakepy"
     printf 'OUT=%q\n' "$OUT_DIR"
     printf 'SPA_LOGS=""\n'
+    printf 'TAU2_DIR=""\n'   # only interpolated into EXTRA_YAML's trailing line; unused otherwise
     cat "$SNIPPET"
   } > "$TMPROOT/scenario.sh"
 }
@@ -168,6 +192,17 @@ assemble_scenario
 run_scenario() {
   : > "$CALL_LOG"
   PATH="$BIN:$PATH" CALL_LOG="$CALL_LOG" "$@" bash "$TMPROOT/scenario.sh"
+}
+
+# A started env-manager PID is gone (reaped by its parent or just dead) within a couple seconds
+# of the script exiting — poll briefly rather than asserting an exact instant.
+pid_is_gone() {
+  local pid="$1" i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  return 1
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -187,12 +222,12 @@ check_contains "scenario 1: confirms the adopted domain" "$out1" "confirmed"
 
 # ---------------------------------------------------------------------------------------------
 # Scenario 2: nothing up on entry — this leg starts all three, and must tear down all three,
-# killing the env manager by its captured PID (not pkill).
+# killing the env manager by its captured PID (not pkill), and the process actually dies.
 # ---------------------------------------------------------------------------------------------
-SENTINEL="$TMPROOT/env.started"
-rm -f "$SENTINEL"
+SENTINEL="$TMPROOT/env.started"; PIDFILE2="$TMPROOT/env.pid.2"
+rm -f "$SENTINEL" "$PIDFILE2"
 out2="$(run_scenario env SCENARIO_ENV_UP=0 SCENARIO_STORE_UP=0 SCENARIO_SPA_UP=0 \
-          ENV_STARTED_SENTINEL="$SENTINEL" 2>&1)"
+          ENV_STARTED_SENTINEL="$SENTINEL" ENV_PID_FILE="$PIDFILE2" 2>&1)"
 rc2=$?
 check "scenario 2 (this leg starts everything): exits 0" "$rc2" "0"
 calls2="$(cat "$CALL_LOG")"
@@ -202,6 +237,11 @@ check_contains "scenario 2: started store stopped" "$calls2" "stop_store"
 check_contains "scenario 2: started SPA stopped"   "$calls2" "stop_spa"
 check_not_contains "scenario 2: env manager stopped by PID, not pkill" "$calls2" "PKILL"
 check_contains "scenario 2: this leg reports starting the env manager" "$out2" "starting tau2 environment service"
+if [ -s "$PIDFILE2" ] && pid_is_gone "$(cat "$PIDFILE2")"; then
+  echo "ok: scenario 2: the started env manager process was actually killed"
+else
+  echo "FAIL: scenario 2: the started env manager process is still alive"; fail=1
+fi
 
 # ---------------------------------------------------------------------------------------------
 # Scenario 3: something is listening on the port but does not serve "airline" — must refuse it
@@ -215,5 +255,25 @@ check_contains "scenario 3: names the missing domain" "$out3" "does not serve do
 calls3="$(cat "$CALL_LOG")"
 check_not_contains "scenario 3: never starts the store against the wrong manager" "$calls3" "start_store"
 check_not_contains "scenario 3: never starts SPA against the wrong manager"       "$calls3" "start_spa"
+
+# ---------------------------------------------------------------------------------------------
+# Scenario 4 (#509 follow-up): this leg starts the env manager, but it never becomes healthy.
+# The script exits 1 from inside the "starting" branch — BEFORE the store/SPA start, and (on
+# 59285153) before the trap was installed. The started process must still be killed: the trap
+# has to be live from the moment the per-service flags are initialized, not installed only once
+# every earlier failure path is past.
+# ---------------------------------------------------------------------------------------------
+PIDFILE4="$TMPROOT/env.pid.4"
+rm -f "$PIDFILE4"
+out4="$(run_scenario env SCENARIO_ENV_UP=0 ENV_PID_FILE="$PIDFILE4" 2>&1)"
+rc4=$?
+check "scenario 4 (started env manager never healthy): exits non-zero" "$([ "$rc4" -ne 0 ] && echo nonzero || echo 0)" "nonzero"
+check_contains "scenario 4: fails loudly" "$out4" "::error:: tau2 environment service did not come up"
+if [ -s "$PIDFILE4" ] && pid_is_gone "$(cat "$PIDFILE4")"; then
+  echo "ok: scenario 4: the never-healthy env manager was still killed on the way out"
+else
+  echo "FAIL: scenario 4: the never-healthy env manager was left running — trap installed too late"
+  fail=1
+fi
 
 exit $fail

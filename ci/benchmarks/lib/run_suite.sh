@@ -503,6 +503,54 @@ PYEOF
       ENV_PID=""
       STORE_STARTED=0
       SPA_STARTED=0
+      # TEAR DOWN on the way out, unlike the arm's run.sh which deliberately leaves the stack up
+      # for a human to poke at. CI has no such operator, and a leftover proxy still bound to the
+      # PREVIOUS leg's skill is a silent wrong-candidate hazard for whatever runs next. But ONLY
+      # what THIS leg started (#509): an adopted store/SPA/env-manager is a sibling leg's, still
+      # in use, and killing it would fail every rollout that leg has left.
+      # `|| true` throughout: a failed teardown must not turn a finished run into a failed job.
+      # Installed HERE, before anything is started, not after: a later `exit 1` (the domain
+      # check, the env manager never healthy, the stack failing to start) must still tear down
+      # whatever this leg already started before failing — the flags above are all still 0/""
+      # at this point, so the trap is a no-op until one of them flips.
+      _blackbox_teardown() {
+        if [ "$STORE_STARTED" = "1" ] || [ "$SPA_STARTED" = "1" ]; then
+          ( cd "$REPO" && CAPEVOLVE_SKILLS_DIR="$REPO/skills" SPA_STARTED="$SPA_STARTED" \
+              STORE_STARTED="$STORE_STARTED" "$PY" - <<'PYEOF' || true
+import os, sys
+sys.path.insert(0, "skills/interventions/llm-proxies/blackbox/scripts")
+import blackbox_env
+if os.environ.get("SPA_STARTED") == "1":
+    blackbox_env.stop_spa()
+if os.environ.get("STORE_STARTED") == "1":
+    blackbox_env.stop_store()
+print("  Skillberry stack stopped (only what this leg started)")
+PYEOF
+          ) || true
+        else
+          echo "  Skillberry stack adopted, not started by this leg — leaving it running"
+        fi
+        # blackbox_env does not own the tau2 Environment Manager — it is tau2's service. Stop it
+        # by the PID captured at start, not a pattern match: once the port is no longer a fixed
+        # constant across legs (#509's later step), a pattern kill could still hit a sibling's.
+        # kill -0 first: this leg's own process may already be gone (e.g. it crashed on its own
+        # between start and teardown), and signalling a PID the kernel has since reused for an
+        # unrelated process would be a different, worse bug than the one this guards against.
+        if [ "$ENV_STARTED" = "1" ]; then
+          if [ -n "$ENV_PID" ]; then
+            kill -0 "$ENV_PID" 2>/dev/null && kill "$ENV_PID" 2>/dev/null || true
+          else
+            pkill -f "EnvironmentManager(host='127.0.0.1', port=$ENV_PORT)" 2>/dev/null || true
+          fi
+        fi
+        # Bounded tails into the artifacts, originals untouched: their owners rotate them, and
+        # truncating a file whose fd a live process holds fights that owner.
+        for _src in $SPA_LOGS "$ENV_LOG"; do
+          [ -f "$_src" ] || continue
+          tail -c 2097152 "$_src" > "$OUT/blackbox-$(basename "$_src").tail" 2>/dev/null || true
+        done
+      }
+      trap _blackbox_teardown EXIT
       # Fronts the airline env over HTTP; the store's executor calls it per rollout. Start only if
       # nothing is listening — a leg following another on this serialized runner finds a live one.
       # Probe /status, as the arm's run.sh does: vanilla tau2's EnvironmentManager serves it
@@ -565,7 +613,11 @@ asyncio.run(EnvironmentManager(host='127.0.0.1', port=$ENV_PORT).run())
       # and the Proxy-Agent binds `my_skill` at start. Both starts are idempotent. Each one's
       # health is checked BEFORE starting it, so STORE_STARTED/SPA_STARTED (#509) record whether
       # THIS leg started it (vs. adopting one already healthy from a prior/sibling leg).
-      _STACK_OUT="$( cd "$REPO" && CAPEVOLVE_SKILLS_DIR="$REPO/skills" "$PY" - <<'PYEOF'
+      # `| tee /dev/stderr`: start_store()'s own timeout is up to 90s — without this the CI log
+      # goes silent for the whole wait. The pipe still lands in $_STACK_OUT (set -o pipefail
+      # makes a python failure fail the pipeline, not tee's own exit status) for the
+      # STORE_STARTED/SPA_STARTED markers below.
+      _STACK_OUT="$( { cd "$REPO" && CAPEVOLVE_SKILLS_DIR="$REPO/skills" "$PY" - <<'PYEOF'
 import json, sys
 sys.path.insert(0, "skills/interventions/llm-proxies/blackbox/scripts")
 import blackbox_env
@@ -578,51 +630,9 @@ print("STORE_STARTED=" + ("0" if store_was_up else "1"))
 print("SPA_STARTED=" + ("0" if spa_was_up else "1"))
 print(json.dumps(blackbox_env.status()))
 PYEOF
-)" || { echo "::error:: could not start the Skillberry stack (Store + Proxy-Agent)"; exit 1; }
-      echo "  $(printf '%s\n' "$_STACK_OUT" | tail -1)"
+      } | tee /dev/stderr )" || { echo "::error:: could not start the Skillberry stack (Store + Proxy-Agent)"; exit 1; }
       STORE_STARTED="$(printf '%s\n' "$_STACK_OUT" | sed -n 's/^STORE_STARTED=//p')"
       SPA_STARTED="$(printf '%s\n' "$_STACK_OUT" | sed -n 's/^SPA_STARTED=//p')"
-      # TEAR DOWN on the way out, unlike the arm's run.sh which deliberately leaves the stack up
-      # for a human to poke at. CI has no such operator, and a leftover proxy still bound to the
-      # PREVIOUS leg's skill is a silent wrong-candidate hazard for whatever runs next. But ONLY
-      # what THIS leg started (#509): an adopted store/SPA/env-manager is a sibling leg's, still
-      # in use, and killing it would fail every rollout that leg has left.
-      # `|| true` throughout: a failed teardown must not turn a finished run into a failed job.
-      _blackbox_teardown() {
-        if [ "$STORE_STARTED" = "1" ] || [ "$SPA_STARTED" = "1" ]; then
-          ( cd "$REPO" && CAPEVOLVE_SKILLS_DIR="$REPO/skills" SPA_STARTED="$SPA_STARTED" \
-              STORE_STARTED="$STORE_STARTED" "$PY" - <<'PYEOF' || true
-import os, sys
-sys.path.insert(0, "skills/interventions/llm-proxies/blackbox/scripts")
-import blackbox_env
-if os.environ.get("SPA_STARTED") == "1":
-    blackbox_env.stop_spa()
-if os.environ.get("STORE_STARTED") == "1":
-    blackbox_env.stop_store()
-print("  Skillberry stack stopped (only what this leg started)")
-PYEOF
-          ) || true
-        else
-          echo "  Skillberry stack adopted, not started by this leg — leaving it running"
-        fi
-        # blackbox_env does not own the tau2 Environment Manager — it is tau2's service. Stop it
-        # by the PID captured at start, not a pattern match: once the port is no longer a fixed
-        # constant across legs (#509's later step), a pattern kill could still hit a sibling's.
-        if [ "$ENV_STARTED" = "1" ]; then
-          if [ -n "$ENV_PID" ]; then
-            kill "$ENV_PID" 2>/dev/null || true
-          else
-            pkill -f "EnvironmentManager(host='127.0.0.1', port=$ENV_PORT)" 2>/dev/null || true
-          fi
-        fi
-        # Bounded tails into the artifacts, originals untouched: their owners rotate them, and
-        # truncating a file whose fd a live process holds fights that owner.
-        for _src in $SPA_LOGS "$ENV_LOG"; do
-          [ -f "$_src" ] || continue
-          tail -c 2097152 "$_src" > "$OUT/blackbox-$(basename "$_src").tail" 2>/dev/null || true
-        done
-      }
-      trap _blackbox_teardown EXIT
       EXTRA_YAML="actions: [edit]
 capability_sources: [seed_capability/reference/data_model.py]
 intervention: blackbox
