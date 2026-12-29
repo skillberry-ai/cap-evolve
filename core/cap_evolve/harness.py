@@ -2102,11 +2102,9 @@ def retry_missing(adapter, run_dir: RunDir, result: SplitResult, *, candidate_di
         except BudgetExhausted as e:
             run_dir.log_event("missing_retry", tag=tag, attempt=a, missing=len(miss), unfunded=str(e)[:200])
             break
-        pooled = pool_split_results(result, extra)
-        pooled.cost_usd = (result.cost_usd or 0.0) + (extra.cost_usd or 0.0)
-        pooled.tokens = (result.tokens or 0) + (extra.tokens or 0)
-        pooled.seconds = (result.seconds or 0.0) + (extra.seconds or 0.0)
-        result = pooled
+        # pool_split_results itself now sums cost_usd/tokens/seconds/cost_source from both
+        # sides, so no manual re-add here (that used to be the only place this happened).
+        result = pool_split_results(result, extra)
         run_dir.log_event("missing_retry", tag=tag, attempt=a, missing=len(miss),
                           recovered=len(miss) - len(coverage_mod.missing_ids(result.per_task, miss)))
     still = coverage_mod.missing_ids(result.per_task, planned)

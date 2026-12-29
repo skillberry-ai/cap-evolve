@@ -69,7 +69,8 @@ Diagnose writes a SLIM `$R/clusters.json` (ids, labels, exemplar trace ids) and 
 `clusters_full.json`. Never `cat`/Read `clusters_full.json` (MBs of embedded traces).
 
 1. **Digest.** One screen: budget, noise, clusters (with hypothesis status), branch tips (posterior,
-   coverage, P(beat parent/champion)), merge opportunities, pregate warnings, suggestions. Act on it.
+   coverage, P(beat parent/champion)), merge opportunities, pregate warnings, suggestions. Act on it. A
+   cap_hash-identical tip is hidden; `warnings` flags stale `clusters.json` after a promotion.
 2. **Read RAW evidence** for the chosen cluster's exemplar trials: full tool-call args and the full
    conversation, never clips. Split deterministic tool bugs (fix in code) from policy failures.
    [`references/forensics.md`](references/forensics.md) has the dump command and subagent hand-off.
@@ -90,11 +91,13 @@ python "$A/act.py" promote cand_1 --run-dir "$R" --project "$P"                 
 python "$A/act.py" prune cand_1 --run-dir "$R" --project "$P" --reason "<why>"
 ```
 
-   Pre-gate failure: fix the edit (the text says what), propose again. Probe runs only cells the ledger
-   lacks, on the hypothesis tasks plus sentinels (`--tasks a,b` to choose). The digest posterior says
-   promote (P(beat champion) high at full coverage), prune (clearly worse) or continue (probe more).
-   `promote` that does not accept leaves the node `alive`; best_id does not move. Full-val probes need `--yes`.
-   When the budget is EXHAUSTED even `propose` refuses (`--over-budget REASON` is recorded).
+   `--parent` may be ANY alive tip, not only the champion. Pre-gate failure: fix the edit (the text says
+   what), propose again. Probe runs only cells the ledger lacks, on the hypothesis tasks plus sentinels
+   (`--tasks a,b` to choose). The digest posterior says promote (P(beat champion) high at full coverage),
+   prune (clearly worse) or continue (probe more). `promote` that does not accept leaves the node `alive`;
+   best_id does not move. Full-val probes need `--yes`. When the budget is EXHAUSTED even `propose`
+   refuses (`--over-budget REASON` is recorded). Pruning a tip a sibling merely superseded: add
+   `--superseded-by TAG2` so a later retry of the same tasks never needs `--retry-justification`.
    Before each promote/prune append `## Iteration TAG` to `work/TAG/JOURNAL.md`: what changed (file ->
    cluster), expected effect, what the numbers said, next focus.
 6. **Merge** complementary branches (digest `merge_opps`):

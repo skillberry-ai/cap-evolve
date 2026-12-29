@@ -455,8 +455,9 @@ def _refuted_retries(run_dir: RunDir, candidate_id: str, task_ids: list[str]) ->
     """Earlier REJECTED candidates whose own DIAGNOSIS.json targeted (nearly) these tasks (#634).
 
     A ``reject`` is the gate measuring an edit flat or negative; ``inconclusive`` (unresolved,
-    re-measure under a fresh tag) and ``--reject-basis infra`` (missing data, no judgement) are
-    not refutations and never count. The prior's targets come from its SNAPSHOT's
+    re-measure under a fresh tag), ``--reject-basis infra`` (missing data, no judgement) and
+    ``--reject-basis superseded`` (a better sibling won, this one was never measured as bad)
+    are not refutations and never count. The prior's targets come from its SNAPSHOT's
     DIAGNOSIS.json, the same reader as this candidate's own (``_diagnosis_targets``).
     """
     new = set(task_ids)
@@ -473,7 +474,7 @@ def _refuted_retries(run_dir: RunDir, candidate_id: str, task_ids: list[str]) ->
         except ValueError:
             continue
         cid = str(ev.get("candidate"))
-        if ev.get("kind") != "reject" or ev.get("reject_basis") == "infra" or cid in seen:
+        if ev.get("kind") != "reject" or ev.get("reject_basis") in ("infra", "superseded") or cid in seen:
             continue
         seen.add(cid)
         _, sub = _diagnosis_targets(run_dir.candidate_dir(cid))
@@ -655,12 +656,16 @@ def main(argv=None) -> int:
     # with it, "promote" + basis=ceiling is one coherent story. `gate` is the only basis
     # that asserts a full-val paired gate actually ran.
     p.add_argument("--reject-basis", default=None,
-                   choices=["gate", "screen_kill", "ceiling", "budget", "infra",
+                   choices=["gate", "screen_kill", "ceiling", "budget", "infra", "superseded",
                             "micro_test_fail", "driver_judgement", "drift_control"],
                    help="what evidence the reject rests on: gate=full-val paired gate ran AND "
                         "rejected; screen_kill=screen proved harm; ceiling=arithmetic proof no "
                         "accept was reachable, so full val was never paid; budget=screen "
                         "evidence plus a budget call; infra=missing data, not a judgement; "
+                        "superseded=a sibling targeting the same tasks won instead; this one "
+                        "was never itself measured bad, so it is not a refutation (#781) and "
+                        "a later candidate on the same tasks never needs --retry-justification "
+                        "because of it; "
                         "micro_test_fail=microcase.py proved the candidate's own targeted "
                         "mechanism does not fire, before any rollout was spent (#436); "
                         "drift_control=the raw parent-relative gate ACCEPTED, but round.py's "
@@ -674,6 +679,14 @@ def main(argv=None) -> int:
                         "older round tables; "
                         "driver_judgement=the gate ACCEPTED and you are overriding it for any "
                         "OTHER reason (say why in --note)")
+    p.add_argument("--superseded-by", default=None, metavar="TAG",
+                   help="required alongside --reject-basis superseded: the sibling that won "
+                        "instead. Validated, not a bare claim: TAG must be a known candidate in "
+                        "this run (a graph node or a committed snapshot) with a measured full-val "
+                        "reward >= this candidate's, and this candidate must not already have a "
+                        "gate rejection on record (that is the real basis then, not a "
+                        "supersession) — a gate rejection relabelled superseded would bypass the "
+                        "#634 retry-justification gate on a sibling that never actually won.")
     p.add_argument("--bypassed-gate-justification", default=None,
                    help="required alongside --reject-basis driver_judgement when this "
                         "candidate has NEITHER a full-val gate row NOR a screen.py record — "
@@ -822,6 +835,65 @@ def main(argv=None) -> int:
     # "the gate rejected it" makes events.jsonl assert a judgement no measurement supports.
     gate_verdict = _gate_verdict(run_dir, args.candidate_id)
     overrode_gate = bool(args.decision == "reject" and gate_verdict == "accept")
+    # `--reject-basis superseded` claims a sibling won instead of this candidate ever being
+    # measured bad (#781), which is why `_refuted_retries` excludes it from the #634 retry
+    # gate. That exemption is only honest when the claim is checked, not taken on the driver's
+    # word: unvalidated, a genuine gate rejection could be relabelled `superseded` to dodge
+    # `--retry-justification` on a "superseder" that does not exist or never actually won.
+    if args.reject_basis == "superseded":
+        if not args.superseded_by:
+            print(json.dumps({
+                "error": "--reject-basis superseded requires --superseded-by TAG",
+                "why": "the superseding sibling is a validated claim, not free text in --note.",
+                "fix": "pass --superseded-by <the tag that won>",
+            }, indent=2))
+            return 2
+        sup = args.superseded_by
+        if gate_verdict == "reject":
+            print(json.dumps({
+                "error": f"--reject-basis superseded for {args.candidate_id!r}, but it already "
+                         "has a gate rejection on record (verdict: reject)",
+                "gate_verdict": gate_verdict,
+                "why": "that IS the real basis for rejecting it; relabelling it superseded would "
+                       "erase a genuine gate rejection and let a later retry skip "
+                       "--retry-justification for an edit the gate actually refuted.",
+                "fix": "pass --reject-basis gate instead",
+            }, indent=2))
+            return 2
+        if sup == args.candidate_id:
+            print(json.dumps({"error": f"--superseded-by {sup!r} cannot be the candidate itself"},
+                             indent=2))
+            return 2
+        sup_known = bool(graph.latest_node(run_dir, sup)) or run_dir.candidate_dir(sup).is_dir() \
+            or sup in ("seed", run_dir.best_id)
+        if not sup_known:
+            print(json.dumps({
+                "error": f"--superseded-by {sup!r} is not a known candidate in this run (no "
+                         "graph node, no committed snapshot)",
+                "fix": "name the sibling that actually won, or pass --reject-basis "
+                       "driver_judgement and say why in --note",
+            }, indent=2))
+            return 2
+        cand_sr = harness.split_result_from_rollouts(run_dir, args.candidate_id, "val")
+        sup_sr = harness.split_result_from_rollouts(run_dir, sup, "val")
+        if not cand_sr.per_task or not sup_sr.per_task:
+            missing = args.candidate_id if not cand_sr.per_task else sup
+            print(json.dumps({
+                "error": f"--superseded-by {sup!r}: cannot compare val rewards — "
+                         f"{missing!r} has no full-val rollouts",
+                "fix": "evaluate both on full val first, or pass --reject-basis "
+                       "driver_judgement and say why in --note",
+            }, indent=2))
+            return 2
+        if sup_sr.reward < cand_sr.reward - 1e-9:
+            print(json.dumps({
+                "error": f"--superseded-by {sup!r} scored {sup_sr.reward} on val, LOWER than "
+                         f"{args.candidate_id!r}'s {cand_sr.reward} — it did not win",
+                "candidate_reward": cand_sr.reward, "superseded_by_reward": sup_sr.reward,
+                "fix": "name the sibling that actually scored higher, or pass --reject-basis "
+                       "driver_judgement and say why in --note",
+            }, indent=2))
+            return 2
     # #763: an accept moves the champion, so it needs a passing gate record for THIS candidate
     # (a round-table row, or the promote_gate event act.py promote writes). Else exit 2.
     accepted_without_gate = None
@@ -1126,6 +1198,7 @@ def main(argv=None) -> int:
                       gate_reference=gate_reference, gate_settings=gate_settings,
                       note=args.note,
                       reject_basis=args.reject_basis,
+                      superseded_by=args.superseded_by if args.reject_basis == "superseded" else None,
                       bypassed_screen_and_gate=bypassed_screen_and_gate,
                       bypassed_gate_justification=args.bypassed_gate_justification,
                       retry_of=[h["candidate"] for h in retry_of] or None,

@@ -238,7 +238,20 @@ def pool_split_results(a: SplitResult, b: SplitResult, ks: Sequence[int] = (1, 2
                       if len(feedback.get(t, [])) > 1 and not _collapses(feedback[t]) else {})})
         for t, tr in by_task.items()
     ]
-    return aggregate_scores(a.split or b.split, scores, ks=ks)
+    result = aggregate_scores(a.split or b.split, scores, ks=ks)
+    # aggregate_scores always returns cost_usd/tokens/seconds/cost_source at their zero
+    # defaults (the live evaluation path fills them in AFTER aggregate_scores, from the
+    # run's own rollout accounting, not from anything in ``scores``). Pooling two already-run
+    # evaluations must carry THEIR cost forward instead of silently reporting a paid top-up as
+    # free (#781 review): each side's total is real spend, so the pooled total is their sum.
+    result.cost_usd = (a.cost_usd or 0.0) + (b.cost_usd or 0.0)
+    result.tokens = (a.tokens or 0) + (b.tokens or 0)
+    result.seconds = (a.seconds or 0.0) + (b.seconds or 0.0)
+    merged_source = dict(a.cost_source or {})
+    for k, v in (b.cost_source or {}).items():
+        merged_source[k] = merged_source.get(k, 0) + v
+    result.cost_source = merged_source
+    return result
 
 
 # ---- parent selection over a frontier of candidates ------------------------

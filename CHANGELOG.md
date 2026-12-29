@@ -57,6 +57,35 @@ All notable changes to cap-evolve are documented here. The format follows
   `harness.json`, `memory/lessons.jsonl` and `hooks/*.py`. Memory is written by the optimizer from train/val traces
   and is read-only during scored rollouts; `validate()` fails `memory.write_during_eval: true` and lessons from the
   test split.
+### Fixed
+- agent-optimize (#781): five engine defects from the first real tau2-airline run.
+  - `act.py propose --parent` can now branch from any alive tip, not just a committed/promoted candidate
+    (`prepare_candidate.py` is now told the parent's real dir via `digest.cand_dir`, instead of defaulting to
+    `candidates/<parent>`, which does not exist for an unpromoted tip).
+  - `evaluate/run.py --topup-to` now runs exactly each task's own missing trial count instead of
+    `max(need.values())` for every task needing a top-up — the real run launched 90 rollouts for 46 missing
+    cells, and a task already close to the target could end up with MORE trials than requested, not just extra
+    cost.
+  - `commit.py --reject-basis superseded` (and `act.py prune --superseded-by TAG`) marks a node pruned only
+    because a sibling won as a non-refutation: `_refuted_retries` no longer counts it, so a later candidate
+    retargeting the same tasks never needs a `--retry-justification` for a candidate that was never itself
+    measured bad. `--superseded-by TAG` is now a validated claim, not free text: `commit.py` requires it
+    whenever the basis is `superseded`, rejects a nonexistent or lower-scoring `TAG`, and refuses to let it
+    overwrite a real gate rejection already on record — otherwise a genuine gate reject could be relabelled
+    `superseded` to bypass the `--retry-justification` gate.
+  - `pool_split_results` (`core/cap_evolve/loop.py`) now sums `cost_usd`/`tokens`/`seconds` and merges
+    `cost_source` from both sides instead of re-deriving them from `aggregate_scores`, which always zeroes
+    them: a paid `--topup-to` top-up that evaluates missing cells in more than one group (fixed above) no
+    longer reports $0 for real spend. `harness.retry_missing`'s now-redundant manual re-add of the same
+    fields was removed.
+  - `digest.py` flags `clusters.json` as stale (`clusters.json is stale: computed against ...`) when its
+    recorded `--tag` no longer matches the current champion, instead of silently describing an old candidate's
+    failures after a promotion.
+  - The digest hides a tip whose capability bytes are byte-identical (`cap_hash`) to the champion or an earlier
+    tip, instead of keeping it as a probe/promote target it suggests forever.
+  - `optimizer_cost.register` now drops any already-recorded bare session id (the broad guess
+    `_session_ids` auto-adds when nothing is registered yet, which bills every teammate in the lead session):
+    an explicit registration replaces that guess instead of leaving it in place alongside the narrower one.
 ### Changed
 - `INSIGHTS.md` is no longer seeded, folded or named to the optimizer (#1066): its lessons were written before the
   candidate was measured, never carried a RESULT, and repeated the journal entry. Lessons go in the `JOURNAL.md`
