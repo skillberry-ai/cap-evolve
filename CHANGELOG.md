@@ -115,6 +115,22 @@ All notable changes to cap-evolve are documented here. The format follows
   `harness.finalize` passes; before, any other caller could observe the held-out split without
   burning the seal, and the orphaned rollouts then permanently blocked the run's real finalize
   (`rundir.begin_test_attempt` could not tell that apart from a finalize that died mid-score).
+- `harness.finalize` now refuses to score the sealed test split when the project's eval surface
+  (adapter/scorer/tasks) changed since the run's baseline-time seal (#1087). Before, that check
+  (`integrity.verify_eval_surface`) was only run by agent-optimize's own `act.py guard_eval_surface`:
+  hill-climb, gepa and skillopt called `harness.finalize` directly and never checked it, so an edit
+  made between baseline and finalize went unnoticed for every algorithm except agent-optimize. A
+  manifest that was recorded but is now missing (the seal itself removed) is treated as tamper too,
+  not as nothing-to-check. Fixed alongside it: `RunDir.seal()` now migrates any `private/` content
+  already on disk (the eval-surface manifest baseline writes before a legacy hill-climb run first
+  seals its val split under `hc_feedback_split: train`) into the sealed dir instead of orphaning it
+  — without this, the new finalize check misread that orphaning as the seal having been removed.
+  That migration now also runs on EVERY `seal()` call, not only the first, and before `sealed_dir`
+  is committed to state: a move interrupted by a crash, EXDEV or a permission error used to commit
+  `sealed_dir` anyway and then never retry (every later `seal()` call short-circuited on it already
+  being set), permanently orphaning the manifest and making the new finalize check refuse a clean
+  run as tampered. A move that still fails is logged (`private_dir_migration_incomplete`), not
+  swallowed.
 - The helper gate now refuses, for free, what the target's sandbox would refuse on every rollout. A SpreadsheetBench
   target receives `skills/` as a staged text tree defined in its kernel, and the gate did not check it that way:
   - The smoke test imported each skill script (`skills/<skill>/scripts/*.py`) from its file. It now runs the

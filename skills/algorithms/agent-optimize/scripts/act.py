@@ -462,6 +462,8 @@ def guard_eval_surface(ctx, verb: str) -> None:
     """Refuse ``verb`` (promote / finalize) when the project's eval surface changed since the run's
     first act call: log a ``tamper`` event naming the changed files and raise. ``best_id`` and the
     test seal are untouched."""
+    if ctx.run_dir.sealed_dir is not None:
+        ctx.run_dir.seal()   # finish a private/ migration an earlier seal() could not (#1087)
     path = _surface_path(ctx)
     marker = path.parent / "eval_surface_tampered.json"
     if marker.is_file():   # --reuse-baseline found the scorer changed since the earlier run's baseline
