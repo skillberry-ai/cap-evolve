@@ -427,22 +427,15 @@ def _diagnosis_change_type(src: Path) -> str | None:
 def _ranked_issue_rows(src: Path) -> int:
     """Data rows in ``<from-dir>/PROCESS.md``'s "Ranked issue list" table (#634).
 
-    Scoped to that section only (up to the next ``## `` heading): the dashboard's
-    ``harness._parse_process_md_tables`` regex can run past a header-only table into the
-    "Changes made" table below it, which would count a blank ranked list as filled. A row
-    counts when any cell after ``rank`` has text — a bare ``| 1 | | |`` is still blank.
+    The counting logic itself lives in ``harness.ranked_issue_rows`` (#639), so this
+    live precondition and the dashboard/report's aggregate compliance rate read the
+    same definition of "filled" instead of two regexes drifting apart.
     """
     try:
         text = (src / "PROCESS.md").read_text(encoding="utf-8")
     except OSError:
         return 0
-    m = re.search(r"^##\s+Ranked issue list[^\n]*\n(.*?)(?=^##\s|\Z)", text,
-                  re.IGNORECASE | re.MULTILINE | re.DOTALL)
-    if not m:
-        return 0
-    rows = [ln.strip() for ln in m.group(1).splitlines() if ln.strip().startswith("|")]
-    body = [r for r in rows[1:] if not re.fullmatch(r"[|\s:-]+", r)]  # drop header + separator
-    return sum(1 for r in body if any(c.strip() for c in r.strip("|").split("|")[1:]))
+    return harness.ranked_issue_rows(text)
 
 
 #: Jaccard overlap of targeted task ids at/above which a new candidate counts as a retry of

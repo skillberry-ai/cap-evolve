@@ -77,6 +77,7 @@ def main(argv=None) -> int:
     # ponytail: reduces a second time when the dashboard is also written (write_dashboard
     # reduces again). Thread the reduced dict through write_dashboard if that ever profiles hot.
     best_val = best_stderr = no_holdout = target_profile = None
+    compliance_rates = None
     try:
         import dashboard
         reduced = dashboard.reduce_run(run_dir)
@@ -86,6 +87,8 @@ def main(argv=None) -> int:
                             if n.get("id") == s.get("best_id")), None)
         no_holdout = bool((s.get("splits") or {}).get("no_holdout"))
         target_profile = s.get("target_profile")
+        # agent-optimize only (#639) — null (absent) for every other algorithm.
+        compliance_rates = (s.get("algo_extra") or {}).get("compliance_rates")
     except Exception:  # noqa: BLE001 — a broken reducer must never break the report
         pass
 
@@ -246,6 +249,27 @@ def main(argv=None) -> int:
                         "other run(s).")
     if finalized:
         md += ["", sealed_note]
+    if compliance_rates:
+        summary["compliance_rates"] = compliance_rates
+
+        def _pct(rate: dict) -> str:
+            r = rate.get("rate")
+            return (f"{r * 100:.0f}% ({rate.get('numerator')}/{rate.get('denominator')})"
+                    if r is not None else f"null (0/{rate.get('denominator')})")
+
+        md += [
+            "",
+            "## Optimizer compliance",
+            "",
+            "agent-optimize's own measured adherence to the screen-then-gate / merge-disjoint-"
+            "survivors discipline its hard caps (#630/#631/#634) exist to enforce:",
+            "",
+            f"- Screening used: {_pct(compliance_rates['screening_used'])} of rounds",
+            f"- Merge attempted when eligible: {_pct(compliance_rates['merge_attempted_when_eligible'])} "
+            "of rounds with >=1 eligible disjoint survivor pair",
+            f"- Ranked issue list filled: {_pct(compliance_rates['ranked_issue_list_filled'])} "
+            "of non-merge candidates",
+        ]
     (run_dir.root / "report.md").write_text("\n".join(md) + "\n", encoding="utf-8")
 
     if not args.no_dashboard:

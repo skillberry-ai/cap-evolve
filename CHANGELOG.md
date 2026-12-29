@@ -9,6 +9,14 @@ All notable changes to cap-evolve are documented here. The format follows
 
 ## [Unreleased]
 ### Added
+- agent-optimize's self-compliance with its own screen/merge/failure-reclustering discipline (#630/#631/#634) is
+  now reported as a MEASURED aggregate rate (#639), not just an internal hard-block: `% of rounds screening was
+  used`, `% of rounds a merge was attempted out of rounds with >=1 eligible disjoint survivor pair`, and `% of
+  non-merge candidates whose PROCESS.md 'Ranked issue list' table was filled`. Computed once in
+  `dashboard.reduce_run` (`algo_extra.compliance_rates`, numerator/denominator/rate per metric, `rate: null` —
+  never 0 — when a denominator is 0) from events the run dir already records, and shown as an "Optimizer
+  compliance" section in `report.md` for agent-optimize runs. `commit.py`'s own ranked-issue-list precondition
+  now reads the same counting logic via the new `harness.ranked_issue_rows`.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.
