@@ -264,12 +264,17 @@ def test_native_sims_are_on_for_the_tau2_legs():
 
 def test_the_arms_use_their_own_venv():
     """The arms install tau2 pinned at TAU2_REFERENCE_SHA; the plain tau2 leg an unpinned clone.
-    Same package name, two commits."""
-    setup = CI_SETUP.read_text(encoding="utf-8")
-    head = setup.split("case \"$BENCH\" in", 1)[1].split("esac", 1)[0]
-    assert 'tau2_sierra|tau2_sierra_blackbox) VENV="$CACHE/venv-tau2-sierra"' in head, (
+    Same package name, two commits.
+
+    ci_setup.sh picks the venv generically (#514: no per-bench branch) from each benchmark's own
+    ci/benchmarks/<bench>/ci_venv declaration; the plain `tau2` leg has none, so it keeps the
+    shared venv.
+    """
+    direct = (REPO / "ci/benchmarks/tau2_sierra/ci_venv").read_text().strip()
+    blackbox = (REPO / "ci/benchmarks/tau2_sierra_blackbox/ci_venv").read_text().strip()
+    assert direct == blackbox == "venv-tau2-sierra", (
         "the arms must not share the venv the tau2 leg installs its own tau2 into")
-    assert 'VENV="$CACHE/venv"' in head, "every other bench keeps the shared venv"
+    assert not (REPO / "ci/benchmarks/tau2/ci_venv").exists(), "tau2 keeps the shared venv"
 
 
 def test_the_blackbox_arm_sets_the_upstream_model_the_proxy_calls():
