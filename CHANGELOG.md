@@ -14,9 +14,11 @@ All notable changes to cap-evolve are documented here. The format follows
   algorithm and for agent-optimize's `host.py` briefing. agent-optimize's `act.py propose` now also enforces it
   itself: a proposed candidate that touched a protected file is refused before any hypothesis/pregate check (or
   rollout) spends anything on it, the same "indecisive, not scored" discipline the deterministic loops' content-hash
-  seal already has. `finalize()` now reads the `capability_scope_violation` events of the winning candidate's
-  lineage (`capability_scope.lineage_violations`) and writes `out_of_scope_files` + `out_of_scope_warning` into
-  `final.json`; `report.md` surfaces the same warning.
+  seal already has, and `--hc2` now drops a protected-path proposal the same way. `finalize()` (and the
+  crash-recovery `complete_finalize`) now diff the winning candidate against the seed
+  (`capability_scope.lineage_violations`). They write `out_of_scope_files` + `out_of_scope_warning` into
+  `final.json`, so a reverted edit is not reported and a re-proposed one is not counted twice. `report.md` shows
+  the same warning and lists the first 10 paths, then `(+N more)`.
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told
   to read it plus the last few entries in full instead of the whole journal. The run-level `JOURNAL.md` is unchanged.

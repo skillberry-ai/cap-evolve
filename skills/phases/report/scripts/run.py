@@ -193,10 +193,12 @@ def main(argv=None) -> int:
                "held-out data.", ""]
     if out_of_scope:
         n_files = sum(o.get("n_files", 0) for o in out_of_scope)
+        paths = [f["path"] for o in out_of_scope for f in o.get("files") or []][:10]
         md += [f"> **WARNING: the winning candidate's lineage changed {n_files} file(s) outside "
                "the optimized capabilities** (logged, never undone — see `out_of_scope_files` "
                f"in `final.json`): "
-               + ", ".join(f"`{f['path']}`" for o in out_of_scope for f in o.get("files") or [])[:300]
+               + ", ".join(f"`{p}`" for p in paths)
+               + (f" (+{n_files - len(paths)} more)" if n_files > len(paths) else "")
                + ". This run is not purely the capability it reports.", ""]
     md += [
         f"- Best candidate: `{run_dir.best_id}`",
