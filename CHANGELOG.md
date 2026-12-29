@@ -8,6 +8,16 @@ All notable changes to cap-evolve are documented here. The format follows
 [0.1.0]: https://github.com/skillberry-ai/cap-evolve/releases/tag/v0.1.0
 
 ## [Unreleased]
+### Fixed
+- `examples/sierra_airline/blackbox`: `cap-evolve run` is now self-sufficient for tau2's
+  Environment Manager (`:8004`, #461) — `tau2_tailoring.install()` starts it itself, the same way
+  `run.sh`/CI's `run_suite.sh` do (same host/port, `/status` poll, ~60s timeout), when it is not
+  already reachable, and raises one clear error before any rollout if it never comes up. A
+  healthy service (CI, or a prior `run.sh`) is left alone.
+- Both `sierra_airline` arms now log a visible warning (once per process) and record the
+  resolved agent model's source (`TAU2_AGENT_MODEL` / `SPA_MODEL_NAME` / `fallback`) in each
+  rollout's metadata, instead of silently falling back to `aws/gpt-oss-120b` when
+  `TAU2_AGENT_MODEL`/`SPA_MODEL_NAME` are unset.
 ### Added
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,
   verdict, val, Δ, fixed/broke/regressed counts, headline), built from the RESULT stamps, and the optimizer is told

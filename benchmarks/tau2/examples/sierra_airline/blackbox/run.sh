@@ -5,8 +5,10 @@
 #   bash run.sh --smoke    # capevolve.smoke.yaml: task 9, 1 trial, mock optimizer
 #   bash run.sh            # capevolve.yaml: tasks 8 10 20 23 35 42 44, 5 trials, claude-code
 #
-# Starts tau2's environment service and the Skillberry store, deploys the seed once, then runs.
-# The run's preflight starts the proxy (it needs `skill_name`). Services are left running.
+# `cap-evolve run --spec ... --project ...` (step 3 below) is now self-sufficient: the adapter's
+# tailoring starts tau2's environment service itself if it is not already reachable (#461), the
+# run's preflight starts the Skillberry store + proxy (it needs `skill_name`). This script is a
+# convenience that also deploys the seed once up front. Services are left running.
 set -uo pipefail
 EX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$EX_DIR/../../../../.." && pwd)"

@@ -18,6 +18,7 @@ which is copied to the optimizer and committed. litellm reads OPENAI_API_KEY on 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import time
@@ -25,6 +26,8 @@ from datetime import datetime
 from pathlib import Path
 
 from cap_evolve import CapabilityAdapter, Rollout, Score, Task
+
+log = logging.getLogger("tau2_sierra_direct_adapter")
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -38,6 +41,8 @@ AGENT = "llm_agent"
 USER = "user_simulator"
 MAX_CONCURRENCY = 125
 FALLBACK_MODEL = "aws/gpt-oss-120b"
+
+_agent_model_warned = False  # module-level: warn once per process, not once per candidate
 
 
 def _load_dotenv() -> None:
@@ -65,12 +70,24 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 def _bare_model(env_key: str) -> str:
     m = (os.environ.get(env_key) or "").strip()
-    if not m and env_key == "TAU2_AGENT_MODEL":
-        # PROMPT.md #2b/#3b: TAU2_AGENT_MODEL is the one source; if it is unset but
-        # SPA_MODEL_NAME is set, the agent model is SPA_MODEL_NAME without `openai/`.
-        # Same rule as the blackbox arm, so both arms run the same agent model.
-        m = (os.environ.get("SPA_MODEL_NAME") or "").strip().removeprefix("openai/")
     return m or FALLBACK_MODEL
+
+
+def _resolve_agent_model() -> tuple[str, str]:
+    """(bare agent model, source). PROMPT.md #2b/#3b: TAU2_AGENT_MODEL is the one source; if it
+    is unset but SPA_MODEL_NAME is set (same rule as the blackbox arm, so both arms run the same
+    agent model), that is used instead; else FALLBACK_MODEL — logged once, since a gateway may
+    not actually serve it (#461)."""
+    for key in ("TAU2_AGENT_MODEL", "SPA_MODEL_NAME"):
+        m = (os.environ.get(key) or "").strip().removeprefix("openai/")
+        if m:
+            return m, key
+    global _agent_model_warned
+    if not _agent_model_warned:
+        log.warning("neither TAU2_AGENT_MODEL nor SPA_MODEL_NAME set — agent model falls back "
+                   "to %s", FALLBACK_MODEL)
+        _agent_model_warned = True
+    return FALLBACK_MODEL, "fallback"
 
 
 def _litellm_model(bare: str) -> str:
@@ -114,7 +131,7 @@ class Adapter(CapabilityAdapter):
         return out
 
     def runner_model(self) -> str | None:
-        return _bare_model("TAU2_AGENT_MODEL")
+        return _resolve_agent_model()[0]
 
     # ---- making a candidate live -----------------------------------------------------
 
@@ -183,10 +200,11 @@ class Adapter(CapabilityAdapter):
         save_path = self._new_results_path(native_dir)
 
         llm_args = _gateway_llm_args()
+        agent_model, agent_model_source = _resolve_agent_model()
         config = TextRunConfig(
             domain=DOMAIN,
             agent=AGENT,
-            llm_agent=_litellm_model(_bare_model("TAU2_AGENT_MODEL")),
+            llm_agent=_litellm_model(agent_model),
             llm_args_agent=dict(llm_args),
             user=USER,
             llm_user=_litellm_model(_bare_model("TAU2_USER_MODEL")),
@@ -213,7 +231,7 @@ class Adapter(CapabilityAdapter):
         for t in runnable:
             sims = sorted(grouped.get(str(t.id), []),
                           key=lambda s: (s.trial if s.trial is not None else 1 << 30))
-            rollouts = [self._to_rollout(s) for s in sims[:n_trials]]
+            rollouts = [self._to_rollout(s, agent_model, agent_model_source) for s in sims[:n_trials]]
             rollouts += [Rollout(task_id=t.id, error="omitted")
                          for _ in range(n_trials - len(rollouts))]
             out[t.id] = rollouts
@@ -232,7 +250,7 @@ class Adapter(CapabilityAdapter):
             time.sleep(0.2)
 
     @staticmethod
-    def _to_rollout(sim) -> Rollout:
+    def _to_rollout(sim, agent_model: str, agent_model_source: str) -> Rollout:
         trace = sim.model_dump(mode="json")
         output = ""
         for m in reversed(sim.messages or []):
@@ -249,7 +267,8 @@ class Adapter(CapabilityAdapter):
             trace=trace,
             cost_usd=float(sim.agent_cost or 0.0) + float(sim.user_cost or 0.0),
             error=error,
-            metadata={"trial": sim.trial, "seed": sim.seed, "termination_reason": term},
+            metadata={"trial": sim.trial, "seed": sim.seed, "termination_reason": term,
+                     "agent_model": agent_model, "agent_model_source": agent_model_source},
         )
 
     def trajectories(self, split: str, ctx=None):

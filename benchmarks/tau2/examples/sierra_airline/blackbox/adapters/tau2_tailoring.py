@@ -22,6 +22,8 @@ import inspect
 import json
 import logging
 import os
+import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -43,6 +45,65 @@ _log_lock = threading.Lock()
 _session_log: Optional[Path] = None
 _attempts: dict = {}
 _spa_base_url_fn = None          # set by install(): blackbox_env.spa_base_url
+
+# --------------------------------------------------------------------------- env service (#461)
+#
+# tau2's own EnvironmentManager (port 8004, #2b). run.sh / CI's run_suite.sh start it by hand
+# before `cap-evolve run` — a bare `cap-evolve run` found nothing there and infra-errored every
+# trial. install() (below) starts it itself, under _install_lock, so a `cap-evolve run` on this
+# example is self-sufficient while CI's already-healthy service is left alone untouched.
+
+ENV_PORT = 8004
+ENV_LOG = Path("/tmp/env_manager.log")
+_env_service_ready = False       # per-process cache: skip the health probe once confirmed once
+
+
+def _repo_root() -> Path:
+    """The cap-evolve repo root, the same way install() locates the skills dir below."""
+    skills_dir = os.environ.get("CAPEVOLVE_SKILLS_DIR")
+    if skills_dir:
+        return Path(skills_dir).resolve().parent
+    for p in Path(__file__).resolve().parents:
+        if (p / "skills").is_dir() and (p / "core").is_dir():
+            return p
+    raise RuntimeError("cannot locate the cap-evolve repo root: CAPEVOLVE_SKILLS_DIR is unset and "
+                       "no ancestor of this file has both skills/ and core/")
+
+
+def ensure_env_service(timeout: float = 60.0) -> None:
+    """Start tau2's EnvironmentManager on :8004 if nothing answers, the SAME way run.sh step 1/3
+    (and CI's run_suite.sh) do: same host/port, same /status health poll, same ~60s timeout.
+
+    No-op once this process has seen it healthy. Raises ONE clear RuntimeError — before any
+    rollout, let alone any model spend — if it never comes up; never silently continues with a
+    dead service (that produced an infra error per trial instead, #461)."""
+    global _env_service_ready
+    if _env_service_ready:
+        return
+    import blackbox_env
+
+    url = env_service_url()
+    if blackbox_env.url_reachable(url):
+        _env_service_ready = True
+        return
+    try:
+        blackbox_env.rotate_if_large(ENV_LOG)
+    except Exception as e:  # noqa: BLE001 — log rotation must never block a start
+        log.warning("could not rotate %s (continuing): %s", ENV_LOG, e)
+    env = os.environ.copy()
+    env.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    code = ("import asyncio\n"
+            "from tau2.orchestrator.environment_manager import EnvironmentManager\n"
+            f"asyncio.run(EnvironmentManager(host='127.0.0.1', port={ENV_PORT}).run())\n")
+    ENV_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(ENV_LOG, "ab") as fh:
+        subprocess.Popen([sys.executable, "-c", code], cwd=str(_repo_root()), env=env,
+                         stdout=fh, stderr=fh, start_new_session=True)
+    if not blackbox_env.wait_for_health_url(url, timeout=timeout, interval=1.0):
+        raise RuntimeError(
+            f"tau2's environment service did not come up on {url} within {timeout:.0f}s — see "
+            f"{ENV_LOG}. Run the example's run.sh (step 1/3) by hand to see the startup error.")
+    _env_service_ready = True
 
 
 # --------------------------------------------------------------------------- scope (B0)
@@ -508,6 +569,7 @@ def install(arm: str) -> None:
             sys.path.insert(0, str(scripts))
         import blackbox_env
         _spa_base_url_fn = blackbox_env.spa_base_url
+        ensure_env_service()
 
         import litellm
         if SENTINEL not in litellm.model_cost:
