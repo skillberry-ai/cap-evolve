@@ -44,8 +44,9 @@ def tailoring(monkeypatch):
 class _FakeBlackboxEnv:
     """Stands in for the real ``blackbox_env`` module: records calls, never touches the network."""
 
-    def __init__(self, healthy_from_start=False):
+    def __init__(self, healthy_from_start=False, conflict=None):
         self.healthy = healthy_from_start
+        self.conflict = conflict
         self.rotate_calls = 0
         self.reachable_checks = 0
         self.wait_calls = []
@@ -53,6 +54,9 @@ class _FakeBlackboxEnv:
     def url_reachable(self, url):
         self.reachable_checks += 1
         return self.healthy
+
+    def port_owner_conflict(self, port, markers):
+        return self.conflict
 
     def rotate_if_large(self, logfile):
         self.rotate_calls += 1
@@ -122,6 +126,33 @@ def test_raises_one_clear_error_when_it_never_comes_up(tailoring, monkeypatch, t
     with pytest.raises(RuntimeError, match="did not come up"):
         tailoring.ensure_env_service(timeout=5)
     assert tailoring._env_service_ready is False
+
+
+def test_a_stranger_on_the_port_fails_fast_without_spawning(tailoring, monkeypatch, tmp_path):
+    """Port 8004 held by something that isn't the env manager: name it, don't spawn, don't wait."""
+    fake = _FakeBlackboxEnv(healthy_from_start=False, conflict="PID 42 (nc -l 8004)")
+    monkeypatch.setitem(sys.modules, "blackbox_env", fake)
+    monkeypatch.setattr(tailoring, "ENV_LOG", tmp_path / "env_manager.log")
+    spawned = []
+    monkeypatch.setattr(tailoring.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+
+    with pytest.raises(RuntimeError, match="PID 42"):
+        tailoring.ensure_env_service(timeout=5)
+    assert spawned == [] and fake.wait_calls == []
+
+
+def test_a_failed_start_is_sticky_for_later_candidates(tailoring, monkeypatch, tmp_path):
+    """Once it failed to come up, later candidates fail at once instead of re-paying the timeout."""
+    fake = _FakeBlackboxEnv(healthy_from_start=False)
+    monkeypatch.setitem(sys.modules, "blackbox_env", fake)
+    monkeypatch.setattr(tailoring, "ENV_LOG", tmp_path / "env_manager.log")
+    spawned = []
+    monkeypatch.setattr(tailoring.subprocess, "Popen", lambda *a, **k: spawned.append(a))
+
+    for _ in range(3):
+        with pytest.raises(RuntimeError, match="did not come up"):
+            tailoring.ensure_env_service(timeout=5)
+    assert len(spawned) == 1 and len(fake.wait_calls) == 1
 
 
 def test_concurrent_rollouts_start_it_at_most_once(tailoring, monkeypatch, tmp_path):

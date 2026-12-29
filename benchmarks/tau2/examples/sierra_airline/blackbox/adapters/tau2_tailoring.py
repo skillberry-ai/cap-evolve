@@ -56,6 +56,7 @@ _spa_base_url_fn = None          # set by install(): blackbox_env.spa_base_url
 ENV_PORT = 8004
 ENV_LOG = Path("/tmp/env_manager.log")
 _env_service_ready = False       # per-process cache: skip the health probe once confirmed once
+_env_service_error: str | None = None   # sticky: a start that failed once fails fast for every later candidate
 
 
 def _repo_root() -> Path:
@@ -77,15 +78,22 @@ def ensure_env_service(timeout: float = 60.0) -> None:
     No-op once this process has seen it healthy. Raises ONE clear RuntimeError — before any
     rollout, let alone any model spend — if it never comes up; never silently continues with a
     dead service (that produced an infra error per trial instead, #461)."""
-    global _env_service_ready
+    global _env_service_ready, _env_service_error
     if _env_service_ready:
         return
+    if _env_service_error:
+        raise RuntimeError(_env_service_error)
     import blackbox_env
 
     url = env_service_url()
     if blackbox_env.url_reachable(url):
         _env_service_ready = True
         return
+    conflict = blackbox_env.port_owner_conflict(str(ENV_PORT), ("EnvironmentManager",))
+    if conflict:
+        _env_service_error = (f"port {ENV_PORT} is held by {conflict}, which is not tau2's "
+                              f"EnvironmentManager and does not answer {url}; stop it and retry.")
+        raise RuntimeError(_env_service_error)
     try:
         blackbox_env.rotate_if_large(ENV_LOG)
     except Exception as e:  # noqa: BLE001 — log rotation must never block a start
@@ -100,9 +108,10 @@ def ensure_env_service(timeout: float = 60.0) -> None:
         subprocess.Popen([sys.executable, "-c", code], cwd=str(_repo_root()), env=env,
                          stdout=fh, stderr=fh, start_new_session=True)
     if not blackbox_env.wait_for_health_url(url, timeout=timeout, interval=1.0):
-        raise RuntimeError(
+        _env_service_error = (
             f"tau2's environment service did not come up on {url} within {timeout:.0f}s — see "
             f"{ENV_LOG}. Run the example's run.sh (step 1/3) by hand to see the startup error.")
+        raise RuntimeError(_env_service_error)
     _env_service_ready = True
 
 
