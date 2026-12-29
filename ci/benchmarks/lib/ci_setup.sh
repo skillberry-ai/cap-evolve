@@ -22,7 +22,20 @@ REPO="$(cd "$LIB_DIR/../../.." && pwd)"
 # No file -> the shared `venv` every benchmark gets by default.
 VENV_DECL="$REPO/ci/benchmarks/$BENCH/ci_venv"
 if [ -s "$VENV_DECL" ]; then
-  VENV="$CACHE/$(tr -d '[:space:]' < "$VENV_DECL")"
+  IFS= read -r VENV_KEY < "$VENV_DECL" || true  # first line, trailing newline stripped, nothing else touched
+  # Only safe relative segments: no leading "/" (absolute), no ".." segment (escapes $CACHE),
+  # and nothing a shell/path would treat specially (spaces, ";", etc.) — this value lands
+  # straight in a path on the self-hosted runner.
+  case "$VENV_KEY" in
+    /*|*/../*|../*|*/..|..)
+      echo "::error:: $VENV_DECL: '$VENV_KEY' is not a safe relative path (no '..', no leading '/')"
+      exit 1 ;;
+  esac
+  if ! printf '%s' "$VENV_KEY" | grep -qE '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'; then
+    echo "::error:: $VENV_DECL: '$VENV_KEY' has characters outside [A-Za-z0-9._-] and '/'"
+    exit 1
+  fi
+  VENV="$CACHE/$VENV_KEY"
 else
   VENV="$CACHE/venv"
 fi
