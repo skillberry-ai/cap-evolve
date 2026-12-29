@@ -1607,9 +1607,12 @@ def _optimizer_failure_detail(proc: "subprocess.CompletedProcess") -> str:
 # ---- one propose -> gate step ---------------------------------------------
 
 #: Spec keys (via ``gate_kwargs``) that configure MEASUREMENT rather than ``gate.decide``; popped
-#: before the rest reach ``decide``. All default to today's behaviour.
+#: before the rest reach ``decide``.
 #:   gate_footprint        bool|None  None = engine default (footprint masking on)
-#:   gate_coverage         "candidate" (default: candidate's own n_scored/n_tasks) | "joint"
+#:   gate_coverage         "candidate" (candidate's own n_scored/n_tasks) | "joint" (default, issue #758:
+#:                         the fraction of tasks with a VALID PAIRED comparison — a candidate whose own
+#:                         marginal coverage looks fine can still be accepted off a small paired subset
+#:                         when its errors and the parent's errors fall on different tasks)
 #:   errored_trial_policy  "drop" (default) | "fail" (see ``evaluate_candidate``)
 PAPER_SWITCH_KEYS = ("gate_footprint", "gate_coverage", "errored_trial_policy")
 
@@ -1617,7 +1620,7 @@ PAPER_SWITCH_KEYS = ("gate_footprint", "gate_coverage", "errored_trial_policy")
 def pop_paper_switches(gate_kwargs: dict) -> dict:
     """Remove the measurement switches from ``gate_kwargs`` (in place) and return them validated."""
     fp = gate_kwargs.pop("gate_footprint", None)
-    cov = gate_kwargs.pop("gate_coverage", None) or "candidate"
+    cov = gate_kwargs.pop("gate_coverage", None) or "joint"
     pol = gate_kwargs.pop("errored_trial_policy", None)     # None = env / default (resolve_errored_policy)
     if cov not in ("candidate", "joint"):
         raise ValueError(f"gate_coverage must be 'candidate' or 'joint', got {cov!r}")
@@ -2120,6 +2123,16 @@ def retry_missing(adapter, run_dir: RunDir, result: SplitResult, *, candidate_di
     return result
 
 
+def _planned_and_jointly_valid(current_val: SplitResult, cand_val: SplitResult, planned=None):
+    """``(planned_ids, jointly_valid_ids)`` — the shared piece behind ``joint_coverage`` and
+    ``n_dropped_pairs``, so the two can never disagree on what counts as a dropped pair."""
+    cur = {pt.get("task_id"): pt for pt in (current_val.per_task or [])}
+    cand = {pt.get("task_id"): pt for pt in (cand_val.per_task or [])}
+    ids = set(map(str, planned)) if planned is not None else {str(t) for t in (*cur, *cand)}
+    both = {str(t) for t in cand if t in cur and has_valid_trials(cand[t]) and has_valid_trials(cur[t])}
+    return ids, both & ids
+
+
 def joint_coverage(current_val: SplitResult, cand_val: SplitResult, planned=None) -> float:
     """Fraction of the PLANNED tasks that are valid on BOTH sides (the tasks a paired test can use).
 
@@ -2127,13 +2140,19 @@ def joint_coverage(current_val: SplitResult, cand_val: SplitResult, planned=None
     ``SplitResult.coverage`` (one side's n_scored/n_tasks) this cannot read 0.7 and 0.7 as healthy
     when the two sides' valid sets barely overlap.
     """
-    cur = {pt.get("task_id"): pt for pt in (current_val.per_task or [])}
-    cand = {pt.get("task_id"): pt for pt in (cand_val.per_task or [])}
-    ids = set(map(str, planned)) if planned is not None else {str(t) for t in (*cur, *cand)}
+    ids, both = _planned_and_jointly_valid(current_val, cand_val, planned)
     if not ids:
         return 1.0
-    both = {str(t) for t in cand if t in cur and has_valid_trials(cand[t]) and has_valid_trials(cur[t])}
-    return len(both & ids) / len(ids)
+    return len(both) / len(ids)
+
+
+def n_dropped_pairs(current_val: SplitResult, cand_val: SplitResult, planned=None) -> int:
+    """How many of the PLANNED tasks have no valid paired comparison (issue #758) — the
+    complement of ``joint_coverage``, as a count rather than a fraction, so a step/gate
+    record can report "N pairs dropped" directly instead of making a reader back it out
+    of a rounded percentage."""
+    ids, both = _planned_and_jointly_valid(current_val, cand_val, planned)
+    return len(ids) - len(both)
 
 
 def _apply_tipping(adapter, run_dir: RunDir, workdir: Path, cid: str, current_val: SplitResult,
@@ -2183,9 +2202,11 @@ def _apply_tipping(adapter, run_dir: RunDir, workdir: Path, cid: str, current_va
 
 def gate_statistics(current_val: SplitResult, cand_val: SplitResult, fp=None, se_floor: float = 0.0,
                     planned=None) -> dict:
-    """``delta_full`` (unmasked) and ``delta_masked`` (what the gate saw), their SEs, joint coverage."""
+    """``delta_full`` (unmasked) and ``delta_masked`` (what the gate saw), their SEs, joint coverage,
+    and ``n_dropped_pairs`` (issue #758) — how many planned tasks had no valid pair on both sides."""
     from .gate import _paired_mean_se
     out = {"joint_coverage": round(joint_coverage(current_val, cand_val, planned), 6),
+           "n_dropped_pairs": n_dropped_pairs(current_val, cand_val, planned),
            "delta_full": None, "delta_masked": None, "se_full": None, "se_masked": None}
     full = _paired_deltas(current_val, cand_val, footprint=None)
     if full:

@@ -133,9 +133,16 @@ def main(argv=None) -> int:
     pooled = pool_split_results(existing, new_result)
 
     deltas = harness._paired_deltas(cur, pooled)
+    # Issue #758 (D04): gate on the JOINT paired coverage against the frozen val split, not
+    # `pooled.coverage` (the candidate's own marginal n_scored/n_tasks) -- the parent and the
+    # pooled candidate can each look well covered while sharing a valid pair on far less of the
+    # split, if their errors land on different tasks.
+    planned = harness.planned_val_ids(run_dir)
+    jcov = harness.joint_coverage(cur, pooled, planned)
+    n_dropped = harness.n_dropped_pairs(cur, pooled, planned)
     d = decide(cur.reward, pooled.reward, split="val", mode="paired", k_se=args.k_se,
                candidate_stderr=pooled.stderr, current_stderr=cur.stderr,
-               paired_deltas=deltas, coverage=pooled.coverage, run_dir=run_dir)
+               paired_deltas=deltas, coverage=jcov, run_dir=run_dir)
     verdict = "indecisive" if d.indecisive else ("accept" if d.accept else "reject")
 
     # Merge the new trials onto the candidate's OWN tag now that the pooled numbers are
@@ -153,7 +160,8 @@ def main(argv=None) -> int:
 
     run_dir.log_event("provisional_grow", candidate=args.candidate, growth_round=args.growth_round,
                       add_trials=args.add_trials, pooled_n=len(deltas or []),
-                      pooled_val=pooled.reward, verdict=verdict, recommendation=recommendation)
+                      pooled_val=pooled.reward, verdict=verdict, recommendation=recommendation,
+                      joint_coverage=round(jcov, 6), n_dropped_pairs=n_dropped)
 
     # Persist the POOLED gate row in the same `work/<table>.json` shape `round.py` writes,
     # because `commit.py` reads such a table to recover the verdict (`_gate_row`, newest mtime)
@@ -188,6 +196,8 @@ def main(argv=None) -> int:
         "pooled": {"reward": pooled.reward, "stderr": pooled.stderr, "n_tasks": pooled.n_tasks},
         "gate": d.to_dict(),
         "paired_n": len(deltas or []),
+        "joint_coverage": round(jcov, 6),
+        "n_dropped_pairs": n_dropped,
         "verdict": verdict,
         "recommendation": recommendation,
         "next": ("scripts/commit.py --decision accept" if recommendation == "promote" else

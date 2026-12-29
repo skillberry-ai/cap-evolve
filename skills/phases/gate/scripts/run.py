@@ -51,13 +51,15 @@ def main(argv=None) -> int:
     kw: dict = {}
     current, candidate = args.current, args.candidate
     cur_se, cand_se = args.current_stderr, args.candidate_stderr
+    n_dropped = None
 
     tags = (args.run_dir, args.current_tag, args.candidate_tag)
     if any(tags):
         if not all(tags):
             p.error("rollout mode needs --run-dir AND --current-tag AND --candidate-tag")
         from cap_evolve import RunDir
-        from cap_evolve.harness import _paired_deltas, split_result_from_rollouts
+        from cap_evolve.harness import (_paired_deltas, joint_coverage, n_dropped_pairs,
+                                        planned_val_ids, split_result_from_rollouts)
         rd = RunDir.open(args.run_dir)
         cur = split_result_from_rollouts(rd, args.current_tag, "val")
         cand = split_result_from_rollouts(rd, args.candidate_tag, "val")
@@ -65,7 +67,13 @@ def main(argv=None) -> int:
         # number silently disagree with the deltas computed from the same files.
         current, cur_se = cur.reward, cur.stderr
         candidate, cand_se = cand.reward, cand.stderr
-        kw["coverage"] = cand.coverage
+        # Issue #758 (D04): both SplitResults are already in hand here, so gate on the JOINT
+        # paired coverage against the frozen val split, not `cand.coverage` (the candidate's
+        # own marginal n_scored/n_tasks) -- the two sides can each look well covered while
+        # sharing a valid pair on far less of the split, if their errors land on different tasks.
+        planned = planned_val_ids(rd)
+        n_dropped = n_dropped_pairs(cur, cand, planned)
+        kw["coverage"] = joint_coverage(cur, cand, planned)
         kw["run_dir"] = rd
         deltas = _paired_deltas(cur, cand)
         if deltas:
@@ -96,6 +104,8 @@ def main(argv=None) -> int:
     # `significant` would imply the decision used pairing when decide() ignored it.
     if args.mode == "paired" and "paired_deltas" in kw:
         out["paired_n"] = len(kw["paired_deltas"])
+    if n_dropped is not None:
+        out["n_dropped_pairs"] = n_dropped
     print(json.dumps(out, indent=2))
     return 0
 

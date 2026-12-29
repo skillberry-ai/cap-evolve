@@ -1,9 +1,15 @@
 """Paper-mode measurement switches (#755 footprint, #758 coverage/errored trials, #759 confirmation).
 
-Each switch is OPT-IN and the default behaviour is unchanged; these tests pin both halves:
+``gate_footprint`` and ``errored_trial_policy`` are OPT-IN, default behaviour unchanged; these tests
+pin both halves: the DEFAULT still masks / still drops / still pools (so main's results stay
+reproducible), and the new key changes exactly that behaviour and is recorded on the step.
 
-  * the DEFAULT still masks / still drops / still pools (so main's results stay reproducible), and
-  * the new key changes exactly that behaviour and is recorded on the step.
+``gate_coverage`` is the one exception (issue #758, D04): gating on the CANDIDATE's own marginal
+coverage let a candidate that errors on tasks the parent passes get accepted off a small paired
+subset — marginals 0.7/0.7, joint paired coverage 0.4, accepted. The default is now ``"joint"``;
+``"candidate"`` (the old, unsafe default) is still available as an explicit opt-out. Joint coverage
+is never HIGHER than the candidate's own marginal coverage over the same denominator, so this is
+strictly more conservative: it can turn an old accept/reject into ``indecisive``, never the reverse.
 
 Reproductions r1 (footprint masking accepts a net-negative candidate) and r2 (candidate crashes and
 marginal-only coverage) come from an offline audit of recorded runs.
@@ -188,16 +194,20 @@ def test_joint_coverage_helper_sees_what_marginals_hide(tmp_path):
     assert harness.joint_coverage(base, cv) == pytest.approx(12 / 30)
 
 
-def test_default_coverage_is_candidate_marginal_but_joint_is_indecisive(tmp_path):
+def test_default_coverage_is_now_joint_so_the_d04_repro_is_indecisive(tmp_path):
+    """Issue #758 (D04): marginals 0.70/0.70, joint paired coverage 12/30=0.40 — the DEFAULT must
+    now refuse to judge (this used to read ``indecisive=False`` with min_coverage=0.6 unchanged,
+    which is exactly the audited bug). ``gate_coverage: candidate`` still reproduces the old,
+    unsafe marginal-only reading as an explicit opt-out."""
     seed, cand = _disjoint_missing(tmp_path)
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
-    _, step = _step(tmp_path / "a", seed, cand, gate_kwargs={"gate_footprint": False})
-    assert step["decision"]["indecisive"] is False
-    run_dir, step = _step(tmp_path / "b", seed, cand,
-                          gate_kwargs={"gate_footprint": False, "gate_coverage": "joint"})
+    run_dir, step = _step(tmp_path / "a", seed, cand, gate_kwargs={"gate_footprint": False})
     assert step["decision"]["indecisive"] is True and step["accepted"] is False
     assert _step_event(run_dir)["joint_coverage"] == pytest.approx(12 / 30, abs=1e-5)
+    _, step = _step(tmp_path / "b", seed, cand,
+                    gate_kwargs={"gate_footprint": False, "gate_coverage": "candidate"})
+    assert step["decision"]["indecisive"] is False
 
 
 def test_min_coverage_reaches_decide(tmp_path):

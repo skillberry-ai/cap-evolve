@@ -8,9 +8,17 @@ rollout files exist for a tag, so a subset-evaluated candidate's own ``coverage`
 1.0 (every task it measured, it measured) — invisible to ``gate.decide``'s low-coverage
 guard, which compares coverage against nothing but itself.
 
-``gate_check._frozen_coverage`` fixes this by measuring coverage against the run's actual
-frozen val split instead, so the guard can see a subset for what it is regardless of why
-it exists (a deliberate ``--ids``, or a half-finished eval).
+``gate_check.py`` fixes this by measuring coverage against the run's actual frozen val
+split instead of each side's own ``SplitResult.coverage``, so the guard can see a subset
+for what it is regardless of why it exists (a deliberate ``--ids``, or a half-finished
+eval) — see ``_run_gate``'s callers below for that half.
+
+The second half (issue #758, D04) is the JOINT half: even against the frozen split, a
+candidate and a reference can each read 70% covered while their valid tasks barely
+overlap — their errors land on DIFFERENT tasks. ``min(candidate_frozen_cov,
+current_frozen_cov)`` cannot see that; ``test_disjoint_errors_read_as_indecisive_even_
+though_each_side_looks_covered`` below pins that ``gate_check.py`` now computes the JOINT
+fraction (``harness.joint_coverage``), not that min.
 """
 
 from __future__ import annotations
@@ -19,6 +27,8 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "skills" / "algorithms" / "agent-optimize" / "scripts" / "gate_check.py"
@@ -130,3 +140,73 @@ def test_full_val_candidate_is_unaffected(tmp_path, capsys):
     assert out["candidate"]["missing_from_frozen_val"] == []
     assert out["gate"]["indecisive"] is False
     assert out["gate"]["accept"] is True, out["gate"]
+
+
+# ---- #758 / D04: joint (not marginal) coverage against the frozen split -------------------
+
+class _ErrAdapter:
+    """30 tasks, every one scored 1.0 unless the candidate's ``cfg.json`` lists it under
+    ``err``, in which case ``run_target`` returns an errored (infra-style) ``Rollout`` —
+    missing data, same shape as a 429 or an agent-setup timeout."""
+
+    IDS = [f"t{i:02d}" for i in range(30)]
+
+    def tasks(self, split):
+        from cap_evolve import Task
+        return [Task(id=t) for t in self.IDS]
+
+    def run_target(self, task, ctx, *, seed=0):
+        from cap_evolve import Rollout
+        cfg = json.loads((Path(ctx) / "cfg.json").read_text())
+        if task.id in cfg.get("err", []):
+            return Rollout(task_id=task.id, error="429 from registry")
+        return Rollout(task_id=task.id, output="pass")
+
+    def score(self, task, rollout):
+        from cap_evolve import Score
+        return Score(task_id=task.id, reward=1.0, trial_rewards=[1.0])
+
+    def apply(self, candidate_dir, edits=None):
+        return None
+
+
+def test_disjoint_errors_read_as_indecisive_even_though_each_side_looks_covered(tmp_path, capsys):
+    """Issue #758 (D04) acceptance test: marginals 0.70/0.70, joint paired coverage 12/30=0.40
+    over the frozen val split -- the gate must refuse to judge, not read each side's own 70%
+    as healthy."""
+    from cap_evolve import RunDir, harness
+    from cap_evolve.splits import Splits
+
+    adapter = _ErrAdapter()
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="joint")
+    run_dir.write_splits(Splits(train=[], val=list(adapter.IDS), test=[], seed=0))
+
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    (seed / "cfg.json").write_text(json.dumps({"err": adapter.IDS[:9]}))      # coverage 21/30 = 0.70
+    run_dir.snapshot("seed", seed)
+    run_dir.set_best("seed")
+    base = harness.evaluate_candidate(adapter, run_dir.candidate_dir("seed"), run_dir=run_dir,
+                                      split="val", tag="seed")
+
+    cand = tmp_path / "cand"
+    cand.mkdir()
+    (cand / "cfg.json").write_text(json.dumps({"err": adapter.IDS[21:]}))     # coverage 21/30 = 0.70, DISJOINT
+    run_dir.snapshot("cand1", cand)
+    cv = harness.evaluate_candidate(adapter, run_dir.candidate_dir("cand1"), run_dir=run_dir,
+                                    split="val", tag="cand1")
+    assert base.coverage == pytest.approx(0.7) and cv.coverage == pytest.approx(0.7)
+    assert harness.joint_coverage(base, cv) == pytest.approx(12 / 30)
+
+    gc, args = _run_gate(run_dir)
+    rc = gc.main(args)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+
+    assert out["candidate"]["coverage"] == pytest.approx(0.7), (
+        "sanity: each side's OWN marginal coverage looks fine -- that is the blind spot")
+    assert out["candidate"]["coverage_of_frozen_val"] == pytest.approx(12 / 30, abs=1e-6), out["candidate"]
+    assert out["n_dropped_pairs"] == 18
+    assert out["gate"]["indecisive"] is True
+    assert out["gate"]["accept"] is False
+    assert out["verdict"] == "indecisive"

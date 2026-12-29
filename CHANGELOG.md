@@ -111,6 +111,32 @@ All notable changes to cap-evolve are documented here. The format follows
 - Kept from #880: the diversity gate compares ADDED lines, a P2 job gets one in-thread retry, tau2 native-sim result files are named by
   process, thread and a random suffix.
 ### Fixed
+- **Gate coverage is now joint, not marginal (#758, D04):** the acceptance gate's `min_coverage` floor
+  was checked against the CANDIDATE's own marginal coverage (`gate_coverage` default `"candidate"`), so
+  a candidate that errors on tasks the parent passed could clear the floor off a small paired subset —
+  marginals 0.70/0.70 both pass the 0.6 default while the joint paired coverage (tasks with a valid
+  measurement on BOTH sides) was only 0.40, and the step was decided, not refused. `gate_coverage`
+  now defaults to `"joint"` (`harness.pop_paper_switches`, `gepa.py`); the old marginal reading is still
+  available as an explicit `gate_coverage: "candidate"` opt-out. `gate_check.py`'s `coverage_of_frozen_val`
+  (used by the agent-optimize accept gate) is computed the same way, via `harness.joint_coverage`, instead
+  of `min()` of each side's own frozen coverage. Joint coverage is never higher than either side's marginal
+  coverage over the same denominator, so this can only turn an old accept/reject into `indecisive`, never
+  the reverse. The step/gate record now also reports `n_dropped_pairs` (`harness.gate_statistics`,
+  `gate_check.py`'s JSON output) — how many planned val tasks had no valid paired comparison — so a dropped
+  pair is visible on the record instead of only showing up as a smaller `paired_n`. `gate.DEFAULT_MIN_COVERAGE`
+  is the one named constant behind both of `gate.decide`/`gate._verdict`'s `min_coverage=0.6` defaults, still
+  overridable per run via the existing `gate_min_coverage` spec key. Not addressed here (needs an owner
+  decision, changes the adapter contract for every benchmark): scoring a non-infrastructure exception as
+  reward 0 / tagging it `error_kind: infra` vs `candidate` by default — `adapter.py`'s contract that `Rollout.error`
+  is for infrastructure failures only is unchanged.
+- **Remaining #758/D04 callers closed:** `grow.py` (re-gating a provisional candidate at the pooled n),
+  `skills/phases/gate/scripts/run.py` (rollout mode), and `measure.py` (the final seed-vs-best report) all
+  still passed the candidate's/pooled's own marginal coverage to `gate.decide`. All three now gate on
+  `harness.joint_coverage` against the run's planned/frozen val ids and report `n_dropped_pairs`
+  alongside the verdict, the same discipline `run_step`/`gepa.py`/`gate_check.py` already had.
+  `gate_check.py`'s own `planned=frozen_ids or None` additionally stopped falling back to the union of
+  attempted ids when the frozen split was empty — `joint_coverage`/`n_dropped_pairs` already read an empty
+  `planned` correctly, so `frozen_ids` is passed as-is.
 - tau2 feedback reports an ACTION check as a defect only when ACTION is in the trial's `reward_basis`. At the
   pinned tau2 every airline task is scored on DB + COMMUNICATE, and the ACTION check compares arguments exactly, so
   it also fails on harmless extra keys (`origin` on a flight, `type` on a payment). In all four tau2 adapters
