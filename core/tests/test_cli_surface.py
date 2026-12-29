@@ -739,6 +739,47 @@ def test_good_spec_numbers_still_pass(tmp_path):
     assert numeric_spec_errors({"max_iterations": 2.5})[0]["key"] == "max_iterations"
 
 
+def test_doctor_budget_matches_the_default_run_actually_uses(tmp_path):
+    """#1090: an absent max_iterations must not make doctor warn "no cap set" when
+    `run` (and `estimate`) will actually cap the run at the shared default (10)."""
+    from cap_evolve.cli import _doctor_checks
+    from cap_evolve.specfile import DEFAULT_MAX_ITERATIONS
+    proj = _project(tmp_path, "p", "deterministic")
+    spec = proj / "capevolve.yaml"
+    text = spec.read_text(encoding="utf-8").replace("max_iterations: 3\n", "")
+    assert "max_iterations" not in text
+    spec.write_text(text, encoding="utf-8")
+
+    budget = [r for r in _doctor_checks(proj) if r["name"] == "budget"]
+    assert budget, "no budget row"
+    assert budget[0]["status"] == "ok", budget[0]
+    assert str(DEFAULT_MAX_ITERATIONS) in budget[0]["detail"]
+
+    rc, out, _err = _run("estimate", "--project", str(proj))
+    assert rc == 0
+    assert json.loads(out)["spec_summary"]["max_iterations"] == DEFAULT_MAX_ITERATIONS
+
+    rc, out, _err = _run("run", "--project", str(proj), "--plan-only")
+    assert rc == 0
+    assert json.loads(out)["budget"]["max_iterations"] == DEFAULT_MAX_ITERATIONS
+
+
+def test_no_stray_max_iterations_default_outside_the_shared_constant():
+    """#1090 drift guard: every ``spec.get("max_iterations", N)`` in core/ and skills/
+    must read the shared default, not a private literal copy of it (that's exactly how
+    doctor and run disagreed before)."""
+    pattern = re.compile(r'get\(\s*["\']max_iterations["\']\s*,\s*[0-9]')
+    hits = []
+    for base in (REPO / "core", REPO / "skills"):
+        for path in base.rglob("*.py"):
+            if "/tests/" in path.as_posix() or path.name.startswith("test_"):
+                continue
+            for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if pattern.search(line):
+                    hits.append(f"{path}:{i}: {line.strip()}")
+    assert not hits, "hardcoded max_iterations default, use specfile.DEFAULT_MAX_ITERATIONS:\n" + "\n".join(hits)
+
+
 def test_init_finds_the_packaged_template_without_a_clone(tmp_path, monkeypatch):
     import shutil
     from cap_evolve import cli as cli_mod

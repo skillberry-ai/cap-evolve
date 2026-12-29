@@ -125,6 +125,11 @@ All notable changes to cap-evolve are documented here. The format follows
   and constraints) as a delimited section of the job prompt, as the hill-climb path and the agent host already
   did; template placeholders are dropped and the section is capped at 6 KiB. `ao_project_instructions: false`
   turns it off.
+- `doctor` warned "no cap set" on a spec with no `max_iterations`, even though `run` and `estimate` actually
+  cap such a run at 10 iterations (#1090). `run`, `estimate`, `doctor`, the `agent-optimize` host and
+  `orchestrate`'s plan now all read that default from one constant, `specfile.DEFAULT_MAX_ITERATIONS`, instead
+  of private literal copies (`doctor`'s own 0, `run`'s 10, the agent-optimize host's own 10,
+  `Budget.from_dict`'s unrelated 20 — the state-dict fallback for a run with no spec at all, left as is).
 ### Added
 - **HC-2/AO-2 gain fixes (search-time diagnosis)**: `hc2_broad_slot` (one proposal per round sees the failing
   traces of ALL clusters), `hc2_cross_traces` (cluster slots also see traces of the other clusters; the
