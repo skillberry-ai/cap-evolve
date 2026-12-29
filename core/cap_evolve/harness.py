@@ -478,14 +478,9 @@ def evaluate_candidate(
 
     Raises ``rundir.BudgetExhausted`` BEFORE any rollout when the reservation does not fit; a failed
     evaluation refunds it; a successful one converts it into spend atomically."""
-    if split == "test" and not _finalize:
-        raise TestSealError(
-            "evaluate_candidate(split='test') may only be called by finalize: the held-out set "
-            "must be observed through finalize's sealed path, never read out of band. Call "
-            "harness.finalize(...) instead.")
     kw = dict(run_dir=run_dir, split=split, n_trials=n_trials, ks=ks, tag=tag, base_seed=base_seed,
               workers=workers, ids=ids, trial_offset=trial_offset, fixed_seeds=fixed_seeds,
-              errored_policy=errored_policy)
+              errored_policy=errored_policy, _finalize=_finalize)
     if split == "test" or not resolve_budget_reserve(budget_reserve, run_dir):
         return _evaluate_candidate(adapter, candidate_dir, **kw)
     tasks = _tasks_for(adapter, run_dir, split)
@@ -525,6 +520,7 @@ def _evaluate_candidate(
     errored_policy: str | None = None,
     _reservation: str | None = None,
     _probe: dict | None = None,
+    _finalize: bool = False,
 ) -> SplitResult:
     """Run + score a candidate on a split with multi-trial honesty.
 
@@ -578,6 +574,13 @@ def _evaluate_candidate(
     attribute = gatecfg.GateConfig.for_run(run_dir).fault_attribution
     n_reclassified = 0      # candidate-attributed errors counted as 0.0 (policy=fail)
     if split == "test":
+        # The guard sits where the seal is reserved, so no route (public or private) scores test
+        # outside finalize (#361).
+        if not _finalize:
+            raise TestSealError(
+                "evaluate_candidate(split='test') may only be called by finalize: the held-out set "
+                "must be observed through finalize's sealed path, never read out of band. Call "
+                "harness.finalize(...) instead.")
         run_dir.reserve_test()  # raises TestSealError on reuse; does NOT burn the seal yet
 
     if base_seed is None:

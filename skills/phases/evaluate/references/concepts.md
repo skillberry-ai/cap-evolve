@@ -113,11 +113,11 @@ Not only in prose: `scripts/run.py` declares `--split` with
 `choices=["train", "val"]`, so `--split test` exits 2 with
 `invalid choice: 'test'`. That is this one entrypoint, not the guarantee itself —
 the guarantee is core-owned: `harness.evaluate_candidate` refuses `split="test"`
-outright (raises `TestSealError`) unless the caller passes the private
-`_finalize=True` that only `harness.finalize` passes (#361). Reserving the seal
+outright (raises `TestSealError`) unless the caller is `harness.finalize`
+itself (#361). Reserving the seal
 (`splits.check_test_unused`) and the retry guard (`rundir.begin_test_attempt`)
 still apply on top of that for finalize's own path. Do not widen those choices,
-and do not add a public way to pass `_finalize`.
+and do not add a public way to score test.
 
 ## Sources
 - τ-bench (Yao, Shinn, Razavi, Narasimhan, 2024) — pass^k reliability; the
