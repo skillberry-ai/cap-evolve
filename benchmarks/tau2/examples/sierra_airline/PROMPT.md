@@ -293,7 +293,9 @@ Here is everything intake needs:
 - the env service — tau2's OWN `EnvironmentManager`
                 (vendor/tau2-bench/src/tau2/orchestrator/environment_manager.py), UNMODIFIED. Only
                 the launcher is ours. It holds one airline environment per `env_id` and records
-                every tool call made on it.
+                every tool call made on it. The tailoring module's `install()` (#2c) now starts it
+                itself the same way, so `cap-evolve run` is self-sufficient (#461); starting it by
+                hand here is still useful to see a bad startup directly, and is what run.sh/CI do.
 - start it:     port 8004, from the project venv:
                   LITELLM_LOCAL_MODEL_COST_MAP=True nohup .venv/bin/python -c "import asyncio; from tau2.orchestrator.environment_manager import EnvironmentManager; asyncio.run(EnvironmentManager(host='127.0.0.1', port=8004).run())" > /tmp/env_manager.log 2>&1 &
                 (ONE line: an indented `-c` body is a Python IndentationError.)

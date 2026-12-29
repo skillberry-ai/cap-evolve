@@ -14,6 +14,7 @@ beside this file. Contract: core/cap_evolve/adapter.py + docs/ADAPTER_CONTRACT.m
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import uuid
@@ -22,6 +23,8 @@ import time
 from pathlib import Path
 
 from cap_evolve import CapabilityAdapter, Rollout, Score, Task
+
+log = logging.getLogger("tau2_sierra_blackbox_adapter")
 
 SKILL_NAME = "my_skill"
 FROZEN_TAG = "tau2_airline_primitives"
@@ -32,6 +35,8 @@ FALLBACK_MODEL = "aws/gpt-oss-120b"
 _HERE = Path(__file__).resolve()
 PROJECT_DIR = _HERE.parents[1]
 PRIMITIVES = PROJECT_DIR / "seed_capability" / "primitive_tools" / "functions.py"
+
+_agent_model_warned = False  # module-level: warn once per process, not once per candidate
 
 
 def _load_dotenv() -> None:
@@ -97,12 +102,26 @@ class Adapter(CapabilityAdapter):
         self._tau2_tasks = None
         self._apply_error: str | None = "apply() has not run for this candidate"
         self._last_dir: Path | None = None
+        self._agent_model: str = FALLBACK_MODEL
+        self._agent_model_source: str = "fallback"
 
     # ------------------------------------------------------------------ models (#3b)
+    def _resolve_agent_model(self) -> tuple[str, str]:
+        """(bare GATEWAY agent model, source). TAU2_AGENT_MODEL is the one source; else
+        SPA_MODEL_NAME; else FALLBACK_MODEL — logged once, since a gateway may not serve it (#461)."""
+        for key in ("TAU2_AGENT_MODEL", "SPA_MODEL_NAME"):
+            v = os.environ.get(key)
+            if v:
+                return _bare(v), key
+        global _agent_model_warned
+        if not _agent_model_warned:
+            log.warning("neither TAU2_AGENT_MODEL nor SPA_MODEL_NAME set — agent model falls "
+                       "back to %s", FALLBACK_MODEL)
+            _agent_model_warned = True
+        return _bare(FALLBACK_MODEL), "fallback"
+
     def agent_model(self) -> str:
-        """The GATEWAY agent model, bare. TAU2_AGENT_MODEL is the one source; else SPA_MODEL_NAME."""
-        m = os.environ.get("TAU2_AGENT_MODEL") or os.environ.get("SPA_MODEL_NAME") or FALLBACK_MODEL
-        return _bare(m)
+        return self._resolve_agent_model()[0]
 
     def user_model(self) -> str:
         return _bare(os.environ.get("TAU2_USER_MODEL") or FALLBACK_MODEL)
@@ -148,7 +167,8 @@ class Adapter(CapabilityAdapter):
             if len(protect.present_names()) < N_PRIMITIVES:
                 bb.import_standalone_tools(str(PRIMITIVES), tags=(FROZEN_TAG,))
             bb.reset_store_to_skill(skill_dir, SKILL_NAME, protect)
-            bb.restart_spa(SKILL_NAME, SPA_MODEL_NAME=_route(self.agent_model()))
+            self._agent_model, self._agent_model_source = self._resolve_agent_model()
+            bb.restart_spa(SKILL_NAME, SPA_MODEL_NAME=_route(self._agent_model))
         except Exception as e:  # noqa: BLE001 — a failed deploy errors the candidate, never the run
             self._apply_error = f"{type(e).__name__}: {e}"
 
@@ -223,8 +243,7 @@ class Adapter(CapabilityAdapter):
                          else Rollout(task_id=t.id, error="omitted") for k in range(n_trials)]
         return out
 
-    @staticmethod
-    def _to_rollout(sim) -> Rollout:
+    def _to_rollout(self, sim) -> Rollout:
         output = ""
         for m in reversed(sim.messages or []):
             if getattr(m, "role", None) == "assistant" and getattr(m, "content", None):
@@ -237,7 +256,9 @@ class Adapter(CapabilityAdapter):
         return Rollout(task_id=str(sim.task_id), output=output,
                        trace=sim.model_dump(mode="json"),
                        cost_usd=float(sim.agent_cost or 0) + float(sim.user_cost or 0),
-                       error=error)
+                       error=error,
+                       metadata={"agent_model": self._agent_model,
+                                "agent_model_source": self._agent_model_source})
 
     def trajectories(self, split: str, ctx=None):
         return self._last_dir
