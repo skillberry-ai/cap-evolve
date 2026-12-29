@@ -150,6 +150,9 @@ def main(argv=None) -> int:
         summary["test_rescore_override"] = override
     if reuse_count > 0:
         summary["test_reuse_count"] = reuse_count
+    out_of_scope = final.get("out_of_scope_files") or []
+    if out_of_scope:
+        summary["out_of_scope_files"] = out_of_scope
 
     # pass^k for k > n_trials is UNDEFINED, so aggregate_scores omits it (see
     # loop.aggregate_scores) — never 0.0, which would read as "0% reliable" instead
@@ -188,6 +191,15 @@ def main(argv=None) -> int:
         md += [f"> **WARNING: this test split was already scored by {reuse_count} other "
                f"run(s){_names}.** The test number below is not a first, clean look at "
                "held-out data.", ""]
+    if out_of_scope:
+        n_files = sum(o.get("n_files", 0) for o in out_of_scope)
+        paths = [f["path"] for o in out_of_scope for f in o.get("files") or []][:10]
+        md += [f"> **WARNING: the winning candidate changes {n_files} file(s) outside "
+               "the optimized capabilities** (logged, never undone — see `out_of_scope_files` "
+               f"in `final.json`): "
+               + ", ".join(f"`{p}`" for p in paths)
+               + (f" (+{n_files - len(paths)} more)" if n_files > len(paths) else "")
+               + ". This run is not purely the capability it reports.", ""]
     md += [
         f"- Best candidate: `{run_dir.best_id}`",
         f"- Baseline val: {_pm(base_val, base_val_obj.get('stderr'))}",

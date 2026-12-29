@@ -178,6 +178,82 @@ def test_finalize_writes_full_seed_vs_best_bookend(tmp_path):
         harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir, baseline_dir=seed_dir_snap)
 
 
+def test_finalize_records_out_of_scope_files_from_the_winners_lineage(tmp_path):
+    """#1041 item 3: a winner whose lineage touched a file outside the optimized capabilities
+    must say so in final.json (not just events.jsonl) — finalize is the one place that gets
+    read as the run's honest headline."""
+    from cap_evolve import Budget, RunDir, harness
+
+    adapter = _load_adapter()
+    seed = _seed_dir(tmp_path)
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="t6", budget=Budget(max_iterations=5, stall=2))
+
+    harness.ensure_splits(adapter, run_dir, seed=0)
+    base_val = harness.baseline(adapter, seed, run_dir=run_dir)
+    assert base_val.reward == 0.0  # seed prompt lacks [CALC]
+
+    def fake_optimizer(workdir, instructions):
+        (workdir / "prompt.txt").write_text((workdir / "prompt.txt").read_text() + "\n[CALC]\n")
+        (workdir / "tools").mkdir(exist_ok=True)
+        (workdir / "tools" / "extra.py").write_text("# out of scope\n")
+        return {}
+
+    # capabilities=("system-prompt",): "tools/*" belongs to the unselected `tools` capability,
+    # so the edit above is out of scope — logged by run_step, never undone.
+    ctx = harness.OptimizerContext(capabilities=("system-prompt",))
+    step = harness.run_step(adapter, run_dir=run_dir, parent_dir=run_dir.candidate_dir("seed"),
+                            optimizer=fake_optimizer, instructions="add [CALC]",
+                            current_val=base_val, gate_kwargs={"mode": "significant", "k_se": 1.0},
+                            ctx=ctx)
+    assert step["accepted"] is True
+    assert run_dir.best_id != "seed"
+    violations = _events(run_dir, kind="capability_scope_violation")
+    assert violations and violations[-1]["files"][0]["path"] == "tools/extra.py"
+
+    best_dir = run_dir.candidate_dir(run_dir.best_id)
+    seed_dir_snap = run_dir.candidate_dir("seed")
+    payload = harness.finalize(adapter, run_dir=run_dir, best_dir=best_dir, baseline_dir=seed_dir_snap)
+
+    assert payload["out_of_scope_files"] == [
+        {"candidate": run_dir.best_id, "files": [{"path": "tools/extra.py", "change": "added",
+                                                   "owners": ["mcp-tool", "tools"]}], "n_files": 1}]
+    assert "out_of_scope_warning" in payload and "tools/extra.py" not in payload["out_of_scope_warning"]
+    persisted = json.loads((run_dir.root / "final.json").read_text(encoding="utf-8"))
+    assert persisted["out_of_scope_files"] == payload["out_of_scope_files"]
+
+
+def test_report_md_warns_about_out_of_scope_files(tmp_path):
+    """#1041 item 3, report half: `report.md` must say so too, not just `final.json` (the
+    reopen comment named both — a reader of the report alone must not read "prompt-only")."""
+    import subprocess
+
+    from cap_evolve import Budget, RunDir
+
+    run_dir = RunDir.create(tmp_path / ".capevolve", ts="t7", budget=Budget(max_iterations=1))
+    run_dir.write_record("baseline.json", {"val": {"reward": 0.0, "stderr": 0.0, "per_task": []}})
+    run_dir.write_record("final.json", {
+        "best_id": "cand_0001",
+        "test": {"reward": 1.0, "stderr": 0.0},
+        "test_baseline": {"reward": 0.0, "stderr": 0.0},
+        "test_delta": 1.0,
+        "baseline_id": "seed",
+        "out_of_scope_files": [{"candidate": "cand_0001",
+                                "files": [{"path": "tools/extra.py", "change": "added",
+                                           "owners": ["tools"]}], "n_files": 1}],
+        "out_of_scope_warning": "the winning candidate changes 1 file(s) outside "
+                                "the optimized capabilities",
+    })
+    r = subprocess.run([sys.executable, str(REPO / "skills/phases/report/scripts/run.py"),
+                        "--run-dir", str(run_dir.root), "--no-dashboard"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    md = (run_dir.root / "report.md").read_text(encoding="utf-8")
+    assert "tools/extra.py" in md and "outside the optimized capabilities" in md
+    summary = json.loads(r.stdout)
+    assert summary["out_of_scope_files"] == json.loads((run_dir.root / "final.json")
+                                                        .read_text())["out_of_scope_files"]
+
+
 def test_finalize_reuses_rollouts_instead_of_re_measuring_train(tmp_path):
     """The 'don't double-pay' guarantee: seed's train was already fully measured at
     baseline time, so finalize must reuse those rollouts rather than buying a second

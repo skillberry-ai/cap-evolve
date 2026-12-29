@@ -4963,19 +4963,27 @@ _CAP_EDIT_SPACE = {
 }
 
 
-def _capability_brief(capabilities, root: Path | None = None) -> str:
+def _capability_brief(capabilities, root: Path | None = None, protected_patterns=None) -> str:
     """A compact 'what you are allowed to edit' block for the optimizer prompt.
 
     ``capabilities`` is the list from the spec (e.g. ``["system-prompt", "tools"]``).
     For each we emit its one-line meta summary plus the allowed edit space, and a
     pointer to the full capability SKILL.md so the optimizer can use the whole
     edit space (e.g. composite tools) rather than guessing from the files alone.
-    Returns "" when no capabilities are known (older callers) so behavior is additive.
-    ``root`` (the parent candidate) lets the read-only note name real files, not globs.
+    Returns "" when no capabilities are known AND no ``protected_patterns`` are set
+    (older callers), so behavior is additive. ``root`` (the parent candidate) lets the
+    read-only and hard-locked notes name real files, not globs. ``protected_patterns``
+    (the spec's ``protected_paths``, parsed) names the files NO capability owns but the run
+    still may not touch at all — see ``capability_scope.protected_brief``.
     """
     caps = [c for c in (capabilities or []) if c]
-    if not caps:
+    if not caps and not protected_patterns:
         return ""
+    if not caps:
+        from . import capability_scope
+        files = capability_scope.candidate_files(root) if root is not None and Path(root).is_dir() else None
+        pp_note = capability_scope.protected_brief(protected_patterns, files)
+        return pp_note
     lines = ["## What you are editing (the allowed edit space)",
              "The capability under optimization is composed of these editable artifact(s). "
              "Use the FULL edit space below — do not limit yourself to trivial wording tweaks."]
@@ -5003,6 +5011,9 @@ def _capability_brief(capabilities, root: Path | None = None) -> str:
     scope_note = capability_scope.brief(capability_scope.resolve(caps), files)
     if scope_note:
         lines += ["", scope_note]
+    pp_note = capability_scope.protected_brief(protected_patterns, files)
+    if pp_note:
+        lines += ["", pp_note]
     return "\n".join(lines)
 
 
@@ -5877,7 +5888,7 @@ def _focus_instructions(current_val: SplitResult, focus_ids, label: str,
                         target_reader: str = "", run_dir=None, optimizer=None,
                         feedback_budget: "feedback_digest.Budget | None" = None,
                         split: str = "val", gate_val: SplitResult | None = None,
-                        parent_dir: Path | None = None) -> str:
+                        parent_dir: Path | None = None, protected_patterns=None) -> str:
     """Render one iteration's INSTRUCTIONS by substituting dynamic blocks into the
     optimizer-instructions template. ``run_dir`` enables the full-feedback files and, with the
     run's ``optimizer``, the feedback summaries (``feedback_digest``); without them long entries
@@ -5920,7 +5931,7 @@ def _focus_instructions(current_val: SplitResult, focus_ids, label: str,
     passing = _passing_block(protect) if history_enabled() else ""
     if parent_dir is None and run_dir is not None:
         parent_dir = run_dir.candidate_dir(run_dir.best_id or "seed")
-    cap = _capability_brief(capabilities, root=parent_dir)
+    cap = _capability_brief(capabilities, root=parent_dir, protected_patterns=protected_patterns)
     split_mode = gatecfg.GateConfig.for_run(run_dir).split_mode if run_dir is not None else ""
     algo = _algorithm_brief(
         gate_val if (on == "train" and gate_val is not None) else current_val, algorithm,
@@ -6037,6 +6048,7 @@ class OptimizerContext:
     bench_repo: str | None = None
     target_reader: str = ""
     memory_skill: str = "md-files"
+    protected_patterns: tuple = ()
 
     # ---- construction from an algorithm run.py --------------------------------
 
@@ -6102,6 +6114,7 @@ class OptimizerContext:
             bench_repo=getattr(args, "bench_repo", None),
             target_reader=_tp.reader_block(profile),
             memory_skill=getattr(args, "memory_skill", None) or "md-files",
+            protected_patterns=parse_protected_paths(getattr(args, "protected_paths", None)) or (),
         )
 
     @classmethod
@@ -6126,6 +6139,7 @@ class OptimizerContext:
             bench_repo=(str(spec.get("bench_repo") or "") or None),
             target_reader=_tp.reader_block(profile),
             memory_skill=str(spec.get("memory_skill") or "md-files"),
+            protected_patterns=parse_protected_paths(spec.get("protected_paths")) or (),
         )
 
     # ---- reusable prompt blocks ----------------------------------------------
@@ -6141,7 +6155,8 @@ class OptimizerContext:
         rule can" guidance. A prompt that omits this is how an optimizer with tool code in
         scope spends every round rewording prose.
         """
-        return _capability_brief(list(self.capabilities), root=root)
+        return _capability_brief(list(self.capabilities), root=root,
+                                 protected_patterns=self.protected_patterns)
 
     def reader_brief(self) -> str:
         """Who consumes the capability at runtime, and what that implies for the edit.
@@ -6261,7 +6276,7 @@ class OptimizerContext:
             bench_repo=self.bench_repo, optimizer_name=self.optimizer_name,
             seed_empty=seed_empty, target_reader=self.target_reader, run_dir=run_dir,
             optimizer=optimizer, feedback_budget=feedback_budget, split=split, gate_val=gate_val,
-            parent_dir=parent_dir)
+            parent_dir=parent_dir, protected_patterns=self.protected_patterns)
         return (text.rstrip() + "\n\n" + extra.strip() + "\n") if extra.strip() else text
 
 
@@ -6661,6 +6676,18 @@ def finalize(adapter, *, run_dir: RunDir, best_dir: Path, n_trials: int = 1, ks=
                                           n_trials=n_trials, ks=ks)
             payload["seed"] = {**seed_tv, "test": payload["test_baseline"]}
     payload["train_equals_val"] = bool(splits.train) and set(splits.train) == set(splits.val)
+
+    # The winner may carry out-of-scope edits (capability_scope's read-only note is LOGGED, not
+    # undone — see run_step). A reader of just this file must not read "prompt-only" when the
+    # winning lineage actually also touched another capability's files.
+    from . import capability_scope
+    oos = capability_scope.lineage_violations(run_dir, run_dir.best_id)
+    if oos:
+        payload["out_of_scope_files"] = oos
+        payload["out_of_scope_warning"] = (
+            f"the winning candidate changes {sum(o['n_files'] for o in oos)} file(s) "
+            "outside the optimized capabilities (see out_of_scope_files) — this run is not "
+            "purely the capability it reports")
 
     run_dir.write_record("final.json", payload)     # a sealed split's per-task results stay sealed
     run_dir.commit_test()  # burn the seal ONLY now that the result(s) are computed + written

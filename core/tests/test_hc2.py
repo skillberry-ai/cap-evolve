@@ -139,9 +139,9 @@ def _optimizer(seen):
     return opt
 
 
-def _loop(run_dir, ev, opt, params=None, rounds=1):
+def _loop(run_dir, ev, opt, params=None, rounds=1, ctx=None):
     ev.run_dir = run_dir
-    ctx = harness.OptimizerContext()
+    ctx = ctx or harness.OptimizerContext()
     return hc2.hc2_loop(None, run_dir=run_dir, optimizer=opt, evaluator=ev,
                         params=params or hc2.HC2Params(k=3, per_cluster=2), ctx=ctx,
                         max_iterations=rounds, workers=3)
@@ -222,6 +222,24 @@ def test_loop_drops_duplicate_of_rejected_diff_at_no_rollout_cost(run_dir):
     n_before = len(ev.opened)
     _loop(run_dir, ev, same_edit, rounds=2)      # round 2: now a near-duplicate of a rejected diff
     assert len(ev.opened) == n_before            # nothing sent to the evaluator
+
+
+def test_hc2_drops_a_candidate_that_touched_a_protected_path(run_dir):
+    """#1041 reopen r1 finding 4: hc2's prompt (via ctx.protected_patterns, carried into
+    ``_capability_brief``) tells the optimizer a hard-locked seal exists, but hc2_loop itself never
+    checked ``protected_paths`` -- the candidate was scored as produced. Must be dropped before any
+    rollout, like an empty or duplicate diff, never scored."""
+    ev = FakeEvaluator()
+
+    def touches_protected(workdir, instructions):
+        n = Path(workdir).name
+        (Path(workdir) / "SKILL.md").write_text(f"base rule one\nunique edit for {n}\n")
+        (Path(workdir) / "secret.txt").write_text("leaked")  # protected_paths: ("secret.txt",)
+
+    ctx = harness.OptimizerContext(protected_patterns=("secret.txt",))
+    out = _loop(run_dir, ev, touches_protected, ctx=ctx)
+    assert not ev.opened, "every candidate touched the protected path: none reaches the evaluator"
+    assert out["accepts"] == 0 and run_dir.best_id == "seed"
 
 
 def test_consolidation_mode_is_opt_in(run_dir):
