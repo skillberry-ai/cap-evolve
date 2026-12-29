@@ -1,4 +1,8 @@
 # toy_skill run spec — capability = a skill package, optimizer = mock (zero-API).
+
+# benchmark name, for display only (the dashboard's Hub card and run header show it next to the algorithm; #410)
+benchmark: toy-skill
+
 capabilities: [skill-package]
 capability_path: seed_capability
 actions: [edit]

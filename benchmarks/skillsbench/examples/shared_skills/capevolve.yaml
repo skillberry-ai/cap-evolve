@@ -2,6 +2,9 @@
 # The intake skill fills this; orchestrate / `cap-evolve run --spec` reads it.
 # Kept flat (no inline maps) so the zero-dependency reader can parse it.
 
+# benchmark name, for display only (the dashboard's Hub card and run header show it next to the algorithm; #410)
+benchmark: skillsbench
+
 # --- what to optimize -------------------------------------------------------
 capabilities: [skill-package]            # the four shared Agent Skills (docx/pptx/xlsx/pdf)
 capability_path: seed_capability         # a dir holding the FOUR skill sub-packages (a copy is optimized)
