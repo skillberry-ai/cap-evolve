@@ -151,7 +151,9 @@ def test_ci_setup_provisions_appworld_like_the_readme():
                    "starlette>=0.48", "pydantic>=2.12,<2.13", "appworld\" install --repo", "src/appworld/apps/admin",
                    "download data --root", "make_roots.py", "make_reference.py", "check_injection.py"):
         assert needle in block, needle
-    assert re.search(r'^  appworld\)\s+VENV="\$CACHE/appworld/venv-aw" ;;$', src, re.M)
+    # AppWorld declares its own venv (#514: ci_setup.sh reads this generically, no per-bench
+    # branch) nested inside its own cache dir, so the example's scripts find it where expected.
+    assert (REPO / "ci" / "benchmarks" / "appworld" / "ci_venv").read_text().strip() == "appworld/venv-aw"
     assert '[ "$BENCH" = appworld ] && VENV_PY_VERSION=3.11' in src
     assert 'echo "AW_EVAL=$AW_EVAL"' in src
 

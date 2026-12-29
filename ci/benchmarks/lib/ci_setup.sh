@@ -10,16 +10,35 @@
 set -euo pipefail
 BENCH="${1:?bench}"
 CACHE="${CAPEVOLVE_CI_CACHE:-$HOME/.cache/capevolve-ci}"
-# The tau2_sierra legs get their OWN venv: they install tau2 pinned at the example's
-# TAU2_REFERENCE_SHA, while the plain `tau2` leg installs an unpinned clone into the shared venv.
-# Same package name, two commits.
-case "$BENCH" in
-  tau2_sierra|tau2_sierra_blackbox) VENV="$CACHE/venv-tau2-sierra" ;;
-  # AppWorld 42b5bcf is verified on Python 3.11 (benchmarks/appworld/examples/react_agent/README.md, Setup), so it gets
-  # its own venv, inside its own $AW_EVAL so the example's scripts find it where they expect it.
-  appworld)                         VENV="$CACHE/appworld/venv-aw" ;;
-  *)                                VENV="$CACHE/venv" ;;
-esac
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$LIB_DIR/../../.." && pwd)"
+
+# Which venv a benchmark uses is that benchmark's OWN business, not a fact the shared setup
+# script should hardcode per name (#514): a benchmark that needs an isolated venv — most
+# commonly because its distribution name collides with another leg's, so installing the second
+# repoints the first's .pth/dist-info rather than coexisting — says so by committing
+# ci/benchmarks/<bench>/ci_venv, one line naming the venv's path relative to $CACHE (e.g.
+# `venv-tau2-sierra`, or `appworld/venv-aw` to nest it inside that benchmark's own cache dir).
+# No file -> the shared `venv` every benchmark gets by default.
+VENV_DECL="$REPO/ci/benchmarks/$BENCH/ci_venv"
+if [ -s "$VENV_DECL" ]; then
+  IFS= read -r VENV_KEY < "$VENV_DECL" || true  # first line, trailing newline stripped, nothing else touched
+  # Only safe relative segments: no leading "/" (absolute), no ".." segment (escapes $CACHE),
+  # and nothing a shell/path would treat specially (spaces, ";", etc.) — this value lands
+  # straight in a path on the self-hosted runner.
+  case "$VENV_KEY" in
+    /*|*/../*|../*|*/..|..)
+      echo "::error:: $VENV_DECL: '$VENV_KEY' is not a safe relative path (no '..', no leading '/')"
+      exit 1 ;;
+  esac
+  if ! printf '%s' "$VENV_KEY" | grep -qE '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'; then
+    echo "::error:: $VENV_DECL: '$VENV_KEY' has characters outside [A-Za-z0-9._-] and '/'"
+    exit 1
+  fi
+  VENV="$CACHE/$VENV_KEY"
+else
+  VENV="$CACHE/venv"
+fi
 CAPEVOLVE_PY="$VENV/bin/python"
 IDX="--index-url https://pypi.org/simple"
 mkdir -p "$CACHE"
@@ -28,8 +47,6 @@ command -v uv >/dev/null || { echo "::error:: uv is required on the runner"; exi
 VENV_PY_VERSION=3.12; [ "$BENCH" = appworld ] && VENV_PY_VERSION=3.11
 [ -x "$CAPEVOLVE_PY" ] || uv venv --python "$VENV_PY_VERSION" "$VENV"
 
-LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$LIB_DIR/../../.." && pwd)"
 uv pip install -p "$CAPEVOLVE_PY" -q $IDX "$REPO/core" litellm
 
 case "$BENCH" in
