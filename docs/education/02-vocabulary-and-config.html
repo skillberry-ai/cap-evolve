@@ -608,7 +608,7 @@ pass^k = C(c,k) / C(n,k)  <span class="c"># a1: 3/6 = 0.5</span>
 <span class="f">split_seed</span>: <span class="n">0</span>                 <span class="c"># split_train 0.5 · split_val 0.25 · split_test 0.25</span>
 <span class="f">split_ids_file</span>: <span class="s">""</span>            <span class="c"># or pin an official split (JSON of ids)</span>
 <span class="f">num_trials</span>: <span class="n">1</span>                 <span class="c"># trials per task; trial k uses seed base + k</span>
-<span class="c"># --- acceptance gate</span>
+<span class="c"># --- promotion rule (gate_mode)</span>
 <span class="f">gate_mode</span>: <span class="s">paired</span>             <span class="c"># paired | significant | threshold | strict | pareto | ...</span>
 <span class="f">gate_k_se</span>: <span class="n">0.2</span>                <span class="c"># accept only when paired Δ &gt; k · SE</span>
 <span class="c"># --- budget: hard stops, 0 = off</span>
