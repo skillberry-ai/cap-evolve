@@ -277,7 +277,12 @@ echo ">>> $BENCH/$TIER — optimizing ${#IDS[@]} tasks together (agent=$AGENT_MO
 
 # ---- scaffold ONE project over ALL tasks -----------------------------------
 WORK="$REPO/ci/benchmarks/.work/suite_${TIER}_${BENCH}_proj"
-rm -rf "$WORK"; mkdir -p "$WORK/.capevolve/project/adapters" "$WORK/.capevolve/project/inputs"
+# "$WORK.sealed" is where a reused run's carried-over seed test result lives (harness.py's
+# _reused_seed_test_path, outside $WORK so the optimizer can't read it) — a sibling of $WORK, so
+# wiping only $WORK (e.g. a local re-run without a clean checkout) would leave it behind for a
+# later run at this same fixed path to stumble onto. harness.reused_seed_test only trusts it when
+# the run that finds it reused a baseline itself, but nothing should outlive the job regardless.
+rm -rf "$WORK" "$WORK.sealed"; mkdir -p "$WORK/.capevolve/project/adapters" "$WORK/.capevolve/project/inputs"
 PROJ="$WORK/.capevolve/project"
 TPL="$REPO/benchmarks"
 cp "$TPL/_shared/model_config.py" "$PROJ/adapters/" 2>/dev/null || true

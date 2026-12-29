@@ -17,12 +17,18 @@ All notable changes to cap-evolve are documented here. The format follows
   keeps it rather than stripping it. Instead, `baseline`'s new `--reuse-baseline-cleanup` flag
   (spec key `reuse_baseline_cleanup`, set by `run_suite.sh`) deletes that copy once
   `harness.reuse_baseline` has read it — inside baseline's own step, before the optimizer's first
-  iteration starts — and `reuse_baseline` now seals the run (`RunDir.seal()`) before writing the
-  seed's carried-over test result, so that record (`reused_seed_test.json`) lands in the sealed
-  dir (a sibling of the project, outside `$WORK`) instead of a plain file inside the run tree —
-  needed because `run_suite.sh`'s `gate_mode: paired` never seals a run on its own, which would
-  otherwise leave `private_dir` inside the tree an optimizer with filesystem access to `$WORK` can
-  read.
+  iteration starts.
+
+  The seed's carried-over test record (`reused_seed_test.json`) moves outside the run tree too,
+  since `run_suite.sh`'s `gate_mode: paired` never seals a run on its own, which would otherwise
+  leave it under `private_dir`, still inside the tree an optimizer with filesystem access to
+  `$WORK` can read. Rather than sealing the whole run to move it — which also moves the
+  eval-surface manifest and TAMPERED marker, breaking a later chained reuse's on-time seal carry
+  (#762) — `reuse_baseline` computes only this one record's path at the location a `seal()` would
+  default to (a sibling of the project) without calling `seal()`, and trusts a record found there
+  only when this run's own events say it actually reused a baseline — since that path is shared by
+  every run of the same name and isn't wiped by `rm -rf "$WORK"` alone (`run_suite.sh` now also
+  removes `$WORK.sealed`).
 
 ### Added
 - The optimizer's copy of `JOURNAL.md` opens with a framework-written index: one line per prior iteration (id,

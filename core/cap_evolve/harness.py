@@ -1133,17 +1133,55 @@ def _prior_seed_test(prior: Path) -> dict | None:
     return seed_test or None
 
 
+def _reused_seed_test_path(run_dir: RunDir) -> Path:
+    """Where ``reused_seed_test.json`` lives OUTSIDE the run tree, without sealing the whole run.
+
+    An optimizer with filesystem access to the CI job's ``$WORK`` can read everywhere under it
+    (#784), including an unsealed/paired run's ``private_dir`` (``<run>/private``). Sealing the
+    whole run (via ``RunDir.seal()``) would move it out, but it ALSO moves every other
+    ``private_dir`` user — the eval-surface manifest and the TAMPERED marker — breaking a later
+    chained reuse's on-time seal carry (#762) and letting a stale TAMPERED marker outlive the run
+    it was written for. So this computes the same default location ``seal()`` would use (a
+    sibling of the project, keyed by this run's name) WITHOUT calling ``seal()`` — the run stays
+    unsealed, and only this one record moves."""
+    sd = run_dir.sealed_dir
+    if sd is None:
+        env = os.environ.get("CAPEVOLVE_SEALED_DIR")
+        proj = run_dir.root.resolve().parent.parent
+        sd = (Path(env).resolve() if env else proj.with_name(proj.name + ".sealed")) / run_dir.root.name
+    return Path(sd) / "reused_seed_test.json"
+
+
+def _logged_a_reused_baseline(run_dir: RunDir) -> bool:
+    """True once THIS run's own events say ``reuse_baseline`` ran (logged unconditionally there)."""
+    try:
+        lines = Path(run_dir.events_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    return any(json.loads(line).get("kind") == "baseline_reused" for line in lines if line.strip())
+
+
 def reused_seed_test(run_dir: RunDir) -> dict | None:
     """The seed's test result carried over by ``reuse_baseline``, if the seed is still those bytes.
 
-    Lives under ``private_dir``, not the run root: it carries the seed's full per-task test detail
-    (needed by ``finalize``'s bookend and by a later chained reuse), which must not sit in a plain
-    run-root file an optimizer with filesystem access to the run tree could read mid-run."""
-    p = run_dir.private_dir / "reused_seed_test.json"
-    if not p.exists():
-        p = run_dir.root / "reused_seed_test.json"   # a run started before #784 kept it at the root
-        if not p.exists():
-            return None
+    Lives outside the run tree (see ``_reused_seed_test_path``), not under ``private_dir`` or the
+    run root: it carries the seed's full per-task test detail (needed by ``finalize``'s bookend
+    and by a later chained reuse), which must not sit in a plain file an optimizer with
+    filesystem access to the run tree could read mid-run.
+
+    That external path is the SAME for every run of a given name under a given project (it is
+    not sealed per-run), so an un-wiped sibling from an earlier job or local re-run can leave a
+    stale record there for a later run that never reused a baseline itself to stumble onto. Only
+    trust it when this run's own events say it actually called ``reuse_baseline``."""
+    external = _reused_seed_test_path(run_dir)
+    for p in (external, run_dir.private_dir / "reused_seed_test.json",
+              run_dir.root / "reused_seed_test.json"):   # the last: a run started before #784
+        if p.exists():
+            break
+    else:
+        return None
+    if p == external and not _logged_a_reused_baseline(run_dir):
+        return None
     rec = json.loads(p.read_text(encoding="utf-8"))
     if rec.get("seed_hash") != hash_candidate_dir(run_dir.candidate_dir("seed")):
         run_dir.log_event("reused_seed_test_ignored", reason="seed candidate changed since reuse")
@@ -1327,12 +1365,6 @@ def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir, cleanup: bool = Fals
         # The baseline score is the earlier run's, so today's files must not be sealed as "on time".
         run_dir.snapshot("seed", prior_seed, seal_eval_surface=False)
 
-    # Seal BEFORE anything below writes to private_dir: a paired/unsealed run's private_dir is
-    # <run>/private, inside the run tree an optimizer can read all of (issue #784). Sealing first
-    # means _carry_eval_surface's manifest and the seed test record below land straight in the
-    # sealed dir (a sibling of the project, outside the tree) instead of being written to the old
-    # location and left there — calling seal() AFTER those writes does not move them.
-    run_dir.seal()
     _carry_eval_surface(prior, run_dir)
 
     # The seed's val and train rollouts only: finalize's bookend and diagnose read them by tag, so
@@ -1355,10 +1387,13 @@ def reuse_baseline(prior_run_dir: Path, *, run_dir: RunDir, cleanup: bool = Fals
     # would trip begin_test_attempt's second-look guard. finalize uses it only if the seed bytes
     # still match (reused_seed_test).
     seed_test = _prior_seed_test(prior)
+    rec_path = _reused_seed_test_path(run_dir)
+    rec_path.unlink(missing_ok=True)   # a stale record an earlier job/local re-run left at this
+                                        # shared, not-per-run-unique path must never pass as this
+                                        # run's own, even when this reuse has no test to carry
     if seed_test is not None:
-        private = Path(run_dir.private_dir)
-        private.mkdir(parents=True, exist_ok=True)
-        _atomic_write(private / "reused_seed_test.json", json.dumps({
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(rec_path, json.dumps({
             "prior_run_dir": str(prior),
             "seed_hash": hash_candidate_dir(run_dir.candidate_dir("seed")),
             "test": seed_test,

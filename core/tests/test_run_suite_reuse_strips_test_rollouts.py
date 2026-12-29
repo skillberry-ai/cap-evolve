@@ -25,10 +25,17 @@ privately, as `reused_seed_test.json` under the new run's `private_dir`.
 Round 2 (reviewer finding 1 on PR #1128): moving the record off the run root to `private_dir`
 was not enough, because `run_suite.sh` sets `gate_mode: paired`, and a paired run never calls
 `RunDir.seal()` — so `private_dir` is `<run>/private`, still inside the run tree an optimizer
-with filesystem access to the whole CI work dir ($WORK) can read. `reuse_baseline` now calls
-`run_dir.seal()` itself, before anything is written to `private_dir`, so the record (and the
-eval-surface manifest `_carry_eval_surface` writes) land in the sealed dir — a sibling of $WORK,
-outside the tree — from the start, rather than at the old in-tree location.
+with filesystem access to the whole CI work dir ($WORK) can read.
+
+Round 3: sealing the WHOLE run (what round 2 did, via `run_dir.seal()`) closed that leak but
+broke two other things, both fixed on review: it moved `_carry_eval_surface`'s eval-surface
+manifest and the TAMPERED marker out of the run tree too, so a chained reuse (the kept slot is
+only `$RUN_DIR`) lost its on-time seal carry (#762); and the sealed dir is a sibling of $WORK
+that `rm -rf "$WORK"` never wipes, so a later run at the same fixed path could pick up a stale
+`reused_seed_test.json` it never wrote itself. The fix now moves ONLY the record — computing the
+same default location `seal()` would use, in `_reused_seed_test_path`, without ever calling
+`seal()` — and `reused_seed_test()` trusts a record found there only when this run's own events
+say it actually called `reuse_baseline` (see `test_sb_reuse_no_seal_side_effects.py`).
 
 Exercises the real bash block (extracted verbatim from run_suite.sh) and the real
 rescore_run.py against a real toy_calc run, rather than re-describing the logic.
