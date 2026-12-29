@@ -29,8 +29,7 @@ from pathlib import Path
 
 # Files that are NOT part of the capability (optimizer scratch, memory, vcs); they
 # must not perturb the content hash or every iteration would miss the cache.
-from .types import NON_CAPABILITY_DIRS as _IGNORE_DIRS  # noqa: E402
-from .types import NON_CAPABILITY_FILES as _IGNORE_NAMES  # noqa: E402
+from .types import is_noncapability_path  # noqa: E402
 
 
 def hash_candidate_dir(candidate_dir: Path) -> str:
@@ -49,9 +48,7 @@ def hash_candidate_dir(candidate_dir: Path) -> str:
     for p in cdir.rglob("*"):
         if not p.is_file():
             continue
-        if p.name in _IGNORE_NAMES:
-            continue
-        if any(part in _IGNORE_DIRS for part in p.relative_to(cdir).parts):
+        if is_noncapability_path(p.relative_to(cdir)):
             continue
         files.append(p)
     for p in sorted(files, key=lambda x: str(x.relative_to(cdir))):

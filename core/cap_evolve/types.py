@@ -49,6 +49,35 @@ NON_CAPABILITY_DIRS = frozenset({
 })
 
 
+def is_noncapability_path(rel: Path) -> bool:
+    """True if ``rel`` (a path relative to a candidate root) is injected read-context /
+    scratch, not a capability file. Matches ONLY at the root — injection always writes
+    ``NON_CAPABILITY_DIRS``/``NON_CAPABILITY_FILES`` there — never by basename at any depth.
+    A capability that legitimately IS ``AGENTS.md`` or lives under ``.claude/`` must not have
+    its own files silently dropped by a name collision with injected read-context (#378)."""
+    parts = Path(rel).parts
+    if not parts:
+        return False
+    if parts[0] in NON_CAPABILITY_DIRS:
+        return True
+    return len(parts) == 1 and parts[0] in NON_CAPABILITY_FILES
+
+
+def rooted_ignore(root: Path, names):
+    """A ``shutil.copytree``-style ignore callable that drops ``names`` only at ``root``
+    itself. ``shutil.ignore_patterns`` matches a basename at EVERY directory level it
+    recurses into, which has the same #378 bug as basename-anywhere list membership checks;
+    this is the ``shutil.copytree`` equivalent of :func:`is_noncapability_path`."""
+    names = set(names)
+    root = str(Path(root))
+
+    def ignore(d, dirnames):
+        if str(Path(d)) != root:
+            return set()
+        return {n for n in dirnames if n in names}
+    return ignore
+
+
 def _clamp01(x: float) -> float:
     """Rewards live in [0, 1]; clamp defensively so a buggy scorer can't poison stats."""
     if x != x:  # NaN

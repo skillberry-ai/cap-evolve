@@ -263,12 +263,17 @@ SELF_CHECK_NOTE = (
     "make sure no helper contains one. If `cap_evolve` cannot be imported where you run commands, skip this step.\n")
 
 
-def _snapshot_ignore(executables_only: bool = False):
+def _snapshot_ignore(root: Path, executables_only: bool = False):
     """What RunDir.snapshot leaves out of a candidate (framework scratch). With ``executables_only``, also every
     regular file without an executable suffix: the parent and seed copies are only ever compared byte for byte with
-    the candidate's executable files (``changed_files``, ``_same_as_seed``), never run, so nothing else is needed."""
+    the candidate's executable files (``changed_files``, ``_same_as_seed``), never run, so nothing else is needed.
+
+    ``root`` is matched by :func:`cap_evolve.types.rooted_ignore`, not ``shutil.ignore_patterns``: injection only
+    ever writes these names at the snapshot root, so a capability file deeper in the tree that happens to share one
+    of those names (e.g. AGENTS.md, .claude/) must not be silently dropped (#378)."""
     from .harness import _SNAPSHOT_IGNORE
-    base = shutil.ignore_patterns(*_SNAPSHOT_IGNORE, ".git")
+    from .types import rooted_ignore
+    base = rooted_ignore(root, (*_SNAPSHOT_IGNORE, ".git"))
     if not executables_only:
         return base
 
@@ -285,7 +290,7 @@ def _snapshot_ignore(executables_only: bool = False):
 def _view(cand: Path, dst: Path) -> Path:
     """Copy ``cand`` as its snapshot will be into ``dst``. Symlinks stay symlinks (``symlinks=True``), so the surface
     check still refuses them, and a dangling one is copied as a link instead of failing the copy."""
-    shutil.copytree(cand, dst, symlinks=True, ignore=_snapshot_ignore())
+    shutil.copytree(cand, dst, symlinks=True, ignore=_snapshot_ignore(cand))
     return dst
 
 
@@ -310,10 +315,11 @@ def write_self_check(run_dir, workdir: Path, project: Path | None = None, *, par
         return False
     d.mkdir(parents=True)
     if parent_dir is not None and Path(parent_dir).is_dir():
-        shutil.copytree(parent_dir, d / "parent", symlinks=True, ignore=_snapshot_ignore(executables_only=True))
+        shutil.copytree(parent_dir, d / "parent", symlinks=True,
+                        ignore=_snapshot_ignore(parent_dir, executables_only=True))
     seed = run_dir.candidate_dir("seed")
     if Path(seed).is_dir():
-        shutil.copytree(seed, d / "seed", symlinks=True, ignore=_snapshot_ignore(executables_only=True))
+        shutil.copytree(seed, d / "seed", symlinks=True, ignore=_snapshot_ignore(seed, executables_only=True))
     (d / "config.json").write_text(json.dumps({**cfg, **_WITHHELD}, indent=1, sort_keys=True, default=str),
                                    encoding="utf-8")
     return True

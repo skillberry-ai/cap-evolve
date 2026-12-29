@@ -71,11 +71,15 @@ def _resolve_branch_dir(run_dir, tag: str) -> Path:
 
 
 def _capability_files(root: Path, ignore: set[str]) -> dict[str, Path]:
-    """{relative path: file} under ``root``, skipping framework memory / caches."""
+    """{relative path: file} under ``root``, skipping framework memory / caches.
+
+    ``ignore`` is matched only at the TOP of ``rel`` (injection and optimizer scratch are
+    always written at the snapshot root): matching any part anywhere silently dropped a
+    capability file nested under a name that collides with injected read-context (#378)."""
     out = {}
     for f in root.rglob("*"):
         rel = f.relative_to(root)
-        if f.is_file() and not (set(rel.parts) & ignore):
+        if f.is_file() and rel.parts[0] not in ignore:
             out[rel.as_posix()] = f
     return out
 

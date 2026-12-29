@@ -77,7 +77,7 @@ from .harness import (
 from .loop import SplitResult, aggregate_scores, has_valid_trials
 from .rundir import RunDir
 from .trials import run_trials_pool
-from .types import NON_CAPABILITY_DIRS, NON_CAPABILITY_FILES, Rollout, Score
+from .types import NON_CAPABILITY_DIRS, NON_CAPABILITY_FILES, Rollout, Score, is_noncapability_path
 
 OptimizerFn = Callable[[Path, str], None]
 
@@ -106,9 +106,7 @@ def _components(candidate_dir: Path) -> list[str]:
         if not p.is_file():
             continue
         rel = p.relative_to(cdir)
-        if p.name in _NON_COMPONENT:
-            continue
-        if any(part in _NON_COMPONENT_DIRS for part in rel.parts):
+        if is_noncapability_path(rel):
             continue
         out.append(str(rel).replace("\\", "/"))
     return out
