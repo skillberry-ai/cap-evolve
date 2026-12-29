@@ -1,5 +1,5 @@
-import type { NodeStatus, RunStatus, Verdict } from '../lib/types'
-import { NODE_STATUS, RUN_STATUS, VERDICT } from '../lib/verdict'
+import type { NodeStatus, RunStatus, StatusKind, Verdict } from '../lib/types'
+import { BUDGET_EXHAUSTED_PLAN, NODE_STATUS, RUN_STATUS, VERDICT } from '../lib/verdict'
 import { cn } from '../lib/cn'
 
 /** Run status pill. Colour is never the sole signal — icon + label always present,
@@ -7,16 +7,23 @@ import { cn } from '../lib/cn'
 export function StatusBadge({
   status,
   reason,
+  kind,
   className,
 }: {
   status: RunStatus | undefined
   reason?: string
+  /** `status_kind` — for `status === 'budget_exhausted'`, `'plan'` renders as a
+   *  finished/stopped-as-configured pill instead of a cost-ceiling one (#413). */
+  kind?: StatusKind
   className?: string
 }) {
   // Falls back to `unknown`, never `failed`: an absent status means the run dir carries no
   // evidence either way (an older export, say), and rendering that as a red "failed" pill
   // asserts a verdict nothing in the data supports.
-  const meta = (status && RUN_STATUS[status]) || RUN_STATUS.unknown
+  const meta =
+    status === 'budget_exhausted' && kind === 'plan'
+      ? BUDGET_EXHAUSTED_PLAN
+      : (status && RUN_STATUS[status]) || RUN_STATUS.unknown
   const { label, tone, ring, Icon, blurb } = meta
   return (
     <span

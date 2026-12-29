@@ -149,6 +149,46 @@ def test_status_budget_exhausted_is_distinct_from_running_and_from_completed():
         assert "max_iterations" in s["status_reason"]
 
 
+def test_status_kind_is_plan_for_max_iterations_not_a_money_ceiling():
+    """#413: a run that simply ran its planned `max_iterations` must not be tagged the
+    same way as one that hit a money/metric-call ceiling — the badge needs to tell them
+    apart, and `status_kind` is what it keys off instead of parsing `status_reason`."""
+    from cap_evolve import dashboard
+    from cap_evolve import Budget
+    old = NOW - 5 * 24 * 3600
+    with tempfile.TemporaryDirectory() as d:
+        rd = _mk(Path(d), events=_events(t0=old, finalize=False), baseline=_BASELINE,
+                 budget=Budget(max_iterations=1))
+        rd.update_spent(iterations=1)
+        s = dashboard.reduce_run(rd)["summary"]
+        assert s["status"] == "budget_exhausted"
+        assert s["status_kind"] == "plan"
+
+
+def test_status_kind_is_cap_for_a_real_cost_ceiling():
+    from cap_evolve import dashboard
+    from cap_evolve import Budget
+    old = NOW - 5 * 24 * 3600
+    with tempfile.TemporaryDirectory() as d:
+        rd = _mk(Path(d), events=_events(t0=old, finalize=False), baseline=_BASELINE,
+                 budget=Budget(max_usd=1.0))
+        rd.update_spent(usd=1.0)
+        s = dashboard.reduce_run(rd)["summary"]
+        assert s["status"] == "budget_exhausted"
+        assert s["status_kind"] == "cap"
+
+
+def test_status_kind_is_empty_for_non_budget_statuses():
+    from cap_evolve import dashboard
+    old = NOW - 5 * 24 * 3600
+    with tempfile.TemporaryDirectory() as d:
+        rd = _mk(Path(d), events=_events(t0=old, finalize=True), baseline=_BASELINE,
+                 final={"test": {"reward": 0.8}, "best_id": "cand_0001"})
+        s = dashboard.reduce_run(rd)["summary"]
+        assert s["status"] == "completed"
+        assert s["status_kind"] == ""
+
+
 def test_status_awaiting_agent_for_an_agent_mode_handoff():
     """`cap-evolve run` in agent mode stops after baseline by design. That is neither
     finished nor dead nor running, and must not be reported as any of them."""

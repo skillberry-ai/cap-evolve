@@ -96,6 +96,7 @@ from pathlib import Path
 
 from . import dashboard_views
 from . import graph as graph_mod
+from .rundir import stop_condition, stop_condition_kind
 from .types import NON_CAPABILITY_DIRS
 
 # ---------------------------------------------------------------------------
@@ -669,23 +670,27 @@ def _infer_algorithm(kinds: set) -> str | None:
 
 
 def _budget_exhausted(budget, spent) -> str | None:
-    """Which budget limit is spent out, or None. Mirrors RunDir.budget_exhausted."""
+    """Which budget limit is spent out, or None. Delegates to ``rundir.stop_condition``
+    (the same check ``RunDir.budget_exhausted`` runs) so the two can never drift apart."""
     if budget is None or spent is None:
         return None
-    if budget.stop_at_reward and spent.best_val >= budget.stop_at_reward - 1e-9:
-        return f"reward ceiling reached (best val {spent.best_val:.4f} >= {budget.stop_at_reward:.4f})"
-    checks = (
-        ("max_iterations", budget.max_iterations, spent.iterations),
-        ("max_metric_calls", budget.max_metric_calls, spent.metric_calls),
-        ("max_usd", budget.max_usd, spent.usd + spent.optimizer_usd + spent.intake_usd),
-        ("max_optimizer_usd", budget.max_optimizer_usd, spent.optimizer_usd),
-    )
-    for name, limit, used in checks:
-        if limit and used >= limit:
-            return f"{name} reached ({used:g} / {limit:g})"
-    if budget.stall and spent.stall >= budget.stall:
-        return f"stalled ({spent.stall} consecutive non-improving iterations)"
-    return None
+    cond = stop_condition(budget, spent)
+    return cond[1] if cond else None
+
+
+def _budget_exhausted_kind(budget, spent) -> str:
+    """``"cap"``/``"plan"`` for ``_budget_exhausted``'s condition, ``""`` if none (#413).
+
+    Cap-wins (see ``rundir.stop_condition_kind``): a money/metric-call ceiling hit
+    alongside a plan condition (``max_iterations``/``stall``/``stop_at_reward``) is
+    always reported as ``"cap"``, regardless of which one ``_budget_exhausted``'s
+    reason string names first.
+    """
+    if budget is None or spent is None:
+        return ""
+    if stop_condition(budget, spent) is None:
+        return ""
+    return stop_condition_kind(budget, spent)
 
 
 #: Mirrors ``gate.py``'s own ``_DEFAULT_PARETO_OBJECTIVES`` — used only as a fallback label
@@ -2849,6 +2854,12 @@ def reduce_run(run_dir) -> dict:
         spent=sp, agent_mode=(_orchestration_mode(root, run_spec) == "agent"),
         has_candidates=len(nodes) > 1, has_baseline=baseline_val is not None,
         heartbeat=heartbeat, run_dir=run_dir)
+    # "plan" (max_iterations/stall/stop_at_reward — finished/stopped as configured) vs
+    # "cap" (a money/metric-call ceiling) for a ``budget_exhausted`` status, so the badge
+    # stops painting "ran the planned iterations" the same amber as "ran out of money"
+    # (#413). "" for every other status.
+    status_kind = (_budget_exhausted_kind(run_dir.budget if sp is not None else None, sp)
+                   if status == "budget_exhausted" else "")
     ts = [float(e["t"]) for e in events if isinstance(e.get("t"), (int, float))]
 
     # Elapsed wall time. For a finished run that is first event → last event. For a run
@@ -2882,6 +2893,7 @@ def reduce_run(run_dir) -> dict:
         "capabilities": capabilities,
         "status": status,
         "status_reason": status_reason,
+        "status_kind": status_kind,
         "started_t": (min(ts) if ts else None),
         "last_event_t": (max(ts) if ts else None),
         # Real elapsed wall time: first event → last event for a finished run, first

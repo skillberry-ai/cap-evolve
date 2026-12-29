@@ -58,7 +58,7 @@ export const RUN_STATUS: Record<RunStatus, Meta> = {
     tone: 'text-accent',
     ring: 'border-accent/50',
     Icon: Wallet,
-    blurb: 'A budget cap was reached and the test split was never sealed.',
+    blurb: 'A money/metric-call ceiling was reached and the test split was never sealed.',
   },
   stalled: {
     label: 'stalled',
@@ -90,6 +90,22 @@ export const RUN_STATUS: Record<RunStatus, Meta> = {
       'This run dir carries no status evidence — typically an artifact exported before ' +
       'status was derived. It is NOT a failure; nothing is known either way.',
   },
+}
+
+/** Override for a `budget_exhausted` status whose `status_kind` is `'plan'` —
+ *  `max_iterations`/`stall`/`stop_at_reward` fired, i.e. the run finished or stopped
+ *  early exactly as configured, not a cost ceiling (#413). Not a distinct `RunStatus`
+ *  value, just a different rendering of one, so `StatusBadge` looks it up separately
+ *  rather than this living in `RUN_STATUS`. */
+export const BUDGET_EXHAUSTED_PLAN: Meta = {
+  label: 'plan completed',
+  tone: 'text-muted',
+  ring: 'border-line',
+  // CheckCircle2 (same glyph as the `completed` status), not CircleDashed — a dashed
+  // circle reads as "pending/in progress" elsewhere in this file (`seed`, `screened`),
+  // the opposite of what this badge means.
+  Icon: CheckCircle2,
+  blurb: 'The run finished its planned iterations, or stopped early as configured — not a money/metric-call ceiling.',
 }
 
 export const VERDICT: Record<Verdict, Meta> = {

@@ -149,7 +149,7 @@ function RunRow({
               </span>
             )}
           </div>
-          <StatusBadge status={run.status} reason={run.status_reason} className="mt-1" />
+          <StatusBadge status={run.status} reason={run.status_reason} kind={run.status_kind} className="mt-1" />
         </div>
 
         <Metric label="baseline" value={pct(run.baseline_val)} hideOnSm />

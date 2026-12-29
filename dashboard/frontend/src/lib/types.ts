@@ -14,6 +14,12 @@ export type RunStatus =
   // Absence of evidence is NOT evidence of failure, so it gets its own state.
   | 'unknown'
 
+/** For a `budget_exhausted` status: which condition fired. `'plan'` (`max_iterations` /
+ *  `stall` / `stop_at_reward`) means the run finished or stopped early as configured —
+ *  not a ceiling. `'cap'` is a real money/metric-call ceiling. `''`/absent for every
+ *  other status (#413). */
+export type StatusKind = 'plan' | 'cap' | ''
+
 export type Verdict = 'accept' | 'reject' | 'indecisive' | 'no measurement'
 
 /** One row of summary.gate_decisions, as `reduce_run()` emits it. A value the gate did
@@ -206,6 +212,7 @@ export interface RunSummary {
   algorithm: string | null
   status: RunStatus
   status_reason?: string
+  status_kind?: StatusKind
   best_val: number | null
   baseline_val: number | null
   delta_pct: number | null
@@ -453,6 +460,7 @@ export interface RunSummaryDetail {
   algorithm_source?: string | null
   status?: RunStatus
   status_reason?: string
+  status_kind?: StatusKind
   started_t?: number | null
   last_event_t?: number | null
   /** Real wall time: first event → last event when the run is over, first event → now

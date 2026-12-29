@@ -35,7 +35,7 @@ export function RunHeader({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">{runId}</h1>
-        <StatusBadge status={summary.status} reason={summary.status_reason} />
+        <StatusBadge status={summary.status} reason={summary.status_reason} kind={summary.status_kind} />
 
         {summary.algorithm ? (
           <span
