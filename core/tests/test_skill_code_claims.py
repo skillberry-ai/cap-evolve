@@ -17,6 +17,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 CORE = str(Path(__file__).resolve().parents[1])
 if CORE not in sys.path:
     sys.path.insert(0, CORE)
@@ -60,33 +62,178 @@ def test_load_policy_docstrings_name_the_path_it_actually_reads():
                 f"{where} names inputs/policy.json without ruling it out"
 
 
-# ---- #373: apply() filters the LABEL, not the effect ---------------------
+# ---- #373/#372: apply() filters the LABEL, not the effect ----------------
 
-def test_apply_does_not_refuse_a_schema_rewrite_smuggled_through_params(tmp_path):
-    """`mcp-tool/SKILL.md`: "a `params` value is shallow-merged into `parameters`, so a
-    value containing `properties`, `type`, `required`, or `enum` rewrites the wire
-    schema and is *not* refused" (#372). If apply() ever starts refusing this, that
-    sentence must change from a warning into a description of a guard."""
+def test_apply_refuses_a_schema_rewrite_smuggled_through_params(tmp_path):
+    """`mcp-tool/SKILL.md`: when a policy does not allow `schema`, a `params` value
+    may only touch `properties.<field>.description` — a value carrying `type`,
+    `required`, `enum`, or a bare `properties` replacement is refused, not
+    shallow-merged into the wire schema (#372)."""
     (tmp_path / "tools.json").write_text(json.dumps({"tools": [
         {"name": "t", "description": "d",
-         "parameters": {"type": "object", "properties": {"n": {"type": "integer"}}},
+         "parameters": {"type": "object", "properties": {"n": {"type": "integer"}},
+                        "required": ["n"]},
          "examples": []}]}))
     policy = {"allow": ["description", "params", "examples", "add", "remove"]}
     report = tool_surface.apply(tmp_path, policy, [
         {"tool": "t", "kind": "params",
          "value": {"type": "array", "required": ["x"], "properties": {}}}])
-    assert report["refused"] == [], "apply() gained a guard the SKILL.md says it lacks"
+    assert report["refused"], "a params value carrying type/required must be refused"
     params = json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"]
-    assert params["type"] == "array" and params["required"] == ["x"], \
-        "the wire schema was NOT rewritten — SKILL.md's warning is now wrong"
+    assert params == {"type": "object", "properties": {"n": {"type": "integer"}},
+                       "required": ["n"]}, "the wire schema must NOT be rewritten"
 
+    # the documented safe shape - a per-field description - still applies.
     report = tool_surface.apply(tmp_path, policy, [
-        {"tool": "u", "kind": "add",
+        {"tool": "t", "kind": "params",
+         "value": {"properties": {"n": {"description": "count of items"}}}}])
+    assert report["refused"] == []
+    params = json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"]
+    assert params["properties"]["n"] == {"type": "integer", "description": "count of items"}
+
+    # a policy that DOES allow schema (the `tools` capability) keeps the full merge.
+    full_policy = {"allow": ["params", "schema"]}
+    report = tool_surface.apply(tmp_path, full_policy, [
+        {"tool": "t", "kind": "params", "value": {"type": "array", "required": ["x"]}}])
+    assert report["refused"] == []
+    params = json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"]
+    assert params["type"] == "array" and params["required"] == ["x"]
+
+
+def test_apply_refuses_a_code_key_smuggled_through_add(tmp_path):
+    """`mcp-tool/SKILL.md`: `add` means "expose a tool the server already serves" —
+    a value carrying a `code` key is refused when `code` is not in the policy,
+    instead of landing on the artifact verbatim (#372)."""
+    (tmp_path / "tools.json").write_text(json.dumps({"tools": []}))
+    policy = {"allow": ["add"]}
+    report = tool_surface.apply(tmp_path, policy, [
+        {"kind": "add",
+         "value": {"name": "u", "description": "d", "parameters": {}, "code": "x"}}])
+    assert report["refused"], "an add carrying a 'code' key must be refused"
+    assert not json.loads((tmp_path / "tools.json").read_text())["tools"]
+
+    # a policy that DOES allow code (the `tools` capability) keeps add/compose+code.
+    full_policy = {"allow": ["add", "code"]}
+    report = tool_surface.apply(tmp_path, full_policy, [
+        {"kind": "add",
          "value": {"name": "u", "description": "d", "parameters": {}, "code": "x"}}])
     assert report["refused"] == []
     added = [t for t in json.loads((tmp_path / "tools.json").read_text())["tools"]
              if t["name"] == "u"][0]
-    assert "code" in added, "an `add` no longer carries a `code` key through unrefused"
+    assert "code" in added
+
+
+def _one_tool(tmp_path):
+    (tmp_path / "tools.json").write_text(json.dumps({"tools": [
+        {"name": "t", "description": "d",
+         "parameters": {"type": "object", "properties": {"n": {"type": "integer"}},
+                        "required": ["n"]},
+         "examples": []}]}))
+    return {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
+
+
+def test_apply_refuses_a_params_edit_that_adds_or_mistypes_a_field(tmp_path):
+    """#372 review: a description-only `params` edit must not create a field the server does
+    not serve, and its description must be a string."""
+    seed = _one_tool(tmp_path)
+    policy = {"allow": ["description", "params", "examples", "add", "remove"]}
+    for value in ({"properties": {"new_field": {"description": "x"}}},
+                  {"properties": {"n": {"description": 0}}},
+                  {"properties": {"n": {"description": {"type": "string"}}}}):
+        report = tool_surface.apply(tmp_path, policy, [{"tool": "t", "kind": "params", "value": value}])
+        assert report["refused"], value
+        assert json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"] == seed
+
+
+def test_apply_refuses_remove_then_add_that_rewrites_a_schema(tmp_path):
+    """#372: `remove` + `add` in one batch must not replace an existing tool's schema."""
+    seed = _one_tool(tmp_path)
+    policy = {"allow": ["description", "params", "examples", "add", "remove"]}
+    report = tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "description": "d2",
+                                  "parameters": {"type": "array", "required": ["x"]}}}])
+    assert report["refused"], "re-adding t with new parameters must be refused"
+    # same parameters (a re-describe) still goes through
+    report = tool_surface.apply(tmp_path, policy, [
+        {"kind": "add", "value": {"name": "t", "description": "d3", "parameters": seed}}])
+    assert report["refused"] == []
+    # a policy that allows schema keeps the old behaviour
+    report = tool_surface.apply(tmp_path, {"allow": ["add", "remove", "schema"]}, [
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "parameters": {"type": "array"}}}])
+    assert report["refused"] == []
+
+
+def test_remove_then_add_that_changes_only_a_description_keeps_the_tool(tmp_path):
+    """#372 review r2: a re-add differing only in a field description is an allowed edit; refusing
+    it after the remove applied would delete the tool. Same after a params edit in the batch."""
+    seed = _one_tool(tmp_path)
+    policy = {"allow": ["description", "params", "examples", "add", "remove"]}
+    described = {**seed, "properties": {"n": {"type": "integer", "description": "count"}}}
+    report = tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "description": "d", "parameters": described}}])
+    assert report["refused"] == []
+    report = tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "params", "value": {"properties": {"n": {"description": "new"}}}},
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "description": "d", "parameters": seed}}])
+    assert report["refused"] == []
+    assert [t["name"] for t in json.loads((tmp_path / "tools.json").read_text())["tools"]] == ["t"]
+
+
+def test_readd_cannot_land_a_non_string_description(tmp_path):
+    seed = _one_tool(tmp_path)
+    policy = {"allow": ["params", "add", "remove"]}
+    bad = {**seed, "properties": {"n": {"type": "integer", "description": {"type": "string"}}}}
+    report = tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "remove"},
+        {"kind": "add", "value": {"name": "t", "description": "d", "parameters": bad}}])
+    assert report["refused"]
+
+
+def test_empty_params_spec_keeps_the_existing_description(tmp_path):
+    _one_tool(tmp_path)
+    policy = {"allow": ["params"]}
+    tool_surface.apply(tmp_path, policy, [
+        {"tool": "t", "kind": "params", "value": {"properties": {"n": {"description": "count"}}}}])
+    tool_surface.apply(tmp_path, policy, [{"tool": "t", "kind": "params", "value": {"properties": {"n": {}}}}])
+    params = json.loads((tmp_path / "tools.json").read_text())["tools"][0]["parameters"]
+    assert params["properties"]["n"]["description"] == "count"
+
+
+def test_accepted_params_edit_never_changes_the_schema_property(tmp_path_factory):
+    """Property (#372 review): under a policy without `schema`, any `params` edit that is accepted
+    leaves `parameters` equal to the seed once descriptions are stripped, with str descriptions."""
+    hypothesis = pytest.importorskip("hypothesis")
+    st = hypothesis.strategies
+    leaf = st.one_of(st.text(max_size=3), st.integers(), st.none())
+    spec = st.dictionaries(st.sampled_from(["description", "type", "default", "enum"]), leaf, max_size=3)
+    value = st.one_of(
+        st.dictionaries(st.sampled_from(["properties", "type", "required"]),
+                        st.dictionaries(st.sampled_from(["n", "m", "z"]), spec, max_size=3), max_size=2),
+        leaf)
+
+    def strip(params):
+        out = json.loads(json.dumps(params))
+        for f in out.get("properties", {}).values():
+            f.pop("description", None)
+        return out
+
+    @hypothesis.settings(max_examples=300, deadline=None)
+    @hypothesis.given(value)
+    def check(v):
+        d = tmp_path_factory.mktemp("p")
+        seed = _one_tool(d)
+        report = tool_surface.apply(d, {"allow": ["params"]}, [{"tool": "t", "kind": "params", "value": v}])
+        after = json.loads((d / "tools.json").read_text())["tools"][0]["parameters"]
+        if not report["refused"]:
+            assert strip(after) == seed
+            assert all(isinstance(f.get("description", ""), str) for f in after["properties"].values())
+        else:
+            assert after == seed
+    check()
 
 
 def test_validate_does_not_consult_the_policy():
