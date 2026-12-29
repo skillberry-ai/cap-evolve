@@ -286,6 +286,9 @@ def _plateau_optimizer(workdir: Path, instructions: str):
     return None
 
 
+_plateau_optimizer.prompts = []   # each test resets it; set here so a test that runs first works too
+
+
 def test_convergence_escalates_injects_advice_and_stops(tmp_path):
     from cap_evolve import harness
     adapter = _toy_adapter()
