@@ -2392,10 +2392,20 @@ def _fold_accumulator(workdir: Path, run_dir: RunDir, *, filename: str, seed: st
     except Exception:  # noqa: BLE001
         base = seed
     base = base.replace(mark, "").rstrip()
-    if tail in base:  # already recorded — do not duplicate
+    # Per entry, not the whole tail: a tail "A + B" where the run file already holds A
+    # must add only B.
+    def _entries(text: str) -> list[str]:
+        parts = text.split("\n## ")
+        return [parts[0].strip()] + ["## " + p.strip() for p in parts[1:]]
+
+    # Whole entries compared with ==, not a substring test: a new entry that is the start
+    # of an old one is still new.
+    have = set(_entries(base)) | {e.strip() for e in base.split("\n\n")}
+    new = [e for e in _entries(tail) if e and e.strip() != "##" and e not in have]
+    if not new:  # already recorded — do not duplicate
         return
     try:
-        run_file.write_text(base + "\n\n" + tail + "\n", encoding="utf-8")
+        run_file.write_text(base + "\n\n" + "\n\n".join(new) + "\n", encoding="utf-8")
     except Exception as e:  # noqa: BLE001
         run_dir.log_event("optimizer_context_warning", what=filename, error=str(e)[:300])
 
@@ -4159,6 +4169,7 @@ def _inject_native_skills(run_dir: RunDir, workdir: Path, caps, repo_root: Path,
 
 
 _NATIVE_POINTER_MARK = "<!-- cap-evolve:native-skills -->"
+_NATIVE_POINTER_END = "<!-- /cap-evolve:native-skills -->"
 
 
 #: The cross-iteration files the pointer describes, in the order it lists them, each with
@@ -4215,8 +4226,6 @@ def _write_instructions_pointer(path: Path, skills_dir: str, *, run_dir=None,
             existing = path.read_text(encoding="utf-8")
         except Exception:  # noqa: BLE001
             existing = ""
-    if _NATIVE_POINTER_MARK in existing:
-        return
     skills_note = (f"the optimization skills are available natively under `{skills_dir}/` and "
                    if skills_dir else "the optimization skills are available under ")
     files_note = ""
@@ -4257,8 +4266,19 @@ def _write_instructions_pointer(path: Path, skills_dir: str, *, run_dir=None,
         "(capability skill(s) + the diagnose failure-clustering method).\n"
         + files_note + rejected_note
     )
-    sep = "" if (not existing or existing.endswith("\n\n")) else ("\n" if existing.endswith("\n") else "\n\n")
+    block += f"{_NATIVE_POINTER_END}\n"
     path.parent.mkdir(parents=True, exist_ok=True)
+    start = existing.find(_NATIVE_POINTER_MARK)
+    if start >= 0:
+        # An earlier run (same shared working folder) left its block: replace it, so the
+        # pointer always names THIS run. Text before and after the block is kept. A block
+        # from an older version has no end marker and runs to the end of the file.
+        end = existing.find(_NATIVE_POINTER_END, start)
+        tail = existing[end + len(_NATIVE_POINTER_END):].lstrip("\n") if end >= 0 else ""
+        new = existing[:start] + block + (("\n" + tail) if tail else "")
+        path.write_text(new, encoding="utf-8")
+        return
+    sep = "" if (not existing or existing.endswith("\n\n")) else ("\n" if existing.endswith("\n") else "\n\n")
     path.write_text(existing + sep + block, encoding="utf-8")
 
 
