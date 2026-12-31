@@ -1803,3 +1803,24 @@ def test_host_without_spec_and_without_run_config_uses_capevolve_yaml(tmp_path):
     body = _prompt_for(tmp_path, with_run_config=False)
     assert "Spend at most 6 rounds" in body
     assert "legacy-SKILL.md" in body
+
+
+def test_the_host_passes_the_run_dir_to_run_optimizer_as_extra_dir(tmp_path):
+    """#1046: the agent works in <run>/work, but its loop scripts write <run>/. The host must
+    hand <run>/ to run-optimizer as --extra-dir so a cwd-only sandbox (codex) can write it."""
+    project = _project(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    argv_file = tmp_path / "argv.json"
+    stub = tmp_path / "fake_run_optimizer.py"
+    stub.write_text(
+        "import json, sys\n"
+        f"open({str(argv_file)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+        "print(json.dumps({'optimizer': 'claude-code', 'cli_present': True,\n"
+        "                  'returncode': 0, 'auth_present': []}))\n",
+        encoding="utf-8")
+
+    _host("--run-dir", str(run_dir.root), "--project", str(project),
+          "--agent", "claude-code", "--run-optimizer", str(stub))
+
+    argv = json.loads(argv_file.read_text())
+    assert argv[argv.index("--extra-dir") + 1] == str(Path(run_dir.root).resolve())

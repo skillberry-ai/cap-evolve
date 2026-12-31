@@ -80,7 +80,9 @@ def meter(run_dir, strict: bool = False) -> dict | None:
         return None
     try:
         with _file_lock(Path(run_dir.root) / ".meter.lock"):
-            h = optimizer_cost.harvest(run_dir, [run_dir.root.parent.parent, Path.cwd()], _run_start(run_dir))
+            h = optimizer_cost.harvest(
+                run_dir, [Path(run_dir.root) / "work", run_dir.root.parent.parent, Path.cwd()],
+                _run_start(run_dir))
             if h and (h["usd"] or h["tokens"]):
                 run_dir.update_spent(optimizer_usd=h["usd"], optimizer_tokens=h["tokens"])
         if h is None:

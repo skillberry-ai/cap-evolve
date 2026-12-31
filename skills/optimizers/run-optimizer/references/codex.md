@@ -8,6 +8,12 @@ run with `cwd=<workdir>`. `codex exec` is the non-interactive subcommand;
 `--sandbox workspace-write` permits file writes with no network (`--full-auto` is
 deprecated in favor of it).
 
+- **Writes outside the cwd:** under `workspace-write` the shell may write only its cwd (and
+  `/tmp`). The row's `extra_dir_flag: "--add-dir {dir}"` makes one more folder writable when
+  the caller passes `--extra-dir <dir>`: agent-optimize's host passes its run dir, because its
+  agent works in `<run>/work` while the loop scripts write `<run>/`. The per-iteration
+  algorithms pass nothing, so their command is unchanged. Checked with codex-cli 0.178.0:
+  `touch ../x` from the cwd fails `Read-only file system`, and passes with `--add-dir <parent>`.
 - **Install:** https://developers.openai.com/codex
 - **Auth:** `codex login`, or `OPENAI_API_KEY`.
 - **JSON / cost:** `--json` emits a JSONL event stream; the runner parses the last
